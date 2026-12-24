@@ -30,19 +30,23 @@ function smokeTex(){
 }
 
 /* ================= the body: a man-shape made of black wire =================
-   The Lifeform: 3.3m of black cable laid up like muscle over nothing. Wires
-   run unbroken from the ribs and the neck over the shoulder to the fingertips;
-   the belly is empty but for the spine; the head is wound round a hole; and
-   two leads hang out of its back and drag behind it. ONE SkinnedMesh, one
-   draw, 32 bones. */
+   The Lifeform: 3.4m of black cable wound round nothing, and it HANGS FROM ITS
+   HEAD. The head is a hole with wire round it; the neck is a hand too long; the
+   trunk is the same hole again, open down a seam that never finds the middle.
+   Its two arms are not a pair. ONE SkinnedMesh, one draw, 33 bones. */
 const WIRE_PAL=[0x1b1815,0x211d18,0x161514,0x2a241c,0x141312,0x1e1b18];
 const _wt=new THREE.Vector3(), _wo=new THREE.Vector3();
 const TAU=Math.PI*2, v3=(x,y,z)=>new THREE.Vector3(x,y,z);
 const sstep=(a,b,x)=>{ const t=clamp((x-a)/(b-a),0,1); return t*t*(3-2*t); };
 const LINE_Y=[2.42,1.57,0.62,-0.33], LINE_END=-1.18;
+/* shared by the skeleton, the wires and the pose. The arms add up to the same
+   length, but the elbow, the shoulder and the finger count do not agree */
+const ARM={ L:{sg:1, x:0.30, y:2.64, up:0.74, fo:0.76, ha:0.20, fi:0.23, ti:0.25, fan:[-1.5,-0.5,0.5,1.5]},
+            R:{sg:-1,x:0.27, y:2.55, up:0.86, fo:0.60, ha:0.18, fi:0.26, ti:0.27, fan:[-1.1,0,1.1]} };
+const HIP_X=0.115, THIGH=0.66, SHIN=0.80, ANKLE=0.10;
 
-/* bind pose, model space, facing +z. Every rotation the pose writes is
-   relative to this, so the bind pose IS the rest silhouette. */
+/* bind pose, model space, facing +z. Limbs and neck hang dead straight in it,
+   so a direction in space is all the pose has to know about a bone. */
 function wireBones(){
   const B={}, list=[];
   const mk=(name,parent,x,y,z)=>{
@@ -55,19 +59,21 @@ function wireBones(){
   mk("hips",null,0,1.62,0);
   mk("spine","hips",0,1.72,-0.03);
   mk("chest","spine",0,2.08,-0.05);
-  mk("neck","chest",0,2.74,-0.01);
-  mk("head","neck",0,2.96,0.05);
-  mk("maw","head",0,3.09,0.17);              // scaled, never turned: it dilates the hole
-  for(const [s,k] of [[1,"L"],[-1,"R"]]){
-    mk("clav"+k,"chest",s*0.05,2.64,0);
-    mk("upper"+k,"clav"+k,s*0.29,2.70,0);
-    mk("fore"+k,"upper"+k,s*0.35,1.78,0);
-    mk("hand"+k,"fore"+k,s*0.37,0.87,0.02);
-    mk("fing"+k,"hand"+k,s*0.375,0.68,0.02);
-    mk("tip"+k,"fing"+k,s*0.39,0.42,0.03);
-    mk("thigh"+k,"hips",s*0.13,1.56,0);
-    mk("shin"+k,"thigh"+k,s*0.14,0.84,0.02);
-    mk("foot"+k,"shin"+k,s*0.14,0.10,0);
+  mk("neck","chest",0,2.70,0);
+  mk("neck2","neck",0,2.84,0);
+  mk("head","neck2",0,2.98,0);
+  mk("maw","head",0,3.11,0.12);              // scaled, never turned: it dilates the hole
+  for(const k of ["L","R"]){
+    const a=ARM[k], s=a.sg; let y=a.y;
+    mk("clav"+k,"chest",s*0.05,a.y-0.05,0);
+    mk("upper"+k,"clav"+k,s*a.x,y,0);
+    mk("fore"+k,"upper"+k,s*a.x,y-=a.up,0);
+    mk("hand"+k,"fore"+k,s*a.x,y-=a.fo,0);
+    mk("fing"+k,"hand"+k,s*a.x,y-=a.ha,0);
+    mk("tip"+k,"fing"+k,s*a.x,y-=a.fi,0);
+    mk("thigh"+k,"hips",s*HIP_X,1.56,0);
+    mk("shin"+k,"thigh"+k,s*HIP_X,1.56-THIGH,0);
+    mk("foot"+k,"shin"+k,s*HIP_X,ANKLE,0);
     for(let i=0;i<4;i++) mk("line"+k+i, i?"line"+k+(i-1):"chest", s*0.05,LINE_Y[i],-0.13);
   }
   return {B,list};
@@ -226,74 +232,84 @@ function slack(acc,p0,p1,b0,b1,sag,rad){
   free(acc,P,rad,(p,u)=>[b0,b1,sstep(0.05,0.95,u)],0.012,{pinned:true,tipR:0.6});
 }
 
+/* the trunk's section by height: [y, centre x, centre z, half width, half depth, half the seam's opening] */
+const TRUNK=[[1.52,0,-0.01,0.145,0.075,0.5],[1.64,0,-0.015,0.125,0.08,0.75],[1.80,-0.012,-0.03,0.088,0.07,1.25],[1.98,-0.01,-0.03,0.115,0.09,1.3],
+  [2.18,0.004,-0.02,0.17,0.125,1.0],[2.36,0.012,-0.012,0.192,0.138,0.72],[2.50,0.012,-0.012,0.18,0.125,0.6],[2.62,0.01,-0.015,0.125,0.09,0.55],[2.70,0.006,-0.01,0.075,0.06,0.5]];
+function trunkAt(y,out){
+  let i=0; while(i<TRUNK.length-2&&y>TRUNK[i+1][0]) i++;
+  const a=TRUNK[i], b=TRUNK[i+1], f=sstep(a[0],b[0],y);
+  for(let k=1;k<6;k++) out[k]=lerp(a[k],b[k],f);
+  return out;
+}
+/* the seam: from the left collar down across to the right hip */
+const seamAt=y=>lerp(-0.62,0.60,clamp((y-1.6)/1.0,0,1));
+
 function buildWireBody(B){
-  const acc=new WireAcc(), I=n=>B[n].userData.i, X=v3(1,0,0);
-  const pick=()=>Math.random()<0.5?-1:1;
-  /* ---- the spine: the only thing joining the ribs to the hips ---- */
+  const acc=new WireAcc(), I=n=>B[n].userData.i, X=v3(1,0,0), Tk=[];
+  const trunkSkin=p=>p.y>2.08? [I("chest"),I("spine"),0.5*sstep(2.24,2.08,p.y)] : p.y>1.86? [I("spine"),I("chest"),0.5*sstep(1.92,2.08,p.y)]
+    : p.y>1.72? [I("spine"),I("hips"),0.5*sstep(1.86,1.72,p.y)] : [I("hips"),I("spine"),0.5*sstep(1.58,1.72,p.y)];
+  /* ---- the spine: the only thing that goes all the way through ---- */
   const spine=new WireChain(
-    [v3(0,1.50,-0.02),v3(0,1.72,-0.055),v3(0,2.08,-0.10),v3(0,2.45,-0.115),v3(0,2.76,-0.05)],
+    [v3(0,1.50,-0.02),v3(0,1.72,-0.055),v3(0,2.08,-0.10),v3(0,2.45,-0.105),v3(0,2.72,-0.02)],
     [I("hips"),I("spine"),I("chest"),I("chest")],[0.05,0.036,0.034,0.038,0.034],{ref:X});
   core(acc,spine,0,4,0.7);
   for(let i=0;i<7;i++) lay(acc,spine,{s0:rand(0,0.2),s1:4,ang:i/7*TAU,twist:1.5,rho:1,rad:i%3?0.010:0.016,S:i%3?3:5,coil:i%3===0,wr:0.002});
-  for(let i=0;i<13;i++) bind(acc,spine,0.45+i*0.26+rand(-0.05,0.05),rand(0.012,0.024),rand(1.3,1.9),rand(1.35,1.6),rand(0.006,0.0095),0.55);
-  /* ---- the ribs: hoops that come round from the spine and do not meet ---- */
-  const ribs=[[2.60,0.115,0.09],[2.53,0.16,0.115],[2.45,0.188,0.13],[2.37,0.20,0.138],[2.29,0.20,0.138],[2.21,0.19,0.13],[2.13,0.17,0.115],[2.05,0.14,0.09]];
-  ribs.forEach(([y,rx,rz],j)=>{ for(const s of [-1,1]){
-    const broken=j<6&&Math.random()<0.2, a1=broken? rand(0.1,0.5) : lerp(1.30,0.45,Math.max(0,j-4)/3)+rand(-0.1,0.1);
-    const a0=-1.45, n=17, flare=rand(0.012,0.045)*(broken?1.8:1);
+  for(let i=0;i<7;i++) bind(acc,spine,0.5+i*0.5+rand(-0.18,0.18),rand(0.012,0.03),rand(1.3,2.2),rand(1.3,1.55),rand(0.006,0.0095),0.55);
+  /* ---- the trunk: one winding from collar to hip, not ribs. Hoops in left
+     and right pairs that stop at a waist are a rib cage, and a rib cage is a
+     person; these go round the back whole, on a slant, and turn in at the seam ---- */
+  const HOOPS=17;
+  for(let j=0;j<HOOPS;j++){
+    const yc=lerp(2.63,1.57,(j+rand(-0.3,0.3))/(HOOPS-1)), slant=rand(-0.09,0.09)-0.03, size=rand(0.94,1.10), dir=Math.random()<0.5?-1:1;
+    const loose=Math.random()<0.25, stop=loose?rand(0.55,0.8):1;
     for(let d=0;d<2;d++){
-      const P=[], e=d?rand(0.75,0.95):1, ph=rand(0,7);
+      const n=27, P=[], G=[], e=d?rand(0.72,0.95)*stop:stop, ph=rand(0,7);
       for(let i=0;i<=n;i++){
-        const u=i/n*e, a=lerp(a0,a1,u), out=1+flare*8*sstep(0.8,1,u), c=d?0.011:0;
-        P.push(v3(s*(rx*out*Math.cos(a)+Math.cos(u*19+ph)*c), y+0.045-0.15*u*u-0.02*u+Math.sin(u*19+ph)*c+rand(-0.002,0.002), rz*out*Math.sin(a)+0.012));
+        const u=i/n*e, y0=yc+slant*Math.cos(u*TAU)+0.05*(u-0.5)*dir; trunkAt(clamp(y0,1.52,2.70),Tk);
+        const a0=seamAt(y0), a=a0+dir*lerp(Tk[5],TAU-Tk[5],u), lip=Math.max(1-u/0.10,(u-0.90)/0.10,0);
+        const c=d?0.012:0, rr=size*(1-0.42*lip*lip)+(loose?0.5*sstep(0.7,1,u/stop)*(1-lip):0);
+        P.push(v3(Tk[1]+Math.sin(a)*Tk[3]*rr+Math.cos(u*31+ph)*c, y0-0.05*lip*lip+Math.sin(u*31+ph)*c, Tk[2]+Math.cos(a)*Tk[4]*rr));
+        G.push(lerp(1,0.25,lip)*(0.55+0.45*Math.max(0,Math.cos(a))));
       }
-      const low=j>5? 0.25*(j-5):0;
-      free(acc,P,d?0.004:rand(0.008,0.0105),()=>[I("chest"),I("spine"),low*0.5],0.003,{S:d?3:4,tipR:0.12,taper:0.5,g:u=>0.45+0.55*u});
+      free(acc,P,d?0.004:rand(0.007,0.0115),trunkSkin,0.003,{S:d?3:4,tipR:0.15,taper:0.2,g:u=>G[Math.round(u*n)]});
     }
-  }});
-  /* what hangs in the cage and across the empty belly */
-  for(let i=0;i<9;i++){
-    const a=rand(0,TAU), b=rand(0,TAU), y0=rand(2.05,2.5), P=[], dead=i<4, y1=dead?rand(1.80,1.95):1.66;
-    for(let k=0;k<=12;k++){ const u=k/12, r=lerp(0.11,dead?0.05:0.11,u)*(1-0.55*Math.sin(Math.PI*u));
-      const t=lerp(a,a+(b-a)*0.3,u); P.push(v3(Math.cos(t)*r*1.15,lerp(y0,y1,u),Math.sin(t)*r*0.8-0.03*Math.sin(Math.PI*u))); }
-    free(acc,P,rand(0.005,0.009),(p)=>p.y>2.0?[I("chest"),I("spine"),sstep(2.2,2.0,p.y)*0.5]:p.y>1.8?[I("spine"),I("chest"),sstep(1.8,2.0,p.y)*0.5]:[I("spine"),I("hips"),dead?0:sstep(1.8,1.66,p.y)],dead?0.014:0.006,{tipR:0.3});
   }
-  /* ---- the pelvis: wire wound into two shallow bowls ---- */
-  for(const s of [-1,1]) for(let i=0;i<6;i++){
-    const P=[], ph=rand(0,7), k=rand(0.8,1.08);
-    for(let j=0;j<=16;j++){ const a=ph+j/16*TAU*1.1;
-      P.push(v3(s*(0.095+0.075*k*Math.cos(a)), 1.615+0.085*k*Math.sin(a)+0.02*Math.cos(a), -0.02+0.075*k*Math.sin(a+1.1+i*0.35))); }
-    free(acc,P,rand(0.007,0.012),I("hips"),0.003,{g:()=>0.85});
+  /* what hangs inside it */
+  for(let i=0;i<8;i++){
+    const a=rand(0,TAU), y0=rand(2.2,2.6), y1=i<4?rand(1.75,2.0):1.62, P=[];
+    for(let k=0;k<=12;k++){ const u=k/12, r=lerp(0.11,0.05,u)*(1-0.4*Math.sin(Math.PI*u)); P.push(v3(Math.cos(a+u)*r,lerp(y0,y1,u),Math.sin(a+u)*r*0.8-0.03)); }
+    free(acc,P,rand(0.005,0.009),trunkSkin,i<4?0.016:0.006,{tipR:0.3});
   }
-  /* ---- the neck, craned out of the shoulders ---- */
-  const neck=new WireChain([v3(0,2.50,-0.06),v3(0,2.72,-0.03),v3(0,2.86,0.02),v3(0,2.98,0.05),v3(0,3.10,0.05)],
-    [I("chest"),I("chest"),I("neck"),I("head")],[0.12,0.058,0.036,0.036,0.07],{ref:X});
-  core(acc,neck,0.9,4,0.7);
-  for(let i=0;i<11;i++) lay(acc,neck,{s0:rand(0,0.6),s1:rand(3.6,4),ang:i/11*TAU,twist:0.75,rho:rand(0.9,1.08),
+  /* ---- the neck ---- */
+  const neck=new WireChain([v3(0,2.46,-0.05),v3(0,2.70,-0.01),v3(0,2.84,0),v3(0,2.98,0.005),v3(0,3.11,0.01)],
+    [I("chest"),I("neck"),I("neck2"),I("head")],[0.13,0.066,0.043,0.042,0.075],{ref:X,soft:0.5});   // it stretches: the length has to spread
+  core(acc,neck,0.7,4,0.7);
+  for(let i=0;i<11;i++) lay(acc,neck,{s0:rand(0,0.5),s1:rand(3.6,4),ang:i/11*TAU,twist:0.75,rho:rand(0.9,1.08),
     rad:i%4?rand(0.006,0.010):0.014,S:i%4?3:5,coil:i%4===0,wr:0.003,step:0.035,lift:i===5?[{s:2.2,w:0.5,h:0.05}]:[]});
   /* ---- the head: wound round a hole. Every wire comes off the back of the
-     skull, spirals to the rim and goes down it; there is nothing in there ---- */
-  const HC=v3(0,3.10,0.085), ca=Math.cos(0.12), sa=Math.sin(0.12);
-  const at=(x,y,z)=>{ const X1=x*0.122*(y<0?1+0.25*y:1), Y=y*(y<0?0.215:0.165), Z=z*0.15;
+     skull, spirals to the rim and goes down it; there is nothing in there.
+     No chin and no brow: a taper either way and the hole becomes a face ---- */
+  const HC=v3(0,3.12,0.035), ca=Math.cos(0.12), sa=Math.sin(0.12);
+  const at=(x,y,z)=>{ const f=sstep(-0.2,0.8,z), X1=x*0.118*(1+0.05*y)+0.014*f*y, Y=y*(y<0?0.212:0.186), Z=z*0.15-0.02*x*f;
     return v3(HC.x+X1, HC.y+Y*ca-Z*sa, HC.z+Z*ca+Y*sa); };
-  acc.hollow(at,[[0.01,-0.9],[0.5,-0.75],[0.82,-0.3],[0.86,0.2],[0.74,0.52],[0.60,0.56],[0.48,0.25],[0.3,-0.2],[0.01,-0.4]],14,I("head"));
-  const headSkin=z0=>(p,u)=>{ const f=sstep(0.45,0.95,(p.z-HC.z)/0.15); return [I("head"),I("maw"),f]; };
+  acc.hollow(at,[[0.01,-0.9],[0.5,-0.75],[0.82,-0.3],[0.86,0.2],[0.78,0.50],[0.66,0.55],[0.52,0.25],[0.32,-0.2],[0.01,-0.4]],14,I("head"));
+  const headSkin=p=>[I("head"),I("maw"),sstep(0.45,0.95,(p.z-HC.z)/0.15)];
   for(let L=0;L<24;L++){
-    const turns=rand(0.75,1.5), a0=L/24*TAU+rand(-0.2,0.2), size=rand(0.93,1.09), rim=rand(0.60,0.82), deep=rand(0.1,0.8);
-    const tx=rand(-0.16,0.16), ty=rand(-0.16,0.16), n=Math.ceil(24+20*turns), P=[], G=[], wp=rand(0,7);
+    const turns=rand(0.75,1.5), a0=L/24*TAU+rand(-0.2,0.2), size=rand(0.93,1.09), rim=rand(0.66,0.86), deep=rand(0.1,0.8);
+    const tx=rand(-0.16,0.16), ty=rand(-0.16,0.16), n=Math.ceil(24+20*turns), P=[], G=[], wp=rand(0,7), fr=Math.asin(rim), zr=Math.cos(fr);
     for(let i=0;i<=n;i++){
       const u=i/n, a=a0+u*turns*TAU; let r,z,g;
-      if(u<0.72){ const f=lerp(2.95,Math.PI-Math.asin(rim)>1.6?Math.asin(rim):0.8,u/0.72); r=Math.sin(f); z=Math.cos(f); g=0.5+1.4*sstep(0.3,0.7,u); }
-      else { const k=(u-0.72)/0.28, z0=Math.cos(Math.asin(rim)); r=rim*(1-0.42*k*k-0.1*k); z=z0+0.10*Math.sin(k*Math.PI)-deep*k*k; g=lerp(1.9,0.04,sstep(0.05,0.55,k)); }
+      if(u<0.72){ const f=lerp(2.95,fr,u/0.72); r=Math.sin(f); z=Math.cos(f); g=0.5+1.4*sstep(0.3,0.7,u); }
+      else { const k=(u-0.72)/0.28; r=rim*(1-0.42*k*k-0.1*k); z=zr+0.10*Math.sin(k*Math.PI)-deep*k*k; g=lerp(1.9,0.04,sstep(0.05,0.55,k)); }
       const w=size*(1+0.045*Math.sin(a*2.3+wp));
       P.push(at(r*Math.cos(a)*w+tx*z*0.5, r*Math.sin(a)*w+ty*z*0.5, z*(z<0?w:1))); G.push(g);
     }
-    free(acc,P,rand(0.0055,0.0105),headSkin(),0.004,{g:u=>G[Math.round(u*n)]});
+    free(acc,P,rand(0.0055,0.0105),headSkin,0.004,{g:u=>G[Math.round(u*n)]});
   }
   /* a few strung across the opening, off-centre and none of them parallel */
-  for(let i=0;i<5;i++){
-    const x=lerp(-0.42,0.42,(i+rand(0.2,0.8))/5), h=0.62*Math.sqrt(1-x*x*2.2), P=[], lean=rand(-0.14,0.14);
-    for(let k=0;k<=8;k++){ const u=k/8; P.push(at(x+lean*(u-0.5)*2,lerp(h,-h,u),0.62-0.22*Math.sin(Math.PI*u)+0.03*i%0.07)); }
+  for(let i=0;i<4;i++){
+    const x=lerp(-0.42,0.42,(i+rand(0.2,0.8))/4), h=0.62*Math.sqrt(1-x*x*2.2), P=[], lean=rand(-0.14,0.14);
+    for(let k=0;k<=8;k++){ const u=k/8; P.push(at(x+lean*(u-0.5)*2,lerp(h,-h,u),0.58-0.22*Math.sin(Math.PI*u))); }
     free(acc,P,rand(0.0028,0.0045),I("maw"),0.004,{pinned:true,tipR:0.8,g:()=>0.8});
   }
   for(let i=0;i<7;i++){
@@ -302,52 +318,51 @@ function buildWireBody(B){
       P.push(v3(Math.sin(a)*(0.10+u*0.05)+Math.sin(u*5+a)*0.02+c*u, HC.y+0.10-u*drop, HC.z-Math.abs(Math.cos(a))*0.12-0.06*Math.sin(u*2.4))); }
     free(acc,P,rand(0.004,0.007),I("head"),0.035,{tipR:0.12});
   }
-  for(const [s,k] of [[1,"L"],[-1,"R"]]){
-    /* ---- the arm: neck and ribs → shoulder → floor ---- */
-    const F=[-1.9,-0.75,0,0.75,1.5].map((z,f)=>{ const th=f===0;
-      return [v3(s*0.375,th?0.76:0.67,0.02+z*0.028), v3(s*(th?0.40:0.405+0.012*rand(-1,1)),th?0.60:0.42+rand(-0.02,0.02),0.03+z*(th?0.055:0.05)),
-              v3(s*(th?0.37:0.355),th?0.42:0.10+0.045*Math.abs(z)+rand(0,0.03),0.045+z*(th?0.05:0.075))]; });
+  for(const k of ["L","R"]){
+    /* ---- the arm: neck and trunk → shoulder → fingertips. No thumb ---- */
+    const A=ARM[k], s=A.sg, ax=s*A.x, yE=A.y-A.up, yW=yE-A.fo, yK=yW-A.ha, yF=yK-A.fi, nF=A.fan.length;
+    const F=A.fan.map(f=>{ const j=rand(-0.02,0.02);
+      return [v3(ax,yK,f*0.024), v3(ax+s*0.012*rand(-1,1),yF+j,f*0.047), v3(ax-s*0.012,yF-A.ti+0.02*Math.abs(f)+j,f*0.066)]; });
     const armB=[I("chest"),I("clav"+k),I("upper"+k),I("fore"+k),I("hand"+k),I("fing"+k),I("tip"+k)];
-    const arm=(P0,P1,f)=>new WireChain([P0,P1,v3(s*0.285,2.69,-0.005),v3(s*0.35,1.78,0),v3(s*0.37,0.87,0.02),...F[f]],
-      armB,[0.030,0.040,0.046,0.026,0.017,0.012,0.009,0.003],{soft:0.35,bulge:[0,0,0.10,0.42,0,-0.15,-0.1]});
-    const mid=arm(v3(s*0.08,2.60,-0.02),v3(s*0.18,2.68,-0.01),2), dir=s*0.55;
+    const arm=(P0,P1,f)=>new WireChain([P0,P1,v3(ax,A.y,0),v3(ax,yE,0),v3(ax,yW,0),...F[f]],
+      armB,[0.030,0.040,0.044,0.026,0.018,0.012,0.009,0.003],{soft:0.35,bulge:[0,0,0.10,0.34,0,-0.15,-0.1]});
+    const P0m=v3(s*0.08,A.y-0.06,-0.02), P1m=v3(s*0.18,A.y-0.01,-0.01), mid=arm(P0m,P1m,1), dir=s*0.55, N=15;
     core(acc,mid,1.75,4.9,0.72);
-    const N=15;
     for(let i=0;i<N;i++){
       let P0,P1;
-      if(i<5){ P0=v3(s*rand(0.02,0.05),2.90-0.03*i,-0.05+0.03*i); P1=v3(s*0.15,2.745-0.01*i,-0.06+0.03*i); }
+      if(i<5){ P0=v3(s*rand(0.02,0.05),2.84-0.03*i,-0.05+0.03*i); P1=v3(s*0.15,A.y+0.055-0.01*i,-0.06+0.03*i); }
       else { const front=i%2, t=(i-5)/9;
-        P0=v3(s*(front?rand(0.05,0.13):rand(0.08,0.15)), lerp(2.46,2.08,t), front?0.145-0.03*t:-0.12);
-        P1=v3(s*lerp(0.19,0.235,t), lerp(2.63,2.50,t), front?0.07:-0.07); }
-      const th=TAU*i/N+0.2, big=i%5===2;
-      lay(acc,arm(P0,P1,i%5),{s0:0,s1:7,ang:th,twist:dir,rho:big?0.72:rand(0.86,1.08),rad:big?0.0165:rand(0.0065,0.011),
+        P0=v3(s*(front?rand(0.05,0.13):rand(0.08,0.15)), lerp(2.44,2.02,t), front?0.125-0.04*t:-0.12);
+        P1=v3(s*lerp(0.19,0.235,t), A.y-lerp(0.05,0.18,t), front?0.07:-0.07); }
+      const big=i%5===2;
+      lay(acc,arm(P0,P1,i%nF),{s0:0,s1:7,ang:TAU*i/N+0.2,twist:dir,rho:big?0.72:rand(0.86,1.08),rad:big?0.0165:rand(0.0065,0.011),
         S:big?5:3,coil:big,kink:rand(0,0.004),wr:0.003,tipR:0.12,step:0.062,g:big?0.8:1,
         lift:Math.random()<0.3?[{s:rand(2.4,3.7),w:rand(0.14,0.26),h:rand(0.03,0.085)}]:[]});
     }
     for(let i=0;i<4;i++) lay(acc,mid,{s0:rand(1.9,2.4),s1:rand(3.3,4.0),ang:rand(0,7),twist:-dir*rand(1,3),rho:1.12,rad:rand(0.004,0.006),wr:0.004,fray:rand(0.05,0.16),tipR:0.2});
     bind(acc,mid,3.0,0.035,3.2,1.42,0.009); bind(acc,mid,4.0,0.022,2.6,1.4,0.006);
-    for(let f=0;f<5;f++){ const c=arm(v3(s*0.08,2.60,-0.02),v3(s*0.18,2.68,-0.01),f);
-      lay(acc,c,{s0:4.1,s1:7,ang:rand(0,7),twist:2.2,rho:0.5,rad:0.0075,wr:0.001,tipR:0.1,step:0.045});
+    for(let f=0;f<nF;f++){ const c=arm(P0m,P1m,f);
+      for(let i=0;i<2;i++) lay(acc,c,{s0:4.1,s1:7,ang:rand(0,7),twist:2.2,rho:0.5,rad:0.0075,wr:0.001,tipR:0.1,step:0.045});
       for(const j of [5,6]) bind(acc,c,j,0.010,1.7,1.35,0.0045); }
     /* slack under the arm: a web when it reaches for you */
-    for(let i=0;i<5;i++) slack(acc,v3(s*rand(0.16,0.2),rand(2.12,2.42),rand(-0.08,0.08)),v3(s*rand(0.325,0.35),rand(1.86,2.35),rand(-0.03,0.03)),I("chest"),I("upper"+k),rand(0.08,0.30),rand(0.004,0.0075));
-    /* ---- the leg: off the crest of the pelvis, down to four roots ---- */
-    const T=[-0.62,-0.16,0.24,0.62].map((t,q)=>{ const a=t+s*0.1, L=[0.24,0.36,0.38,0.25][q], x=Math.sin(a), z=Math.cos(a);
-      return [v3(s*0.14+x*L*0.42,0.066,z*L*0.42), v3(s*0.14+x*L,0.010,z*L)]; });
-    T.push([v3(s*0.14,0.04,-0.05),v3(s*0.145,0.012,-0.13)]);
-    const leg=(P0,t)=>new WireChain([P0,v3(s*0.13,1.54,0),v3(s*0.145,0.84,0.03),v3(s*0.14,0.12,-0.005),...T[t]],
-      [I("hips"),I("thigh"+k),I("shin"+k),I("foot"+k),I("foot"+k)],[0.05,0.050,0.029,0.019,0.012,0.003],{soft:0.28,bulge:[0,0.10,0.45,0,0],ref:X});
-    const shank=leg(v3(s*0.08,1.60,0),1);
+    for(let i=0;i<5;i++) slack(acc,v3(s*rand(0.16,0.2),rand(2.12,2.42),rand(-0.08,0.08)),v3(s*rand(A.x+0.03,A.x+0.05),rand(yE+0.06,yE+0.45),rand(-0.03,0.03)),I("chest"),I("upper"+k),rand(0.08,0.30),rand(0.004,0.0075));
+    /* ---- the leg: straight out of the winding, down to a foot that points
+       every way at once ---- */
+    const hx=s*HIP_X, T=[[-0.38,0.34],[0.36,0.36],[1.45,0.25],[-1.75,0.23],[2.95,0.19]].map(([t,L])=>{ const x=Math.sin(t*s), z=Math.cos(t*s);
+      return [v3(hx+x*L*0.42,0.062,z*L*0.42), v3(hx+x*L,0.010,z*L)]; });
+    const leg=(P0,t)=>new WireChain([P0,v3(hx,1.54,0),v3(hx,1.56-THIGH,0.008),v3(hx,ANKLE+0.02,-0.004),...T[t]],
+      [I("hips"),I("thigh"+k),I("shin"+k),I("foot"+k),I("foot"+k)],[0.03,0.050,0.029,0.019,0.012,0.003],{soft:0.28,bulge:[0,0.10,0.32,0,0],ref:X});
+    const shank=leg(v3(s*0.07,1.64,0),1);
     core(acc,shank,0.5,3.0,0.74);
     for(let i=0;i<14;i++){
-      const a=TAU*i/14, big=i%5===1;
-      lay(acc,leg(v3(s*(0.095+0.07*Math.cos(a)),1.67+0.03*Math.cos(a),0.075*Math.sin(a)-0.01),i%5),{s0:0,s1:5,ang:a,twist:-dir*1.3,
+      const a=TAU*i/14, big=i%5===1, y0=1.70+0.14*Math.abs(Math.sin(a*1.5)); trunkAt(y0,Tk);
+      lay(acc,leg(v3(s*(0.03+0.055*(1+Math.cos(a))*0.5),y0,Tk[2]+0.06*Math.sin(a)),i%5),{s0:0,s1:5,ang:a,twist:-dir*1.3,
         rho:big?0.72:rand(0.86,1.08),rad:big?0.018:rand(0.007,0.012),S:big?5:3,coil:big,g:big?0.8:1,kink:rand(0,0.004),wr:0.003,tipR:0.12,
         lift:Math.random()<0.3?[{s:rand(1.3,2.7),w:rand(0.14,0.26),h:rand(0.03,0.08)}]:[]});
     }
     for(let i=0;i<3;i++) lay(acc,shank,{s0:rand(1.1,1.5),s1:rand(2.4,2.9),ang:rand(0,7),twist:dir*rand(1.5,3.5),rho:1.12,rad:rand(0.004,0.006),wr:0.004,fray:rand(0.03,0.10),tipR:0.2});
     bind(acc,shank,2.0,0.045,3.4,1.42,0.010); bind(acc,shank,3.0,0.024,2.4,1.5,0.007);
-    slack(acc,v3(s*0.15,1.62,rand(-0.06,0.06)),v3(s*0.18,rand(1.05,1.25),rand(-0.03,0.05)),I("hips"),I("thigh"+k),0.05,0.007);
+    slack(acc,v3(s*0.13,1.62,rand(-0.06,0.06)),v3(s*0.155,rand(1.1,1.3),rand(-0.03,0.05)),I("hips"),I("thigh"+k),0.05,0.007);
     /* ---- the leads: out of its back and along the floor behind it ---- */
     const line=new WireChain([v3(s*0.05,2.42,-0.10),...LINE_Y.slice(1).map(y=>v3(s*0.05,y,-0.13)),v3(s*0.05,LINE_END,-0.13)],
       [0,1,2,3].map(i=>I("line"+k+i)),[0.012,0.014,0.018,0.03,0.05],{soft:0.5});
@@ -398,7 +413,7 @@ varying vec4 vLay;`)
   g.userData.B=B; g.userData.WR=WR; g.userData.body=body;
   g.userData.head=B.head;
   /* smoothed pose knobs (see poseMonster) */
-  g.userData.P={hunch:0.34, flare:0.05, rise:0, kill:0, knock:0, agit:0, tilt:0, gape:0, drag:0, swing:0, yaw:null};
+  g.userData.P=newPose();
   /* ---- darkness aura ----
      aura: nested transparent black shells spanning the light-disruption
      radius. TRUE 3D — it darkens floor, walls and air around it from any
@@ -428,144 +443,251 @@ varying vec4 vLay;`)
 
 /* ================= the pose =================
    One function drives the skeleton for the AI, the breaker cutscene and the
-   kill. `mode` is calm | alert | chase | kill; v is the ground speed
-   it actually covered this frame, so the stride never outruns the body.
-   Slow knobs (hunch, flare, reach…) ease toward their targets; the gait and
-   the jitter are written raw on top of them every frame. */
+   kill. `mode` is calm | alert | chase | kill; v is the ground speed it
+   actually covered this frame.
+   IT HANGS FROM ITS HEAD. The head rides a rail (a point in the body's frame
+   that never bobs), the feet are planted by the ground, and the trunk is solved
+   to reach from one to the other, the neck stretching for what is left. The
+   arms are aimed, bone by bone, in the body's frame. Everything held or stepped
+   is clocked on P.t, in seconds. */
+const UP=new THREE.Vector3(0,1,0), DN=new THREE.Vector3(0,-1,0), XA=new THREE.Vector3(1,0,0);
+const newPose=()=>({t:0, mode:"calm", mt:9, vs:0, v0:0, walk:0, run:0, hip:1.53, hz:-0.04, y:2.80, z:0.42, x:0.04, pitch:0.30, roll:0, gath:0, rise:0, hl:1.53, cad:0.60/1.16,
+  kill:0, knock:0, agit:0, gape:0, drag:0, swing:0, hunch:0, yaw:null, pend:0, pendV:0,
+  hy:0, h0:0, h1:0, r0:0, r1:0, hT:-1, hN:1.5, hK:0});
+const BALL=0.34;                            // how far ahead of the ankle a foot rolls off the floor
+const LEN=["up","fo","ha","fi","ti"], ARM_B=["upper","fore","hand","fing","tip"];
+/* arm poses for the left side: x out, y up, z ahead, one direction per bone */
+const V5=(...a)=>a.map(d=>v3(...d).normalize());
+const ARM_KEY=[
+  V5([0.22,-0.22,0.95],[-0.05,0.02,1],[0,0.35,1],[0.1,0.05,1],[0.05,-0.6,0.8]),          // out in front, held there
+  V5([0.62,0.42,0.55],[0.10,0.40,0.9],[-0.1,0.0,1],[-0.1,-0.7,0.7],[-0.1,-1,0.1]),       // over its head
+  V5([0.30,-0.80,-0.50],[0.22,-0.55,-0.80],[0.1,-0.5,-0.9],[0,-0.7,-0.7],[0,-0.8,-0.3]), // left behind
+  V5([0.92,-0.20,0.10],[0.45,-0.80,0.40],[0,-1,0.35],[-0.1,-0.9,0.5],[-0.2,-0.7,0.7]),   // out sideways, forearm hanging
+  V5([0.10,-0.95,0.30],[0.02,-0.72,-0.70],[0,-0.8,-0.6],[0,-0.9,-0.4],[0,-1,0.1]),       // hanging dead
+];
+/* the right arm reaches, the left is flung: out in front together they are a
+   zombie's, out sideways together a scarecrow's */
+const ARM_SEQ={L:[3,4,1,2,3,2,1,4], R:[0,2,0,4,2,4]};
+const ARM_KILL={
+  L:V5([0.66,-0.66,0.00],[-0.30,-0.88,0.36],[-0.25,-0.40,0.88],[-0.10,0.00,1],[-0.25,-0.35,0.90]),
+  R:V5([0.74,0.66,-0.10],[-0.36,-0.90,0.25],[-0.10,-0.45,0.90],[0.05,-0.35,0.95],[-0.35,-0.65,0.65]) };
+const KNOCK=V5([0.62,0.10,-0.40],[-0.30,0.86,0.40],[0,0.30,0.95],[0,-0.2,1],[0,-0.7,0.6]);
+/* scratch: the pose allocates nothing */
+const _a=new THREE.Quaternion(), _b=new THREE.Quaternion(), _e=new THREE.Euler();
+const qHip=new THREE.Quaternion(), qSpn=new THREE.Quaternion(), qChe=new THREE.Quaternion(), qPar=new THREE.Quaternion(), qLeg=new THREE.Quaternion();
+const pNeck=new THREE.Vector3(), pHead=new THREE.Vector3(), pMid=new THREE.Vector3(), pA=new THREE.Vector3(), pB=new THREE.Vector3(), pC=new THREE.Vector3();
+const DIR={L:ARM_B.map(()=>new THREE.Vector3()), R:ARM_B.map(()=>new THREE.Vector3())};
+const FOOT={L:{z:0,y:0,p:0}, R:{z:0,y:0,p:0}};
+const CURL=[0.02,0.10,0.14,0.30,0.55];     // how far each bone of a hanging arm falls short of plumb
+let eP=null, eDt=0;
+const ease=(key,to,rate)=>{ eP[key]+=(to-eP[key])*(1-Math.exp(-eDt*rate)); };
 const rot=(b,x,y,z)=>{ b.rotation.set(x,y,z); };
-/* stepped noise: holds a value for 1/hz s then jumps — the Lifeform does not
-   move smoothly, it RE-POSES, and that is most of what makes it wrong */
-const jolt=(t,hz,k)=>(hash(Math.floor(t*hz)*1.37+k*17.9)-0.5)*2;
-/* the kill is aimed, not animated: where each arm bone points, in the body's
-   own frame, for the left side */
-const KILL_ARM=[["upper",0.86,0.10,0.16],["fore",-0.42,-0.84,0.22],["hand",-0.20,-0.70,0.60],["fing",-0.12,-0.45,0.85],["tip",-0.40,-0.90,0.30]];
-const _qp=new THREE.Quaternion(), _qa=new THREE.Quaternion(), _kd=new THREE.Vector3(), _dn=new THREE.Vector3(0,-1,0);
+const wrap=a=>Math.atan2(Math.sin(a),Math.cos(a));
+/* a re-pose: over in d seconds, a little past the mark and back onto it */
+const snap=(t,d)=>{ const u=clamp(t/d,0,1), w=u-1; return 1+2.1*w*w*w+1.1*w*w; };
+/* aim bone b (bind: straight down) along world dir d under parent qPar, which
+   becomes the bone's own frame */
+function aim(b,d){
+  pA.copy(d).applyQuaternion(_a.copy(qPar).invert());
+  b.quaternion.setFromUnitVectors(DN,pA);
+  qPar.multiply(b.quaternion);
+}
+/* where a foot is, by phase: planted and carried back by the ground for D of
+   the stride; then it snaps through and WAITS out in front, in the air, for the
+   floor to arrive under it */
+function footAt(f,ph,S,D,h,P){
+  const w=P.walk, lift=0.55+0.40*P.run, u=ph<D? ph/D : (ph-D)/(1-D); 
+  if(ph<D){ f.z=S*(0.5-u); f.y=0; f.p=lift*w*sstep(0.55,1,u); }
+  else {
+    const g=1-Math.pow(1-clamp(u/0.6,0,1),2.4);
+    f.z=S*(-0.5+g)+0.10*S*w*Math.sin(Math.PI*clamp((u-0.25)/0.75,0,1));
+    f.y=h*w*sstep(0,0.30,u)*(1-sstep(0.60,1,u));
+    f.p=w*(lift*(1-sstep(0.1,0.5,u))+0.30*sstep(0.1,0.4,u)*(1-sstep(0.6,0.95,u)));
+  }
+}
+/* the arm's target for this moment: which key it is holding, and since when */
+function armKey(k,t,per,out,agit,sg){
+  const n=Math.floor(t/per), q=ARM_SEQ[k], a=ARM_KEY[q[n%q.length]], b=ARM_KEY[q[(n+1)%q.length]], f=snap(t-n*per,0.10);
+  for(let i=0;i<5;i++){ pB.copy(a[i]).lerp(b[i],f); pB.x*=sg; out[i].lerp(pB,agit); }
+}
 export function poseMonster(dt,v,mode){
   const m=monster, u=m.mesh.userData, B=u.B, P=u.P;
-  const tNow=performance.now()/1000;
-  const chase=mode==="chase", alert=mode==="alert", kill=mode==="kill";
-  const walk01=clamp(v/2.2,0,1), run01=clamp((v-2.2)/4.8,0,1);
-  /* ---- slow knobs ---- */
-  const tg={
-    hunch: kill?0.86 : chase?0.62 : alert?-0.04 : 0.36+0.05*walk01,
-    flare: kill?0.22 : chase?0.32 : alert?0.20 : 0.05,
-    rise:  alert?1:0,
-    kill:  kill?1:0,
-    knock: m.knockAnim>0?1:0,
-    agit:  chase||kill?1 : alert?0.6 : 0,
-    gape:  kill?0.62 : chase?0.30 : alert?0.16 : 0,
-    drag:  clamp(v/7,0,1),
-  };
-  const k=kill? 1 : 1-Math.exp(-dt*(chase?6:3.2));
-  for(const key in tg) P[key]+= (tg[key]-P[key])*k;
+  const chase=mode==="chase", alert=mode==="alert", kill=mode==="kill", calm=!chase&&!alert&&!kill;
+  if(mode!==P.mode){ P.mode=mode; P.mt=0; }
+  P.t+=dt; P.mt+=dt;
+  const t=P.t, mt=P.mt; eP=P; eDt=kill?1e3:dt;
+  /* ---- slow knobs. Each change of mind runs down from the head: it goes
+     first, on a stretched neck, and the body is drawn after it ---- */
+  ease("vs",v,14);                           // the AI drops single frames of movement at a waypoint
+  const go01=clamp(P.vs/1.6,0,1), run01=clamp((P.vs-2.2)/4.8,0,1);
+  ease("walk",go01,9); ease("run",run01,5);
+  const w=P.walk, r=P.run, headGo=!alert||mt>0.12, bodyGo=(!alert||mt>0.26)&&(!chase||mt>0.10);
+  if(headGo){
+    ease("y",   kill?1.50 : chase?2.48 : alert?3.16 : 2.72-0.04*w-0.10*r, alert?13:7);
+    ease("z",   kill?0.86 : chase?0.80 : alert?0.09 : 0.44+0.06*w+0.12*r, alert?10:8);
+    ease("x",   kill?0.05 : alert||chase?0 : 0.045, 6);
+    ease("pitch",kill?0.80 : chase?0.02 : alert?0.16 : 0.34, 9);
+    ease("gape", kill?0.75 : chase?0.35 : alert?0.18 : 0, 7);
+  }
+  if(bodyGo){
+    ease("hip", kill?1.44 : chase?1.44-0.09*r : alert?1.75 : 1.53-0.08*w-0.09*r, alert?11:7);
+    ease("hz",  kill?-0.22 : chase?-0.04 : alert?0 : -0.05, 7);
+    ease("rise",alert?1:0, alert?11:10);
+    ease("agit",chase||kill?1:0, chase?9:4);
+    ease("hunch",kill?1:chase?0.5:alert?-0.5:0, 7);
+  }
+  /* drawn up, its feet are pulled in under it; only ground covered lets them out again, or they would slide */
+  if(!alert) P.gath*=Math.exp(-v*dt/0.45); else if(bodyGo) ease("gath",0.8,11);
+  ease("kill",kill?1:0,6); ease("knock",m.knockAnim>0?1:0,11); ease("drag",clamp(P.vs/7,0,1),3);
   /* the wires crawl faster when it is coming for you */
-  u.WR.t.value+=dt*(1.6+2.8*P.agit);
+  u.WR.t.value+=dt*(1.6+2.8*Math.max(P.agit,0.6*P.rise));
   u.WR.a.value=1+1.2*P.agit;
 
-  /* ---- gait: phase from real ground speed ---- */
-  m.anim+=dt*(1.5+v*1.6);
-  const ph=m.anim, A=(0.20+0.44*run01)*walk01;
-  const legs={L:ph+Math.PI, R:ph};
-  const stand={};
-  for(const s of ["L","R"]){
-    const p=legs[s];
-    const tx=-A*Math.sin(p)-0.10*P.hunch;
-    const bend=0.08+0.26*P.hunch+(0.45+0.6*run01)*walk01*Math.pow(Math.max(0,Math.cos(p)),1.5);
-    rot(B["thigh"+s], tx, 0, (s==="L"?1:-1)*(0.03+0.05*P.kill));
-    rot(B["shin"+s], bend, 0, 0);
-    rot(B["foot"+s], -(tx+bend)*0.8, 0, 0);
-    stand[s]=0.72*Math.cos(tx)+0.74*Math.cos(tx+bend)+0.10;
+  /* ---- the feet: phase from ground covered, in strides ---- */
+  const S=lerp(1.16,1.70,r), D=lerp(0.60,0.38,r), off=lerp(0.5,0.40,Math.max(0.5*w,r));
+  m.anim+=v*dt*(P.cad+D/S)/2; P.cad=D/S;
+  const ph=m.anim-Math.floor(m.anim), h=lerp(0.09,0.15,r);
+  footAt(FOOT.L,ph,S,D,h,P); footAt(FOOT.R,(ph+off)%1,S,D,h,P);
+  if(P.kill>0.5){ FOOT.L.z=0.10; FOOT.R.z=-0.42; FOOT.L.y=FOOT.R.y=0; FOOT.L.p=0; FOOT.R.p=0.35; }
+  const width=0.065+0.12*P.kill, sway=Math.cos(TAU*(ph-D/2));
+  const hx=lerp(0.035,0.085,r)*w*sway+0.03*(1-w)*(1-P.rise)*(1-P.kill);
+  let hip=P.hip;
+  for(const k in FOOT){ const f=FOOT[k];
+    f.z=f.z*(1-P.gath)+P.hz*0.7-0.10*P.agit*(1-P.kill); f.p=lerp(f.p,0.62,P.rise);
+    const air=f.y, cp=Math.cos(f.p), sp=Math.sin(f.p);
+    f.y+=ANKLE*cp+BALL*sp; f.z+=BALL*(1-cp)+ANKLE*sp;
+    /* a planted leg must reach the floor; a foot in the air can fall short of its mark */
+    const dz=f.z-P.hz; hip=Math.min(hip,f.y+1.5*air+Math.sqrt(2.105-Math.min(dz*dz,1.2)));
   }
-  /* hips ride the longer (planted) leg so the feet neither float nor sink */
-  const hipY=B.hips.position.y=Math.max(stand.L,stand.R)+0.06;
-  const sway=Math.sin(ph)*walk01;
-  rot(B.hips, 0, 0.14*A*Math.sin(ph), 0.05*sway+0.02*Math.sin(tNow*0.7)*(1-walk01));
-  /* ---- spine: the stoop, rising to its full height when it notices you ---- */
-  const J=P.agit*(1-P.rise)*(1-P.kill), calm=1-P.rise;
-  rot(B.spine, P.hunch*0.40, -B.hips.rotation.y*0.6, -0.03*sway+0.035*calm);
-  rot(B.chest, P.hunch*0.60+0.05*jolt(tNow,7,1)*J, -B.hips.rotation.y*0.8+0.16*jolt(tNow,6,2)*J,
-      0.04*sway+0.05*calm+0.08*jolt(tNow,5,3)*J);
-  const trunk=B.spine.rotation.x+B.chest.rotation.x;
-  /* the head hangs out in front of it; the neck comes up only to look at you */
-  rot(B.neck, 0.30*calm*(1-P.kill)-trunk*0.25*P.agit*(1-P.rise)+0.10*P.kill, 0, -0.06*calm);
-  const look=lerp(lerp(-0.10,-0.55*trunk-0.1,P.agit),0.02,P.rise);
-  const tilt=0.10+0.34*P.rise*(1-P.kill)+Math.sin(tNow*0.6)*0.07*(1-walk01);
-  B.head.userData.rest=[lerp(look,0.80,P.kill), 0, tilt*(1-0.6*P.kill)];
-  B.maw.scale.set(1+P.gape*0.45+0.03*Math.sin(tNow*1.1), 1+P.gape*0.9+0.04*Math.sin(tNow*0.9), 1);
+  /* the hips go down at once and come up slower, or a foot leaving the floor jerks them */
+  hip=P.hl=kill?hip:Math.min(hip,P.hl+(hip-P.hl)*(1-Math.exp(-dt*18)));
+  /* ---- the trunk: from the hips to the rail ---- */
+  B.hips.position.set(hx,hip+0.06,P.hz);
+  pHead.set(P.x,P.y,P.z-0.24*P.knock);
+  pA.copy(pHead).sub(B.hips.position);
+  let reach=pA.length(); if(reach>1.60){ pA.multiplyScalar(1.60/reach); pHead.copy(B.hips.position).add(pA); reach=1.60; }
+  const Ln=0.28, cb=(1.166+reach*reach-Ln*Ln)/(2.16*reach);
+  const th=clamp((Math.atan2(pA.z,pA.y)-(cb<1?Math.acos(cb):0))/0.80,-0.25,1.45), lean=-Math.asin(clamp(pA.x/reach,-0.5,0.5));
+  /* ---- the arms, before the chest that has to follow them ---- */
+  const kick=clamp(P.v0-v,-2.5,2.5); P.v0=v;
+  if(dt>0){                                  // exact pendulum step: the same swing at any frame rate
+    const W0=3.3, Z=0.16, wd=W0*Math.sqrt(1-Z*Z), x0=-0.10*w-0.10*r+0.05*w*Math.sin(TAU*ph);
+    P.pendV=clamp(P.pendV+kick*0.38,-1.6,1.6);
+    const e=Math.exp(-Z*W0*dt), c=Math.cos(wd*dt), s=Math.sin(wd*dt), d0=P.pend-x0, q=(P.pendV+Z*W0*d0)/wd;
+    P.pend=x0+e*(d0*c+q*s); P.pendV=e*(P.pendV*c-(W0*W0*d0+Z*W0*P.pendV)/wd*s);
+  }
+  for(const k in DIR){
+    const A=ARM[k], sg=A.sg, d=DIR[k], L=sg>0, p=P.pend, stiff=P.rise;
+    /* calm: plumb, both together. Alert: the hands turn out, a little off the body */
+    for(let i=0;i<5;i++){
+      const a=p*(1+0.22*i)+CURL[i]*(1-0.7*stiff)*(L?1:1.35);
+      d[i].set(sg*(0.045+0.13*stiff-(i>0?0.05*(1-stiff):0)),-Math.cos(a),Math.sin(a)).normalize();
+    }
+    const ag=P.agit*(1-P.kill);
+    if(ag>0.002) armKey(k,t,L?0.46:0.59,d,ag,sg);
+    if(P.kill>0.002) for(let i=0;i<5;i++){ pB.copy(ARM_KILL[k][i]); pB.x*=sg; d[i].lerp(pB,P.kill); }
+    if(!L&&P.knock>0.002){ const rap=Math.sin(t*26)*0.16; for(let i=0;i<5;i++){ pB.copy(KNOCK[i]); pB.x*=sg; if(i===1) pB.z+=rap; d[i].lerp(pB,P.knock); } }
+  }
+  const ty=-0.24*(DIR.L[0].z-DIR.R[0].z)*P.agit;
+  const hyaw=-0.15*w*Math.cos(TAU*ph);
+  rot(B.hips, th*0.30, hyaw, lean*0.3-0.05*w*sway);
+  rot(B.spine,th*0.30, ty*0.4-hyaw*0.5, lean*0.3+0.03*w*sway);
+  rot(B.chest,th*0.40, ty*0.6-hyaw*0.5, lean*0.4+0.02*w*sway+0.045*(1-P.rise));
+  qHip.copy(B.hips.quaternion); qSpn.copy(qHip).multiply(B.spine.quaternion); qChe.copy(qSpn).multiply(B.chest.quaternion);
+  pC.copy(B.spine.position).applyQuaternion(qHip).add(B.hips.position);
+  pC.add(pA.copy(B.chest.position).applyQuaternion(qSpn));                    // pC: the chest joint, until the leads
+  pNeck.copy(B.neck.position).applyQuaternion(qChe).add(pC);
+  /* the neck bows up out of the shoulders and takes whatever length is left */
+  pMid.copy(pNeck).add(pHead).multiplyScalar(0.5).add(pA.set(0,0.62,0.03).applyQuaternion(qChe).multiplyScalar(0.07));
+  pA.copy(pMid).sub(pNeck); let l=pA.length()||1e-3; pA.multiplyScalar(1/l);
+  _a.setFromUnitVectors(UP,pA); B.neck.quaternion.copy(_b.copy(qChe).invert()).multiply(_a); B.neck2.position.set(0,l,0);
+  pA.copy(pHead).sub(pMid); l=pA.length()||1e-3; pA.multiplyScalar(1/l);
+  qPar.setFromUnitVectors(UP,pA); B.neck2.quaternion.copy(_a.invert()).multiply(qPar); B.head.position.set(0,l,0);
 
-  /* ---- arms: they HANG. Whatever the chest does, the upper arm is
-     counter-rotated back toward the vertical, then swung, flared, flung ---- */
-  const top0=hipY+0.10+0.36*Math.cos(B.spine.rotation.x)+0.62*Math.cos(trunk);     // the shoulders' height
-  const armA=(0.24+0.85*run01)*walk01;
-  for(const s of ["L","R"]){
-    const L=s==="L", sg=L?1:-1, opp=L?legs.R:legs.L;
-    const swing=-armA*Math.sin(opp);
-    let ux=-trunk*0.92+swing-0.10*P.hunch, uz=sg*(P.flare+0.12*run01*Math.abs(Math.sin(opp)))-0.085*calm;
-    let fx=-(0.14+0.30*run01*Math.max(0,Math.sin(opp+0.6))), fg=-0.10-0.25*P.agit, tp=-0.22-0.35*P.agit;
-    /* chase: flung arms — the stride's swing plus stepped jolts per arm */
-    ux+=0.35*jolt(tNow,9,sg*5)*J; uz+=sg*0.22*Math.abs(jolt(tNow,8,sg*7))*J;
-    fx+=0.3*jolt(tNow,11,sg*9)*J;
-    /* the knock: the right arm raised to the wall, the forearm rapping */
-    if(!L&&P.knock>0.01){
-      ux=lerp(ux,-1.25-trunk*0.5,P.knock);
-      fx=lerp(fx,-1.0+0.32*Math.sin(tNow*26),P.knock);
-      fg=lerp(fg,-0.9,P.knock);
+  /* ---- the head's own aim. It is the LAST thing to turn: the body squares up
+     to you first, and the head keeps looking where it was, then is simply on
+     you. Calm, it holds one bearing in the room and re-poses to the next ---- */
+  const by=m.mesh.rotation.y; if(P.yaw===null){ P.yaw=by; P.hy=P.h0=P.h1=by; }
+  if(calm){
+    if(t>=P.hN||Math.abs(wrap(P.h1-by))>0.95){
+      const at=t>=P.hN&&t-P.hN<0.1?P.hN:t, n=++P.hK;
+      P.h0=P.hy; P.r0=P.roll; P.hT=at; P.hN=at+1.1+2.9*hash(n*5.1);
+      P.h1=by+(hash(n*2.9)<0.5?-1:1)*(0.12+0.5*hash(n*7.7)); P.r1=(hash(n*3.3)-0.35)*0.72;
     }
-    /* an arm this long would go through the carpet: the elbow gives instead */
-    const a=trunk+ux, b=a+fx, low=top0-0.92*Math.cos(a)*Math.cos(uz)-0.91*Math.cos(b)-0.19*Math.cos(b)-0.26*Math.cos(b+fg)-0.32*Math.cos(b+fg+tp)-0.04;
-    if(low<0) fx+=(b>0.2?1:-1)*Math.acos(clamp(Math.cos(b)+low/1.5,-1,1))-b;
-    rot(B["clav"+s], 0, 0, sg*(0.16*P.rise+0.20*P.kill+0.10*P.agit)-0.05*calm);
-    rot(B["upper"+s], ux, 0, uz);
-    rot(B["fore"+s], fx, 0, -sg*0.10*P.rise);
-    rot(B["hand"+s], 0.05, 0, -sg*0.05);
-    const flex=0.10*Math.sin(tNow*1.3+sg)+0.16*P.rise*jolt(tNow,2.5,sg*3);
-    rot(B["fing"+s], fg+flex, 0, 0);
-    rot(B["tip"+s], tp+flex*1.4, 0, 0);
-    if(P.kill>0.5){
-      _qp.copy(B.hips.quaternion).multiply(B.spine.quaternion).multiply(B.chest.quaternion).multiply(B["clav"+s].quaternion);
-      for(const [n,x,y,z] of KILL_ARM){
-        const b=B[n+s];
-        _kd.set(sg*x*(L?1:0.86),y+(L?0:0.14),z).normalize().applyQuaternion(_qa.copy(_qp).invert());
-        b.quaternion.setFromUnitVectors(_dn,_kd);
-        _qp.multiply(b.quaternion);
-      }
+  } else if(kill||(chase&&P.hT<t-mt)||(alert&&mt>0.36&&P.hT<t-mt)){ P.h0=P.hy; P.r0=P.roll; P.hT=t; P.hN=0; P.r1=kill?0.30:alert?0.42:0.07; }
+  if(!calm&&P.hN===0) P.h1=by;
+  const sn=kill?1:snap(t-P.hT,0.13);
+  P.hy=P.h0+wrap(P.h1-P.h0)*sn; P.roll=lerp(P.r0,P.r1,sn);
+  _e.set(P.pitch,clamp(wrap(P.hy-by),-1.35,1.35),P.roll,"YXZ");
+  _b.setFromEuler(_e).premultiply(_a.copy(qPar).invert());
+  _e.setFromQuaternion(_b,"XYZ");
+  const rest=B.head.userData.rest||(B.head.userData.rest=[0,0,0]);
+  rest[0]=_e.x; rest[1]=_e.y; rest[2]=_e.z;
+  if(kill) rot(B.head,rest[0],rest[1],rest[2]);
+  B.head.scale.setScalar(1+0.35*P.kill);     // one frozen frame, and nobody can swear it was smaller
+  B.maw.scale.set(1+P.gape*0.45, 1+P.gape*0.9, 1);
+
+  /* ---- set the arms ---- */
+  for(const k in DIR){
+    const A=ARM[k], sg=A.sg, d=DIR[k], clav=B["clav"+k];
+    rot(clav,0,0,sg*0.22*P.hunch-0.04*(1-P.rise)*(1-P.kill));
+    qPar.copy(qChe).multiply(clav.quaternion);
+    pB.copy(clav.position).applyQuaternion(qChe).add(pC).add(pA.copy(B["upper"+k].position).applyQuaternion(qPar));
+    /* the elbow and the wrist give before a hand goes through the carpet */
+    if(P.kill<0.5) for(let n=0;n<4;n++){
+      let y=pB.y, low=9; for(let i=0;i<5;i++){ y+=A[LEN[i]]*d[i].y; low=Math.min(low,y); }
+      if(low>0.05) break;
+      const up=(0.06-low)*0.85; for(let i=1;i<5;i++){ d[i].y=Math.min(d[i].y+up,0.2); d[i].z+=(d[i].z<-0.15?-1:1)*0.35*up; d[i].normalize(); }
     }
+    const fan=1.4*Math.max(P.agit,P.kill);   // the fingers spread across your view, not along it
+    for(let i=0;i<5;i++){ aim(B[ARM_B[i]+k],d[i]); if(i===2){ _a.setFromAxisAngle(UP,sg*fan); B["hand"+k].quaternion.multiply(_a); qPar.multiply(_a); } }
+  }
+  /* ---- set the legs: two bones onto a planted foot, the knee ahead ---- */
+  for(const k in FOOT){
+    const f=FOOT[k], sg=ARM[k].sg, th0=B["thigh"+k];
+    pA.copy(th0.position).applyQuaternion(qHip).add(B.hips.position);
+    pB.set(sg*width+hx*0.35,f.y,f.z).sub(pA);
+    const L=clamp(pB.length(),0.55,THIGH+SHIN-0.002); pB.normalize();
+    const a=Math.acos(clamp((THIGH*THIGH+L*L-SHIN*SHIN)/(2*THIGH*L),-1,1)), kn=Math.PI-Math.acos(clamp((THIGH*THIGH+SHIN*SHIN-L*L)/(2*THIGH*SHIN),-1,1));
+    qLeg.setFromEuler(_e.set(Math.atan2(-pB.z,-pB.y),0,Math.asin(clamp(pB.x,-1,1)),"XYZ"));
+    qLeg.multiply(_a.setFromAxisAngle(UP,sg*(0.10+0.18*P.kill))).multiply(_a.setFromAxisAngle(XA,-a));
+    th0.quaternion.copy(_a.copy(qHip).invert()).multiply(qLeg);
+    B["shin"+k].quaternion.setFromAxisAngle(XA,kn);
+    qLeg.multiply(B["shin"+k].quaternion).invert();
+    B["foot"+k].quaternion.setFromAxisAngle(XA,f.p).premultiply(qLeg);
   }
   /* ---- the leads: hung from the back, solved so the last length always lies
      on the carpet, thrown wide when it turns ---- */
-  if(dt>0){
-    const yaw=m.mesh.rotation.y, d=P.yaw===null?0:Math.atan2(Math.sin(yaw-P.yaw),Math.cos(yaw-P.yaw)); P.yaw=yaw;
-    P.swing+=(clamp(d/dt*0.10,-0.5,0.5)-P.swing)*(1-Math.exp(-dt*4));
-  }
-  const top=hipY+0.10+0.36*Math.cos(B.spine.rotation.x)+0.35*Math.cos(trunk)+0.08*Math.sin(trunk);
-  for(const s of ["L","R"]){
-    const sg=s==="L"?1:-1, w=Math.sin(ph*0.5+sg)*0.05*walk01;
-    const a0=0.16+0.40*P.drag+w, a1=0.36+0.50*P.drag-w;
+  if(dt>0){ const d=wrap(by-P.yaw); P.yaw=by; ease("swing",clamp(d/dt*0.10,-0.5,0.5),4); }
+  const top=pA.copy(B.lineL0.position).applyQuaternion(qChe).add(pC).y;
+  _b.copy(qChe).invert();
+  for(const k in ARM){
+    const sg=ARM[k].sg, wv=Math.sin(TAU*ph+sg)*0.05*w, a0=0.10+0.20*P.drag+wv, a1=0.20+0.34*P.drag-wv;
     const a2=Math.acos(clamp((top-0.065-0.85*Math.cos(a0)-0.95*Math.cos(a1))/0.95,-0.2,1));
-    rot(B["line"+s+0], a0-trunk, 0, sg*0.05-P.swing-B.chest.rotation.z);
-    rot(B["line"+s+1], a1-a0, 0, -P.swing*0.6);
-    rot(B["line"+s+2], a2-a1, 0, sg*0.06);
-    rot(B["line"+s+3], Math.PI/2-a2, 0, sg*0.22-P.swing);
+    B["line"+k+0].quaternion.setFromEuler(_e.set(a0,0,sg*0.05-P.swing,"XYZ")).premultiply(_b);
+    rot(B["line"+k+1], a1-a0, 0, -P.swing*0.6);
+    rot(B["line"+k+2], a2-a1, 0, sg*0.06);
+    rot(B["line"+k+3], Math.PI/2-a2, 0, sg*0.22-P.swing);
   }
   if(m.knockAnim>0) m.knockAnim-=dt;
 }
-/* head twitch: snappy stepped jolts of the knot — occasional bursts when
-   it's alone, near-constant while it's coming for you. Written as an offset
-   on the rest the pose just set, and settling back onto it. */
+/* head twitch, an offset on the rest the pose just set. Alone, it is one wrong
+   angle, taken in an instant and HELD; coming for you, a short burst of them.
+   Rare and brief on purpose: the steadier the head, the worse the body. */
 export function twitchHead(dt,agitated){
   const m=monster, H=m.mesh.userData.B.head, r=H.userData.rest||[0,0,0.16];
   const tw=H.userData.tw||(H.userData.tw=[0,0,0]);
   if(m.twitchDur>0){
     m.twitchDur-=dt;
-    const j=Math.floor(performance.now()/1000*16)+m.twitchSeed;
-    tw[0]=(hash(j*2.3+71)-0.5)*0.35; tw[1]=(hash(j)-0.5)*1.0; tw[2]=(hash(j*1.7+13)-0.5)*0.6;
-    if(m.twitchDur<=0) m.twitchT = agitated? rand(0.12,0.55) : rand(3.5,9);
+    const j=(agitated?Math.floor(performance.now()/1000*14):0)+m.twitchSeed;
+    tw[0]=(hash(j*2.3+71)-0.5)*0.35; tw[1]=(hash(j)-0.5)*0.8; tw[2]=(hash(j*1.7+13)-0.5)*0.7;
+    if(m.twitchDur<=0) m.twitchT = agitated? rand(0.7,1.9) : rand(3.5,9);
   } else {
     const settle=Math.pow(0.001,dt);          // snap back to rest fast
     tw[0]*=settle; tw[1]*=settle; tw[2]*=settle;
     m.twitchT-=dt;
     if(m.twitchT<=0){
-      m.twitchDur = agitated? rand(0.5,1.3) : rand(0.25,0.7);
+      m.twitchDur = agitated? rand(0.12,0.30) : rand(0.3,1.1);
       m.twitchSeed = Math.floor(Math.random()*1e4);
     }
   }
