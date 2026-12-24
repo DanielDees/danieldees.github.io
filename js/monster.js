@@ -30,17 +30,16 @@ function smokeTex(){
 }
 
 /* ================= the body: a man-shape made of black wire =================
-   The classic Lifeform: 3.3m of twisted black cable in the rough shape of a
-   person, arms that reach the floor, fingers that are just the wire running
-   out, and no face — the head is a knot. It is ONE SkinnedMesh on a 21-bone
-   skeleton. Every strand is a tube weighted down the joint chain it runs
-   along, so a wire BENDS through an elbow instead of breaking at it, and a
-   bundle can twist, pinch at the joints and fray without a single seam.
-   The strands also WRITHE: a wave travels down each one in the vertex shader,
-   loudest on the loose ends, so the figure is never quite still even when it
-   is standing in a corridor doing nothing. */
-const WIRE_PAL=[0x0c0b0a,0x100e0c,0x15120e,0x0a0a0b,0x1a1510,0x0e0d0d,0x13100d];
+   The Lifeform: 3.3m of black cable laid up like muscle over nothing. Wires
+   run unbroken from the ribs and the neck over the shoulder to the fingertips;
+   the belly is empty but for the spine; the head is wound round a hole; and
+   two leads hang out of its back and drag behind it. ONE SkinnedMesh, one
+   draw, 32 bones. */
+const WIRE_PAL=[0x1b1815,0x211d18,0x161514,0x2a241c,0x141312,0x1e1b18];
 const _wt=new THREE.Vector3(), _wo=new THREE.Vector3();
+const TAU=Math.PI*2, v3=(x,y,z)=>new THREE.Vector3(x,y,z);
+const sstep=(a,b,x)=>{ const t=clamp((x-a)/(b-a),0,1); return t*t*(3-2*t); };
+const LINE_Y=[2.42,1.57,0.62,-0.33], LINE_END=-1.18;
 
 /* bind pose, model space, facing +z. Every rotation the pose writes is
    relative to this, so the bind pose IS the rest silhouette. */
@@ -54,82 +53,97 @@ function wireBones(){
     b.userData.i=list.length; B[name]=b; list.push(b);
   };
   mk("hips",null,0,1.62,0);
-  mk("spine","hips",0,1.72,0);
-  mk("chest","spine",0,2.08,0);
-  mk("neck","chest",0,2.74,0.01);
-  mk("head","neck",0,2.95,0.03);
+  mk("spine","hips",0,1.72,-0.03);
+  mk("chest","spine",0,2.08,-0.05);
+  mk("neck","chest",0,2.74,-0.01);
+  mk("head","neck",0,2.96,0.05);
+  mk("maw","head",0,3.09,0.17);              // scaled, never turned: it dilates the hole
   for(const [s,k] of [[1,"L"],[-1,"R"]]){
     mk("clav"+k,"chest",s*0.05,2.64,0);
     mk("upper"+k,"clav"+k,s*0.29,2.70,0);
     mk("fore"+k,"upper"+k,s*0.35,1.78,0);
     mk("hand"+k,"fore"+k,s*0.37,0.87,0.02);
     mk("fing"+k,"hand"+k,s*0.375,0.68,0.02);
+    mk("tip"+k,"fing"+k,s*0.39,0.42,0.03);
     mk("thigh"+k,"hips",s*0.13,1.56,0);
     mk("shin"+k,"thigh"+k,s*0.14,0.84,0.02);
     mk("foot"+k,"shin"+k,s*0.14,0.10,0);
+    for(let i=0;i<4;i++) mk("line"+k+i, i?"line"+k+(i-1):"chest", s*0.05,LINE_Y[i],-0.13);
   }
   return {B,list};
 }
 
-/* every wire in the body goes through here: a polyline of {p,r,b0,b1,w,a}
-   becomes a 4-sided tube (parallel-transport frames, so it never twists
-   about itself) carrying its skin weights and its writhe */
+/* every wire goes through here: a polyline of {p,r,b0,b1,w,a,g} becomes an
+   S-sided parallel-transport tube. a is its writhe, g how exposed it is
+   (0 buried … 1 on the outside), which is all the shadowing the body has. */
 class WireAcc{
-  constructor(){ this.P=[]; this.N=[]; this.C=[]; this.SI=[]; this.SW=[]; this.WR=[]; this.PH=[]; this.I=[]; this.n=0; }
-  strand(pts,col,dir,ph){
-    const n=pts.length, S=4; if(n<2) return;
+  constructor(){ this.P=[]; this.N=[]; this.C=[]; this.SI=[]; this.SW=[]; this.WR=[]; this.PH=[]; this.LY=[]; this.I=[]; this.I0=[]; this.n=0; }
+  strand(pts,o={}){
+    const n=pts.length, S=o.S||3; if(n<2) return;
+    const col=new THREE.Color(o.col!==undefined? o.col : WIRE_PAL[Math.floor(Math.random()*WIRE_PAL.length)]);
+    const dx=rand(-1,1), dy=rand(-1,1), dz=rand(-1,1), dl=1/(Math.hypot(dx,dy,dz)||1), ph=rand(0,7);
     const base=this.n, Nv=new THREE.Vector3(), Bv=new THREE.Vector3();
-    let arc=0;
+    let arc=0, turn=0;
     for(let i=0;i<n;i++){
+      const q=pts[i], g=q.g===undefined?1:q.g, a=q.a*dl;
       _wt.copy(pts[Math.min(n-1,i+1)].p).sub(pts[Math.max(0,i-1)].p).normalize();
       if(i===0){ Nv.set(0,1,0); if(Math.abs(_wt.y)>0.9) Nv.set(1,0,0); }
       Nv.addScaledVector(_wt,-Nv.dot(_wt)).normalize();
       Bv.crossVectors(_wt,Nv);
-      if(i>0) arc+=pts[i].p.distanceTo(pts[i-1].p);
-      const q=pts[i];
+      if(i>0){ const d=q.p.distanceTo(pts[i-1].p); arc+=d; turn+=d*TAU/(2.4*Math.max(q.r,0.004)); }
       for(let k=0;k<S;k++){
-        const th=k/S*Math.PI*2, c=Math.cos(th), s=Math.sin(th);
+        const th=k/S*TAU, c=Math.cos(th), s=Math.sin(th);
         _wo.set(Nv.x*c+Bv.x*s, Nv.y*c+Bv.y*s, Nv.z*c+Bv.z*s);
         this.P.push(q.p.x+_wo.x*q.r, q.p.y+_wo.y*q.r, q.p.z+_wo.z*q.r);
         this.N.push(_wo.x,_wo.y,_wo.z);
-        this.C.push(col.r,col.g,col.b);
+        this.C.push(col.r*g,col.g*g,col.b*g);
         this.SI.push(q.b0,q.b1,0,0); this.SW.push(1-q.w,q.w,0,0);
-        this.WR.push(dir.x,dir.y,dir.z,q.a); this.PH.push(ph+arc*8.5);
+        this.WR.push(dx*a,dy*a,dz*a,Math.min(g*g,1.6)); this.PH.push(ph+arc*8.5,q.r);
+        this.LY.push(c,s,o.coil?turn:-1);
       }
     }
+    const I=o.col===0? this.I0 : this.I;
     for(let i=0;i<n-1;i++) for(let k=0;k<S;k++){
       const a=base+i*S+k, b=base+i*S+(k+1)%S;
-      this.I.push(a,b,a+S, b,b+S,a+S);
+      I.push(a,b,a+S, b,b+S,a+S);
     }
     this.n+=n*S;
   }
+  /* an unlit black solid turned about z, so the lamp behind it never shows
+     through the head: prof is [radius,z] from the back pole to the throat */
+  hollow(at,prof,seg,bone){
+    const base=this.n, m=prof.length;
+    for(const [r,z] of prof) for(let k=0;k<seg;k++){
+      const a=k/seg*TAU, p=at(Math.cos(a)*r,Math.sin(a)*r,z);
+      this.P.push(p.x,p.y,p.z); this.N.push(Math.cos(a),Math.sin(a),0); this.C.push(0,0,0);
+      this.SI.push(bone,bone,0,0); this.SW.push(1,0,0,0); this.WR.push(0,0,0,0); this.PH.push(0,0.001); this.LY.push(1,0,-1);
+    }
+    for(let i=0;i<m-1;i++) for(let k=0;k<seg;k++){
+      const a=base+i*seg+k, b=base+i*seg+(k+1)%seg;
+      this.I0.push(a,b,a+seg, b,b+seg,a+seg);
+    }
+    this.n+=m*seg;
+  }
   geometry(){
-    const g=new THREE.BufferGeometry();
-    g.setAttribute("position",new THREE.Float32BufferAttribute(this.P,3));
-    g.setAttribute("normal",new THREE.Float32BufferAttribute(this.N,3));
-    g.setAttribute("color",new THREE.Float32BufferAttribute(this.C,3));
+    const g=new THREE.BufferGeometry(), f=(k,a,n)=>g.setAttribute(k,new THREE.Float32BufferAttribute(a,n));
+    f("position",this.P,3); f("normal",this.N,3); f("color",this.C,3);
     g.setAttribute("skinIndex",new THREE.Uint16BufferAttribute(this.SI,4));
-    g.setAttribute("skinWeight",new THREE.Float32BufferAttribute(this.SW,4));
-    g.setAttribute("aWr",new THREE.Float32BufferAttribute(this.WR,4));
-    g.setAttribute("aPh",new THREE.Float32BufferAttribute(this.PH,1));
-    g.setIndex(this.I);
+    f("skinWeight",this.SW,4); f("aWr",this.WR,4); f("aPh",this.PH,2); f("aLay",this.LY,3);
+    g.setIndex(this.I0.concat(this.I));       // the black insides first: they depth-kill the wires behind them
     return g;
   }
 }
 
 /* a BUNDLE runs down a joint chain: the axis is a centripetal Catmull-Rom
-   through the joints (so a strand rounds a shoulder instead of folding at
-   it), R is the bundle's radius at each joint, E its [x,z] ellipse, `bulge`
-   swells a span in the middle (thigh, forearm). `ref` is the frame's
+   through the joints, R the bundle's radius at each joint, `bulge` swells a
+   span toward its near end the way muscle does. `ref` is the frame's
    reference axis and must never run parallel to the chain. */
 class WireChain{
   constructor(J,bones,R,o={}){
-    this.J=J; this.bones=bones; this.R=R;
-    this.E=o.E||J.map(()=>[1,1]); this.bulge=o.bulge||bones.map(()=>0);
-    this.ref=o.ref||new THREE.Vector3(0,0,1);
+    this.J=J; this.bones=bones; this.R=R; this.bulge=o.bulge||bones.map(()=>0);
+    this.ref=o.ref||new THREE.Vector3(0,0,1); this.soft=o.soft||0.2;
     this.curve=new THREE.CatmullRomCurve3(J,false,"centripetal");
-    let len=0; for(let i=1;i<J.length;i++) len+=J[i].distanceTo(J[i-1]);
-    this.lenPer=len/(J.length-1);
+    this.len=[]; for(let i=1;i<J.length;i++) this.len.push(J[i].distanceTo(J[i-1]));
   }
   at(s,out){
     const nS=this.J.length-1, t=clamp(s/nS,0,1);
@@ -137,200 +151,241 @@ class WireChain{
     out.D=this.curve.getTangent(t,out.D||new THREE.Vector3()).normalize();
     out.U=(out.U||new THREE.Vector3()).copy(this.ref).addScaledVector(out.D,-this.ref.dot(out.D)).normalize();
     out.V=(out.V||new THREE.Vector3()).crossVectors(out.D,out.U);
-    const k=Math.min(Math.floor(s),nS-1), f=clamp(s-k,0,1);
-    const R=lerp(this.R[k],this.R[k+1],f)*(1+this.bulge[k]*Math.sin(Math.PI*f));
-    out.R=R;
-    out.xs=lerp(this.E[k][0],this.E[k+1][0],f); out.zs=lerp(this.E[k][1],this.E[k+1][1],f);
-    /* skin: the span's bone, blended half-and-half into its neighbour
-       across the last fifth either side of a joint */
+    const k=clamp(Math.floor(s),0,nS-1), f=clamp(s-k,0,1);
+    out.R=lerp(this.R[k],this.R[k+1],f)*(1+this.bulge[k]*Math.sin(Math.PI*Math.pow(f,0.7)));
     out.b0=this.bones[k]; out.b1=this.bones[k]; out.w=0;
-    if(f<0.22&&k>0){ out.b1=this.bones[k-1]; out.w=0.5*(1-f/0.22); }
-    else if(f>0.78&&k<nS-1){ out.b1=this.bones[k+1]; out.w=0.5*(f-0.78)/0.22; }
+    const q=this.soft;
+    if(f<q&&k>0){ out.b1=this.bones[k-1]; out.w=0.5*(1-f/q); }
+    else if(f>1-q&&k<nS-1){ out.b1=this.bones[k+1]; out.w=0.5*(f-1+q)/q; }
     return out;
+  }
+  /* sample stations: rings are spent at the joints, where a wire bends */
+  stations(s0,s1,step){
+    const out=[]; let s=s0;
+    while(s<s1-1e-4){
+      out.push(s);
+      const k=clamp(Math.floor(s),0,this.len.length-1), f=s-k, L=this.len[k];
+      const near=Math.min(f,1-f)*L;
+      s+=Math.min(step*(near<0.12?0.62:1.35)/L,0.34);
+    }
+    out.push(s1); return out;
   }
 }
 const _fr={};
-/* one strand down a chain. o: {s0,s1,ang,twist,rho,rad,kink,peel,fray,wr,tipR} */
-function chainStrand(acc,ch,o){
-  const col=new THREE.Color(WIRE_PAL[Math.floor(Math.random()*WIRE_PAL.length)]);
-  const span=o.s1-o.s0, n=Math.max(4,Math.ceil(span*ch.lenPer/0.035)+1);
-  const kp=[rand(0,7),rand(0,7),rand(0,7)], kf=[rand(2.5,5),rand(2.5,5),rand(2.5,5)];
-  const wob=rand(0,7), pts=[];
+/* one wire down a chain. o: {s0,s1,ang,twist,rho,rad,kink,lift:[{s,w,h}],fray,wr,tipR,S,coil,g} */
+function lay(acc,ch,o){
+  const st=ch.stations(o.s0,o.s1,o.step||0.05), n=st.length;
+  const kp=[rand(0,7),rand(0,7),rand(0,7)], kf=[rand(2.5,5),rand(2.5,5),rand(2.5,5)], wob=rand(0,7), kink=o.kink||0;
+  const pts=[];
   for(let i=0;i<n;i++){
-    const u=i/(n-1), s=o.s0+span*u, F=ch.at(s,_fr);
-    /* peel: a stretch where the strand lifts off the bundle and loops out */
+    const s=st[i], u=(s-o.s0)/(o.s1-o.s0), F=ch.at(s,_fr);
     let lift=0, amp=o.wr;
-    for(const pl of o.peel||[]){
-      const e=Math.exp(-Math.pow((s-pl.s)/pl.w,2));
-      lift+=pl.h*e; amp+=0.03*e;
-    }
-    /* fray: a strand that quits early curls away from the bundle at its end */
-    if(o.fray){ const e=clamp((u-0.72)/0.28,0,1); lift+=o.fray*e*e; amp+=0.045*e; }
-    const th=o.ang+o.twist*s+0.35*Math.sin(s*1.7+wob);
-    const rr=F.R*(o.rho+lift);
-    const p=F.A.clone()
-      .addScaledVector(F.U,Math.cos(th)*rr*F.zs)
-      .addScaledVector(F.V,Math.sin(th)*rr*F.xs);
-    p.x+=Math.sin(s*kf[0]+kp[0])*o.kink; p.y+=Math.sin(s*kf[1]+kp[1])*o.kink*0.5; p.z+=Math.sin(s*kf[2]+kp[2])*o.kink;
-    /* wires taper to a point where they end — hidden in the body at the
-       root, bare at a fingertip */
-    const tip=Math.min(1,u/0.08,(1-u)/0.12);
-    const r=o.rad*lerp(o.tipR||0.18,1,clamp(tip,0,1));
-    pts.push({p,r,b0:F.b0,b1:F.b1,w:F.w,a:amp});
+    for(const pl of o.lift||[]){ const e=Math.exp(-Math.pow((s-pl.s)/pl.w,2)); lift+=pl.h*e; amp+=0.25*pl.h*e; }
+    if(o.fray){ const e=clamp((u-0.7)/0.3,0,1); lift+=o.fray*e*e; amp+=0.3*o.fray*e; }
+    const th=o.ang+o.twist*s+0.22*Math.sin(s*1.7+wob), rr=F.R*o.rho+lift;
+    const p=F.A.clone().addScaledVector(F.U,Math.cos(th)*rr).addScaledVector(F.V,Math.sin(th)*rr);
+    if(kink){ p.x+=Math.sin(s*kf[0]+kp[0])*kink; p.y+=Math.sin(s*kf[1]+kp[1])*kink*0.5; p.z+=Math.sin(s*kf[2]+kp[2])*kink; }
+    /* a wire tapers to a point where it ends, and never outweighs the bundle it is in */
+    const tip=clamp(Math.min(u/0.05,(1-u)/0.1),0,1);
+    const r=Math.min(o.rad,F.R*0.62+0.0012)*lerp(o.tipR||0.2,1,tip);
+    pts.push({p,r,b0:F.b0,b1:F.b1,w:F.w,a:amp,g:o.g===undefined?1:o.g});
   }
-  acc.strand(pts,col,new THREE.Vector3(rand(-1,1),rand(-1,1),rand(-1,1)).normalize(),rand(0,7));
+  acc.strand(pts,o);
 }
-/* a closed-ish free wire (rib, girdle, head knot) bound to one or two bones */
-function looseStrand(acc,pts,rad,bone,wr,blend){
-  const col=new THREE.Color(WIRE_PAL[Math.floor(Math.random()*WIRE_PAL.length)]);
-  const n=pts.length;
-  acc.strand(pts.map((p,i)=>{
-    const u=i/(n-1), tip=Math.min(1,u/0.1,(1-u)/0.1);
-    const bw=blend? blend(p):null;
-    return {p, r:rad*lerp(0.25,1,clamp(tip,0,1)), b0:bone, b1:bw?bw.b:bone, w:bw?bw.w:0, a:wr};
-  }),col,new THREE.Vector3(rand(-1,1),rand(-1,1),rand(-1,1)).normalize(),rand(0,7));
+/* the dark inside of a limb: without it a lamp behind shows through the lay */
+function core(acc,ch,s0,s1,k){
+  const st=ch.stations(s0,s1,0.09);
+  acc.strand(st.map((s,i)=>{ const F=ch.at(s,_fr);
+    return {p:F.A.clone(), r:F.R*k*(i===0||i===st.length-1?0.1:1), b0:F.b0,b1:F.b1,w:F.w,a:0,g:0}; }),{S:5,col:0});
 }
-const peelMaybe=(p,s0,s1)=> Math.random()<p? [{s:rand(s0,s1), w:rand(0.16,0.3), h:rand(0.8,2.0)}] : [];
+/* a binding round a joint: the knob a limb bends at. Wound on a slant and
+   unevenly — square to the limb and evenly spaced it is a row of cuffs */
+function bind(acc,ch,s,half,turns,rho,rad,g=0.9){
+  const L=ch.len[clamp(Math.floor(s),0,ch.len.length-1)], h=half/L, n=Math.ceil(turns*9), ph=rand(0,7), dir=Math.random()<0.5?-1:1, slant=rand(0.35,0.95)*h, w1=rand(0,7), pts=[];
+  for(let i=0;i<=n;i++){
+    const u=i/n, th=ph+dir*u*turns*TAU, F=ch.at(s-h+2*h*(u+0.16*Math.sin(u*7+w1))+slant*Math.cos(th+w1),_fr);
+    const rr=F.R*rho*(0.84+0.2*Math.sin(u*Math.PI)+0.10*Math.sin(th*0.63+w1));
+    pts.push({p:F.A.clone().addScaledVector(F.U,Math.cos(th)*rr).addScaledVector(F.V,Math.sin(th)*rr),
+      r:rad*(i===0||i===n?0.4:1), b0:F.b0,b1:F.b1,w:F.w,a:0.002,g});
+  }
+  acc.strand(pts);
+}
+/* a free wire through given points; skin(p,u) → [b0,b1,w], or one bone */
+function free(acc,P,rad,skin,wr,o={}){
+  const n=P.length, one=typeof skin==="number";
+  acc.strand(P.map((p,i)=>{
+    const u=i/(n-1), k=one? [skin,skin,0] : skin(p,u), t=clamp(Math.min(u/0.12,(1-u)/(o.taper||0.12)),0,1);
+    return {p, r:rad*lerp(o.tipR||0.3,1,t), b0:k[0],b1:k[1],w:k[2], a:wr*(o.pinned?Math.sin(Math.PI*u):1), g:o.g?o.g(u):1};
+  }),o);
+}
+/* slack between two points on two bones: it sags, and it stretches into a web
+   when the bones part */
+function slack(acc,p0,p1,b0,b1,sag,rad){
+  const P=[], n=11, bx=rand(-0.03,0.03), bz=rand(-0.05,0.05);
+  for(let i=0;i<=n;i++){ const u=i/n, k=4*u*(1-u); P.push(p0.clone().lerp(p1,u).add(v3(bx*k,-sag*k,bz*k))); }
+  free(acc,P,rad,(p,u)=>[b0,b1,sstep(0.05,0.95,u)],0.012,{pinned:true,tipR:0.6});
+}
 
 function buildWireBody(B){
-  const acc=new WireAcc(), V=(x,y,z)=>new THREE.Vector3(x,y,z), I=n=>B[n].userData.i;
-  const X=V(1,0,0);
-  /* ---- the trunk: a braid pinched thin at the waist, barrelled at the ribs ---- */
-  const torso=new WireChain(
-    [V(0,1.40,0),V(0,1.60,0),V(0,2.02,0.01),V(0,2.40,0.02),V(0,2.70,0)],
-    [I("hips"),I("spine"),I("chest"),I("chest")],
-    [0.05,0.12,0.062,0.15,0.11],
-    {E:[[1,1],[1.2,0.72],[1.05,0.8],[1.2,0.72],[1.35,0.6]], bulge:[0.1,0,0.15,0]});
-  for(let i=0;i<22;i++){
-    chainStrand(acc,torso,{s0:rand(0,0.6), s1:rand(3.3,4), ang:rand(0,7),
-      twist:(Math.random()<0.5?-1:1)*rand(0.6,1.6), rho:Math.sqrt(rand(0.12,1)),
-      rad:i<4? rand(0.017,0.022):rand(0.007,0.015), kink:rand(0.004,0.014), wr:rand(0.003,0.008),
-      peel:peelMaybe(0.3,0.8,3.6)});
-  }
-  wrapStrand(acc,torso,1.1,2.1); wrapStrand(acc,torso,0.4,1.2);
-  /* ribs: half-hoops round the chest, sloping down to the front, some of
-     them broken off short — you can see into it between them */
-  for(const y0 of [2.15,2.24,2.33,2.42,2.51]) for(const s of [-1,1]){
-    const a1=rand(0.18,0.48)*Math.PI, pts=[];
-    const rx=0.19*rand(0.98,1.1), rz=0.115*rand(0.98,1.1);
-    for(let a=-Math.PI/2;a<=a1;a+=0.16){
-      const k=(a+Math.PI/2)/Math.PI;
-      pts.push(V(s*rx*Math.cos(a), y0+0.03-0.08*k+Math.sin(a*5+y0*9)*0.006, rz*Math.sin(a)+0.02));
+  const acc=new WireAcc(), I=n=>B[n].userData.i, X=v3(1,0,0);
+  const pick=()=>Math.random()<0.5?-1:1;
+  /* ---- the spine: the only thing joining the ribs to the hips ---- */
+  const spine=new WireChain(
+    [v3(0,1.50,-0.02),v3(0,1.72,-0.055),v3(0,2.08,-0.10),v3(0,2.45,-0.115),v3(0,2.76,-0.05)],
+    [I("hips"),I("spine"),I("chest"),I("chest")],[0.05,0.036,0.034,0.038,0.034],{ref:X});
+  core(acc,spine,0,4,0.7);
+  for(let i=0;i<7;i++) lay(acc,spine,{s0:rand(0,0.2),s1:4,ang:i/7*TAU,twist:1.5,rho:1,rad:i%3?0.010:0.016,S:i%3?3:5,coil:i%3===0,wr:0.002});
+  for(let i=0;i<13;i++) bind(acc,spine,0.45+i*0.26+rand(-0.05,0.05),rand(0.012,0.024),rand(1.3,1.9),rand(1.35,1.6),rand(0.006,0.0095),0.55);
+  /* ---- the ribs: hoops that come round from the spine and do not meet ---- */
+  const ribs=[[2.60,0.115,0.09],[2.53,0.16,0.115],[2.45,0.188,0.13],[2.37,0.20,0.138],[2.29,0.20,0.138],[2.21,0.19,0.13],[2.13,0.17,0.115],[2.05,0.14,0.09]];
+  ribs.forEach(([y,rx,rz],j)=>{ for(const s of [-1,1]){
+    const broken=j<6&&Math.random()<0.2, a1=broken? rand(0.1,0.5) : lerp(1.30,0.45,Math.max(0,j-4)/3)+rand(-0.1,0.1);
+    const a0=-1.45, n=17, flare=rand(0.012,0.045)*(broken?1.8:1);
+    for(let d=0;d<2;d++){
+      const P=[], e=d?rand(0.75,0.95):1, ph=rand(0,7);
+      for(let i=0;i<=n;i++){
+        const u=i/n*e, a=lerp(a0,a1,u), out=1+flare*8*sstep(0.8,1,u), c=d?0.011:0;
+        P.push(v3(s*(rx*out*Math.cos(a)+Math.cos(u*19+ph)*c), y+0.045-0.15*u*u-0.02*u+Math.sin(u*19+ph)*c+rand(-0.002,0.002), rz*out*Math.sin(a)+0.012));
+      }
+      const low=j>5? 0.25*(j-5):0;
+      free(acc,P,d?0.004:rand(0.008,0.0105),()=>[I("chest"),I("spine"),low*0.5],0.003,{S:d?3:4,tipR:0.12,taper:0.5,g:u=>0.45+0.55*u});
     }
-    looseStrand(acc,pts,rand(0.006,0.01),I("chest"),0.006);
+  }});
+  /* what hangs in the cage and across the empty belly */
+  for(let i=0;i<9;i++){
+    const a=rand(0,TAU), b=rand(0,TAU), y0=rand(2.05,2.5), P=[], dead=i<4, y1=dead?rand(1.80,1.95):1.66;
+    for(let k=0;k<=12;k++){ const u=k/12, r=lerp(0.11,dead?0.05:0.11,u)*(1-0.55*Math.sin(Math.PI*u));
+      const t=lerp(a,a+(b-a)*0.3,u); P.push(v3(Math.cos(t)*r*1.15,lerp(y0,y1,u),Math.sin(t)*r*0.8-0.03*Math.sin(Math.PI*u))); }
+    free(acc,P,rand(0.005,0.009),(p)=>p.y>2.0?[I("chest"),I("spine"),sstep(2.2,2.0,p.y)*0.5]:p.y>1.8?[I("spine"),I("chest"),sstep(1.8,2.0,p.y)*0.5]:[I("spine"),I("hips"),dead?0:sstep(1.8,1.66,p.y)],dead?0.014:0.006,{tipR:0.3});
   }
-  /* the girdle: two loose loops slung round the hips */
-  for(const y0 of [1.55,1.65]){
-    const pts=[], rx=0.15, rz=0.095, ph=rand(0,7);
-    for(let a=0;a<=Math.PI*2.15;a+=0.2)
-      pts.push(V(rx*Math.cos(a+ph), y0+Math.sin(a*2+ph)*0.03, rz*Math.sin(a+ph)));
-    looseStrand(acc,pts,0.009,I("hips"),0.006);
+  /* ---- the pelvis: wire wound into two shallow bowls ---- */
+  for(const s of [-1,1]) for(let i=0;i<6;i++){
+    const P=[], ph=rand(0,7), k=rand(0.8,1.08);
+    for(let j=0;j<=16;j++){ const a=ph+j/16*TAU*1.1;
+      P.push(v3(s*(0.095+0.075*k*Math.cos(a)), 1.615+0.085*k*Math.sin(a)+0.02*Math.cos(a), -0.02+0.075*k*Math.sin(a+1.1+i*0.35))); }
+    free(acc,P,rand(0.007,0.012),I("hips"),0.003,{g:()=>0.85});
   }
-  /* ---- the neck: eight wires, thinner than a wrist ---- */
-  const neck=new WireChain(
-    [V(0,2.36,0.02),V(0,2.66,0),V(0,2.80,0.02),V(0,2.97,0.04),V(0,3.12,0.05)],
-    [I("chest"),I("chest"),I("neck"),I("head")],
-    [0.08,0.06,0.04,0.05,0.07]);
-  for(let i=0;i<8;i++)
-    chainStrand(acc,neck,{s0:rand(0,0.8), s1:rand(3.2,4), ang:rand(0,7),
-      twist:(Math.random()<0.5?-1:1)*rand(1,2.2), rho:rand(0.3,1), rad:rand(0.007,0.012),
-      kink:0.006, wr:0.005});
-  /* ---- the head: a knot. Loops wound round an egg whose axis drifts as
-     it goes, so no two lie in the same plane — there is no face in it ---- */
-  const C=V(0,3.13,0.05), HR=V(0.12,0.185,0.14);
-  const neckBlend=p=> p.y<C.y-0.1? {b:I("neck"),w:0.35} : null;
-  for(let L=0;L<14;L++){
-    const n0=V(rand(-1,1),rand(-1,1),rand(-1,1)).normalize();
-    const n1=V(rand(-1,1),rand(-1,1),rand(-1,1)).normalize();
-    const big=L<3? 1.22:1, turns=rand(0.9,1.4), ph=rand(0,7), pts=[];
-    const e1=new THREE.Vector3(), e2=new THREE.Vector3(), nn=new THREE.Vector3();
-    const N=Math.ceil(28*turns);
-    for(let i=0;i<=N;i++){
-      const u=i/N, th=u*turns*Math.PI*2;
-      nn.copy(n0).lerp(n1,u).normalize();
-      e1.set(0,1,0).addScaledVector(nn,-nn.y); if(e1.lengthSq()<1e-4) e1.set(1,0,0);
-      e1.normalize(); e2.crossVectors(nn,e1);
-      const d=e1.multiplyScalar(Math.cos(th)).addScaledVector(e2,Math.sin(th));
-      const r=big*(0.84+0.14*Math.sin(th*3+ph));
-      pts.push(V(C.x+d.x*HR.x*r, C.y+d.y*HR.y*r, C.z+d.z*HR.z*r));
+  /* ---- the neck, craned out of the shoulders ---- */
+  const neck=new WireChain([v3(0,2.50,-0.06),v3(0,2.72,-0.03),v3(0,2.86,0.02),v3(0,2.98,0.05),v3(0,3.10,0.05)],
+    [I("chest"),I("chest"),I("neck"),I("head")],[0.12,0.058,0.036,0.036,0.07],{ref:X});
+  core(acc,neck,0.9,4,0.7);
+  for(let i=0;i<11;i++) lay(acc,neck,{s0:rand(0,0.6),s1:rand(3.6,4),ang:i/11*TAU,twist:0.75,rho:rand(0.9,1.08),
+    rad:i%4?rand(0.006,0.010):0.014,S:i%4?3:5,coil:i%4===0,wr:0.003,step:0.035,lift:i===5?[{s:2.2,w:0.5,h:0.05}]:[]});
+  /* ---- the head: wound round a hole. Every wire comes off the back of the
+     skull, spirals to the rim and goes down it; there is nothing in there ---- */
+  const HC=v3(0,3.10,0.085), ca=Math.cos(0.12), sa=Math.sin(0.12);
+  const at=(x,y,z)=>{ const X1=x*0.122*(y<0?1+0.25*y:1), Y=y*(y<0?0.215:0.165), Z=z*0.15;
+    return v3(HC.x+X1, HC.y+Y*ca-Z*sa, HC.z+Z*ca+Y*sa); };
+  acc.hollow(at,[[0.01,-0.9],[0.5,-0.75],[0.82,-0.3],[0.86,0.2],[0.74,0.52],[0.60,0.56],[0.48,0.25],[0.3,-0.2],[0.01,-0.4]],14,I("head"));
+  const headSkin=z0=>(p,u)=>{ const f=sstep(0.45,0.95,(p.z-HC.z)/0.15); return [I("head"),I("maw"),f]; };
+  for(let L=0;L<24;L++){
+    const turns=rand(0.75,1.5), a0=L/24*TAU+rand(-0.2,0.2), size=rand(0.93,1.09), rim=rand(0.60,0.82), deep=rand(0.1,0.8);
+    const tx=rand(-0.16,0.16), ty=rand(-0.16,0.16), n=Math.ceil(24+20*turns), P=[], G=[], wp=rand(0,7);
+    for(let i=0;i<=n;i++){
+      const u=i/n, a=a0+u*turns*TAU; let r,z,g;
+      if(u<0.72){ const f=lerp(2.95,Math.PI-Math.asin(rim)>1.6?Math.asin(rim):0.8,u/0.72); r=Math.sin(f); z=Math.cos(f); g=0.5+1.4*sstep(0.3,0.7,u); }
+      else { const k=(u-0.72)/0.28, z0=Math.cos(Math.asin(rim)); r=rim*(1-0.42*k*k-0.1*k); z=z0+0.10*Math.sin(k*Math.PI)-deep*k*k; g=lerp(1.9,0.04,sstep(0.05,0.55,k)); }
+      const w=size*(1+0.045*Math.sin(a*2.3+wp));
+      P.push(at(r*Math.cos(a)*w+tx*z*0.5, r*Math.sin(a)*w+ty*z*0.5, z*(z<0?w:1))); G.push(g);
     }
-    looseStrand(acc,pts,rand(0.006,0.011),I("head"),L<3?0.02:0.01,neckBlend);
+    free(acc,P,rand(0.0055,0.0105),headSkin(),0.004,{g:u=>G[Math.round(u*n)]});
   }
-  /* and a few loose ends trailing off the back of the knot */
+  /* a few strung across the opening, off-centre and none of them parallel */
   for(let i=0;i<5;i++){
-    const a=rand(-1.6,1.6), drop=rand(0.22,0.42), pts=[];
-    for(let k=0;k<=10;k++){
-      const u=k/10;
-      pts.push(V(C.x+Math.sin(a)*(0.09+u*0.06)+Math.sin(u*7+a*3)*0.015,
-                 C.y+0.05-u*drop, C.z-0.08-u*0.07+Math.cos(u*6+a)*0.012));
-    }
-    looseStrand(acc,pts,0.006,I("head"),0.05);
+    const x=lerp(-0.42,0.42,(i+rand(0.2,0.8))/5), h=0.62*Math.sqrt(1-x*x*2.2), P=[], lean=rand(-0.14,0.14);
+    for(let k=0;k<=8;k++){ const u=k/8; P.push(at(x+lean*(u-0.5)*2,lerp(h,-h,u),0.62-0.22*Math.sin(Math.PI*u)+0.03*i%0.07)); }
+    free(acc,P,rand(0.0028,0.0045),I("maw"),0.004,{pinned:true,tipR:0.8,g:()=>0.8});
+  }
+  for(let i=0;i<7;i++){
+    const a=rand(-1.9,1.9), drop=rand(0.2,0.55), P=[], c=rand(-0.05,0.05);
+    for(let k=0;k<=12;k++){ const u=k/12;
+      P.push(v3(Math.sin(a)*(0.10+u*0.05)+Math.sin(u*5+a)*0.02+c*u, HC.y+0.10-u*drop, HC.z-Math.abs(Math.cos(a))*0.12-0.06*Math.sin(u*2.4))); }
+    free(acc,P,rand(0.004,0.007),I("head"),0.035,{tipR:0.12});
   }
   for(const [s,k] of [[1,"L"],[-1,"R"]]){
-    /* ---- the arm: out of the ribs, over the shoulder, down to the floor,
-       and splitting four ways at the wrist. The fingers ARE the wire ---- */
-    const F=[0,1,2,3].map(f=>{
-      const z=(f-1.5);
-      return [V(s*0.375,0.68,0.02+z*0.035), V(s*(0.38+0.008*f),0.46,0.03+z*0.055),
-              V(s*0.372,0.26+0.035*Math.abs(z),0.05+z*0.07)];
-    });
-    const armChain=f=>new WireChain(
-      [V(s*rand(0,0.1),rand(2.42,2.64),rand(-0.1,0.1)),
-       V(s*rand(0.1,0.18),2.64+rand(-0.04,0.02),rand(-0.07,0.07)),
-       V(s*0.29,2.67,0),V(s*0.35,1.78,0),V(s*0.37,0.87,0.02),...F[f]],
-      [I("chest"),I("clav"+k),I("upper"+k),I("fore"+k),I("hand"+k),I("fing"+k),I("fing"+k)],
-      [0.04,0.045,0.052,0.036,0.026,0.012,0.009,0.004],
-      {bulge:[0,0,0.25,0.18,0,0,0]});
-    const arms=[0,1,2,3].map(armChain);
+    /* ---- the arm: neck and ribs → shoulder → floor ---- */
+    const F=[-1.9,-0.75,0,0.75,1.5].map((z,f)=>{ const th=f===0;
+      return [v3(s*0.375,th?0.76:0.67,0.02+z*0.028), v3(s*(th?0.40:0.405+0.012*rand(-1,1)),th?0.60:0.42+rand(-0.02,0.02),0.03+z*(th?0.055:0.05)),
+              v3(s*(th?0.37:0.355),th?0.42:0.10+0.045*Math.abs(z)+rand(0,0.03),0.045+z*(th?0.05:0.075))]; });
+    const armB=[I("chest"),I("clav"+k),I("upper"+k),I("fore"+k),I("hand"+k),I("fing"+k),I("tip"+k)];
+    const arm=(P0,P1,f)=>new WireChain([P0,P1,v3(s*0.285,2.69,-0.005),v3(s*0.35,1.78,0),v3(s*0.37,0.87,0.02),...F[f]],
+      armB,[0.030,0.040,0.046,0.026,0.017,0.012,0.009,0.003],{soft:0.35,bulge:[0,0,0.10,0.42,0,-0.15,-0.1]});
+    const mid=arm(v3(s*0.08,2.60,-0.02),v3(s*0.18,2.68,-0.01),2), dir=s*0.55;
+    core(acc,mid,1.75,4.9,0.72);
+    const N=15;
+    for(let i=0;i<N;i++){
+      let P0,P1;
+      if(i<5){ P0=v3(s*rand(0.02,0.05),2.90-0.03*i,-0.05+0.03*i); P1=v3(s*0.15,2.745-0.01*i,-0.06+0.03*i); }
+      else { const front=i%2, t=(i-5)/9;
+        P0=v3(s*(front?rand(0.05,0.13):rand(0.08,0.15)), lerp(2.46,2.08,t), front?0.145-0.03*t:-0.12);
+        P1=v3(s*lerp(0.19,0.235,t), lerp(2.63,2.50,t), front?0.07:-0.07); }
+      const th=TAU*i/N+0.2, big=i%5===2;
+      lay(acc,arm(P0,P1,i%5),{s0:0,s1:7,ang:th,twist:dir,rho:big?0.72:rand(0.86,1.08),rad:big?0.0165:rand(0.0065,0.011),
+        S:big?5:3,coil:big,kink:rand(0,0.004),wr:0.003,tipR:0.12,step:0.062,g:big?0.8:1,
+        lift:Math.random()<0.3?[{s:rand(2.4,3.7),w:rand(0.14,0.26),h:rand(0.03,0.085)}]:[]});
+    }
+    for(let i=0;i<4;i++) lay(acc,mid,{s0:rand(1.9,2.4),s1:rand(3.3,4.0),ang:rand(0,7),twist:-dir*rand(1,3),rho:1.12,rad:rand(0.004,0.006),wr:0.004,fray:rand(0.05,0.16),tipR:0.2});
+    bind(acc,mid,3.0,0.035,3.2,1.42,0.009); bind(acc,mid,4.0,0.022,2.6,1.4,0.006);
+    for(let f=0;f<5;f++){ const c=arm(v3(s*0.08,2.60,-0.02),v3(s*0.18,2.68,-0.01),f);
+      lay(acc,c,{s0:4.1,s1:7,ang:rand(0,7),twist:2.2,rho:0.5,rad:0.0075,wr:0.001,tipR:0.1,step:0.045});
+      for(const j of [5,6]) bind(acc,c,j,0.010,1.7,1.35,0.0045); }
+    /* slack under the arm: a web when it reaches for you */
+    for(let i=0;i<5;i++) slack(acc,v3(s*rand(0.16,0.2),rand(2.12,2.42),rand(-0.08,0.08)),v3(s*rand(0.325,0.35),rand(1.86,2.35),rand(-0.03,0.03)),I("chest"),I("upper"+k),rand(0.08,0.30),rand(0.004,0.0075));
+    /* ---- the leg: off the crest of the pelvis, down to four roots ---- */
+    const T=[-0.62,-0.16,0.24,0.62].map((t,q)=>{ const a=t+s*0.1, L=[0.24,0.36,0.38,0.25][q], x=Math.sin(a), z=Math.cos(a);
+      return [v3(s*0.14+x*L*0.42,0.066,z*L*0.42), v3(s*0.14+x*L,0.010,z*L)]; });
+    T.push([v3(s*0.14,0.04,-0.05),v3(s*0.145,0.012,-0.13)]);
+    const leg=(P0,t)=>new WireChain([P0,v3(s*0.13,1.54,0),v3(s*0.145,0.84,0.03),v3(s*0.14,0.12,-0.005),...T[t]],
+      [I("hips"),I("thigh"+k),I("shin"+k),I("foot"+k),I("foot"+k)],[0.05,0.050,0.029,0.019,0.012,0.003],{soft:0.28,bulge:[0,0.10,0.45,0,0],ref:X});
+    const shank=leg(v3(s*0.08,1.60,0),1);
+    core(acc,shank,0.5,3.0,0.74);
     for(let i=0;i<14;i++){
-      const ch=armChain(i%4), early=i>=11;
-      chainStrand(acc,ch,{s0:rand(0,0.9), s1:early? rand(3.4,4.1):7-rand(0,0.12),
-        ang:rand(0,7), twist:(Math.random()<0.5?-1:1)*rand(0.9,2.0), rho:Math.sqrt(rand(0.1,1)),
-        rad:i<2? rand(0.014,0.017):rand(0.006,0.012), kink:rand(0.004,0.012), wr:rand(0.003,0.007),
-        peel:peelMaybe(0.35,2.3,4.6), fray:early? rand(1.4,2.8):0, tipR:early?0.3:0.12});
+      const a=TAU*i/14, big=i%5===1;
+      lay(acc,leg(v3(s*(0.095+0.07*Math.cos(a)),1.67+0.03*Math.cos(a),0.075*Math.sin(a)-0.01),i%5),{s0:0,s1:5,ang:a,twist:-dir*1.3,
+        rho:big?0.72:rand(0.86,1.08),rad:big?0.018:rand(0.007,0.012),S:big?5:3,coil:big,g:big?0.8:1,kink:rand(0,0.004),wr:0.003,tipR:0.12,
+        lift:Math.random()<0.3?[{s:rand(1.3,2.7),w:rand(0.14,0.26),h:rand(0.03,0.08)}]:[]});
     }
-    wrapStrand(acc,arms[1],rand(2.2,2.6),rand(3.0,3.4)); wrapStrand(acc,arms[2],rand(3.3,3.6),rand(3.9,4.2));
-    /* ---- the leg: out of the pelvis, down, and three toes of wire ---- */
-    const T=[-1,0,1].map(t=>{
-      const a=t*0.42+s*0.12, d=V(Math.sin(a),0,Math.cos(a));
-      return [V(s*0.14,0.10,0).addScaledVector(d,0.16).add(V(0,-0.05,0)),
-              V(s*0.14,0.10,0).addScaledVector(d,0.34).add(V(0,-0.088,0))];
-    });
-    const legs=T.map(tj=>new WireChain(
-      [V(s*0.05,1.48,0),V(s*0.13,1.56,0),V(s*0.14,0.84,0.02),V(s*0.14,0.10,0),...tj],
-      [I("hips"),I("thigh"+k),I("shin"+k),I("foot"+k),I("foot"+k)],
-      [0.05,0.068,0.038,0.03,0.012,0.004],
-      {bulge:[0,0.3,0.2,0,0], ref:X}));
-    for(let i=0;i<13;i++){
-      chainStrand(acc,legs[i%3],{s0:rand(0,0.9), s1:5-rand(0,0.1), ang:rand(0,7),
-        twist:(Math.random()<0.5?-1:1)*rand(0.8,1.9), rho:Math.sqrt(rand(0.1,1)),
-        rad:i<3? rand(0.015,0.019):rand(0.007,0.014), kink:rand(0.004,0.01), wr:rand(0.003,0.007),
-        peel:peelMaybe(0.35,1.5,2.6), tipR:0.12});
-    }
-    wrapStrand(acc,legs[0],rand(1.1,1.4),rand(1.8,2.1)); wrapStrand(acc,legs[1],rand(2.2,2.4),rand(2.7,2.95));
+    for(let i=0;i<3;i++) lay(acc,shank,{s0:rand(1.1,1.5),s1:rand(2.4,2.9),ang:rand(0,7),twist:dir*rand(1.5,3.5),rho:1.12,rad:rand(0.004,0.006),wr:0.004,fray:rand(0.03,0.10),tipR:0.2});
+    bind(acc,shank,2.0,0.045,3.4,1.42,0.010); bind(acc,shank,3.0,0.024,2.4,1.5,0.007);
+    slack(acc,v3(s*0.15,1.62,rand(-0.06,0.06)),v3(s*0.18,rand(1.05,1.25),rand(-0.03,0.05)),I("hips"),I("thigh"+k),0.05,0.007);
+    /* ---- the leads: out of its back and along the floor behind it ---- */
+    const line=new WireChain([v3(s*0.05,2.42,-0.10),...LINE_Y.slice(1).map(y=>v3(s*0.05,y,-0.13)),v3(s*0.05,LINE_END,-0.13)],
+      [0,1,2,3].map(i=>I("line"+k+i)),[0.012,0.014,0.018,0.03,0.05],{soft:0.5});
+    for(let i=0;i<3;i++) lay(acc,line,{s0:0,s1:i?rand(1.7,3.4):rand(3.5,4),ang:TAU*i/3,twist:dir*1.6,rho:1,
+      rad:i?rand(0.005,0.008):0.012,S:i?3:5,coil:!i,wr:0.004,kink:0.02,fray:i?rand(0.03,0.08):0,tipR:0.4,step:0.07});
   }
   return acc.geometry();
 }
-/* a wire WOUND round a bundle over part of its length — the binding that
-   stops a limb reading as a neat hank of parallel cable */
-function wrapStrand(acc,ch,s0,s1){
-  chainStrand(acc,ch,{s0, s1, ang:rand(0,7), twist:(Math.random()<0.5?-1:1)*rand(7,12),
-    rho:rand(1.02,1.2), rad:rand(0.005,0.008), kink:0.003, wr:0.006, tipR:0.4});
-}
 
 export function makeMonster(){
-  /* The wire is near-black by vertex colour; what draws it is the SPECULAR
-     — a thin hot line down every strand wherever a fixture rakes across it,
-     which is exactly how cable reads in a dim room. */
   const WR={t:{value:0}, a:{value:1}};
   const mat=new THREE.MeshPhongMaterial({color:0xffffff, vertexColors:true,
-    specular:0x33302c, shininess:52, skinning:true});
+    specular:0x4a453b, shininess:26, skinning:true});
   mat.onBeforeCompile=sh=>{
     sh.uniforms.uWT=WR.t; sh.uniforms.uWA=WR.a;
     sh.vertexShader=sh.vertexShader
-      .replace("#include <common>","#include <common>\nattribute vec4 aWr;\nattribute float aPh;\nuniform float uWT;\nuniform float uWA;")
-      .replace("#include <begin_vertex>",
-        "#include <begin_vertex>\n  float wv=aPh-uWT;\n  transformed+=aWr.xyz*(sin(wv)*0.65+sin(wv*2.37+1.3)*0.35)*aWr.w*uWA;");
+      .replace("#include <common>",`#include <common>
+attribute vec4 aWr; attribute vec2 aPh; attribute vec3 aLay;
+uniform float uWT; uniform float uWA;
+varying vec4 vLay;`)
+      /* a wire is never drawn thinner than about a pixel (it would break into
+         sparkle down the corridor), and pays for it in gloss */
+      .replace("#include <begin_vertex>",`#include <begin_vertex>
+  float wv=aPh.x-uWT;
+  transformed+=aWr.xyz*(sin(wv)*0.65+sin(wv*2.37+1.3)*0.35)*uWA;
+  float wd=-(modelViewMatrix*vec4(transformed,1.0)).z;
+  float wmin=wd*0.0015/projectionMatrix[1][1];
+  float wsw=max(0.0,sin(aPh.x*0.42-uWT*0.9)-0.82)*2.6;
+  transformed+=normal*(max(wmin-aPh.y,0.0)+aPh.y*wsw);
+  vLay=vec4(aLay,aWr.w*min(1.0,aPh.y/(wmin*2.0)));`);
+    sh.fragmentShader=sh.fragmentShader
+      .replace("#include <common>","#include <common>\nvarying vec4 vLay;")
+      .replace("#include <specularmap_fragment>",`float specularStrength=vLay.w;
+  if(vLay.z>=0.0){
+    float lk=0.5+0.5*dot(vLay.xy,vec2(cos(vLay.z),sin(vLay.z)));
+    lk=mix(0.62+0.6*lk*lk,0.8,smoothstep(1.2,3.2,vViewPosition.z));
+    specularStrength*=lk; diffuseColor.rgb*=lk;
+  }`);
   };
   const g=new THREE.Group();
   const {B,list}=wireBones();
@@ -343,7 +398,7 @@ export function makeMonster(){
   g.userData.B=B; g.userData.WR=WR; g.userData.body=body;
   g.userData.head=B.head;
   /* smoothed pose knobs (see poseMonster) */
-  g.userData.P={hunch:0.26, flare:0.06, rise:0, kill:0, knock:0, agit:0, tilt:0};
+  g.userData.P={hunch:0.34, flare:0.05, rise:0, kill:0, knock:0, agit:0, tilt:0, gape:0, drag:0, swing:0, yaw:null};
   /* ---- darkness aura ----
      aura: nested transparent black shells spanning the light-disruption
      radius. TRUE 3D — it darkens floor, walls and air around it from any
@@ -381,6 +436,10 @@ const rot=(b,x,y,z)=>{ b.rotation.set(x,y,z); };
 /* stepped noise: holds a value for 1/hz s then jumps — the Lifeform does not
    move smoothly, it RE-POSES, and that is most of what makes it wrong */
 const jolt=(t,hz,k)=>(hash(Math.floor(t*hz)*1.37+k*17.9)-0.5)*2;
+/* the kill is aimed, not animated: where each arm bone points, in the body's
+   own frame, for the left side */
+const KILL_ARM=[["upper",0.86,0.10,0.16],["fore",-0.42,-0.84,0.22],["hand",-0.20,-0.70,0.60],["fing",-0.12,-0.45,0.85],["tip",-0.40,-0.90,0.30]];
+const _qp=new THREE.Quaternion(), _qa=new THREE.Quaternion(), _kd=new THREE.Vector3(), _dn=new THREE.Vector3(0,-1,0);
 export function poseMonster(dt,v,mode){
   const m=monster, u=m.mesh.userData, B=u.B, P=u.P;
   const tNow=performance.now()/1000;
@@ -388,12 +447,14 @@ export function poseMonster(dt,v,mode){
   const walk01=clamp(v/2.2,0,1), run01=clamp((v-2.2)/4.8,0,1);
   /* ---- slow knobs ---- */
   const tg={
-    hunch: kill?0.62 : chase?0.46 : alert?0.0 : 0.24+0.06*walk01,
-    flare: kill?0.22 : chase?0.30 : alert?0.26 : 0.06,
+    hunch: kill?0.86 : chase?0.62 : alert?-0.04 : 0.36+0.05*walk01,
+    flare: kill?0.22 : chase?0.32 : alert?0.20 : 0.05,
     rise:  alert?1:0,
     kill:  kill?1:0,
     knock: m.knockAnim>0?1:0,
     agit:  chase||kill?1 : alert?0.6 : 0,
+    gape:  kill?0.62 : chase?0.30 : alert?0.16 : 0,
+    drag:  clamp(v/7,0,1),
   };
   const k=kill? 1 : 1-Math.exp(-dt*(chase?6:3.2));
   for(const key in tg) P[key]+= (tg[key]-P[key])*k;
@@ -408,55 +469,83 @@ export function poseMonster(dt,v,mode){
   const stand={};
   for(const s of ["L","R"]){
     const p=legs[s];
-    const tx=-A*Math.sin(p)-0.04*P.hunch;
-    const bend=0.10+0.12*P.hunch+(0.45+0.5*run01)*walk01*Math.pow(Math.max(0,Math.cos(p)),1.5);
-    rot(B["thigh"+s], tx, 0, (s==="L"?1:-1)*0.03);
+    const tx=-A*Math.sin(p)-0.10*P.hunch;
+    const bend=0.08+0.26*P.hunch+(0.45+0.6*run01)*walk01*Math.pow(Math.max(0,Math.cos(p)),1.5);
+    rot(B["thigh"+s], tx, 0, (s==="L"?1:-1)*(0.03+0.05*P.kill));
     rot(B["shin"+s], bend, 0, 0);
     rot(B["foot"+s], -(tx+bend)*0.8, 0, 0);
     stand[s]=0.72*Math.cos(tx)+0.74*Math.cos(tx+bend)+0.10;
   }
   /* hips ride the longer (planted) leg so the feet neither float nor sink */
-  B.hips.position.y=Math.max(stand.L,stand.R)+0.06;
+  const hipY=B.hips.position.y=Math.max(stand.L,stand.R)+0.06;
   const sway=Math.sin(ph)*walk01;
   rot(B.hips, 0, 0.14*A*Math.sin(ph), 0.05*sway+0.02*Math.sin(tNow*0.7)*(1-walk01));
   /* ---- spine: the stoop, rising to its full height when it notices you ---- */
-  const J=P.agit*(chase?1:0.4);
-  rot(B.spine, P.hunch*0.45, -B.hips.rotation.y*0.6, -0.03*sway);
-  rot(B.chest, P.hunch*0.55+0.05*jolt(tNow,7,1)*J, -B.hips.rotation.y*0.8+0.16*jolt(tNow,6,2)*J,
-      0.04*sway+0.08*jolt(tNow,5,3)*J);
-  const lookUp=-(P.hunch*0.72);
-  rot(B.neck, lookUp*0.45+P.kill*0.35, 0, 0);
-  /* the head keeps the twitch the AI owns (head.rotation is overwritten by
-     the twitch block in updateMonster when it fires; this is the rest) */
-  const tilt=0.16+0.34*P.rise+Math.sin(tNow*0.6)*0.07*(1-walk01);
-  B.head.userData.rest=[lookUp*0.55+P.kill*0.4, 0, tilt];
+  const J=P.agit*(1-P.rise)*(1-P.kill), calm=1-P.rise;
+  rot(B.spine, P.hunch*0.40, -B.hips.rotation.y*0.6, -0.03*sway+0.035*calm);
+  rot(B.chest, P.hunch*0.60+0.05*jolt(tNow,7,1)*J, -B.hips.rotation.y*0.8+0.16*jolt(tNow,6,2)*J,
+      0.04*sway+0.05*calm+0.08*jolt(tNow,5,3)*J);
+  const trunk=B.spine.rotation.x+B.chest.rotation.x;
+  /* the head hangs out in front of it; the neck comes up only to look at you */
+  rot(B.neck, 0.30*calm*(1-P.kill)-trunk*0.25*P.agit*(1-P.rise)+0.10*P.kill, 0, -0.06*calm);
+  const look=lerp(lerp(-0.10,-0.55*trunk-0.1,P.agit),0.02,P.rise);
+  const tilt=0.10+0.34*P.rise*(1-P.kill)+Math.sin(tNow*0.6)*0.07*(1-walk01);
+  B.head.userData.rest=[lerp(look,0.80,P.kill), 0, tilt*(1-0.6*P.kill)];
+  B.maw.scale.set(1+P.gape*0.45+0.03*Math.sin(tNow*1.1), 1+P.gape*0.9+0.04*Math.sin(tNow*0.9), 1);
 
   /* ---- arms: they HANG. Whatever the chest does, the upper arm is
      counter-rotated back toward the vertical, then swung, flared, flung ---- */
-  const trunk=B.spine.rotation.x+B.chest.rotation.x;
-  const armA=(0.28+0.85*run01)*walk01;
+  const top0=hipY+0.10+0.36*Math.cos(B.spine.rotation.x)+0.62*Math.cos(trunk);     // the shoulders' height
+  const armA=(0.24+0.85*run01)*walk01;
   for(const s of ["L","R"]){
-    const sg=s==="L"?1:-1, opp=s==="L"?legs.R:legs.L;
+    const L=s==="L", sg=L?1:-1, opp=L?legs.R:legs.L;
     const swing=-armA*Math.sin(opp);
-    let ux=-trunk*0.9+swing+0.12*P.hunch, uz=sg*(P.flare+0.12*run01*Math.abs(Math.sin(opp)));
-    let fx=-(0.18+0.35*run01*Math.max(0,Math.sin(opp+0.6))), hx=0.05, fg=-0.25;
+    let ux=-trunk*0.92+swing-0.10*P.hunch, uz=sg*(P.flare+0.12*run01*Math.abs(Math.sin(opp)))-0.085*calm;
+    let fx=-(0.14+0.30*run01*Math.max(0,Math.sin(opp+0.6))), fg=-0.10-0.25*P.agit, tp=-0.22-0.35*P.agit;
     /* chase: flung arms — the stride's swing plus stepped jolts per arm */
     ux+=0.35*jolt(tNow,9,sg*5)*J; uz+=sg*0.22*Math.abs(jolt(tNow,8,sg*7))*J;
     fx+=0.3*jolt(tNow,11,sg*9)*J;
-    /* the reach: over you, both arms out, fingers open */
-    ux=lerp(ux,-1.45-trunk*0.35,P.kill); uz=lerp(uz,sg*0.16,P.kill);
-    fx=lerp(fx,-0.35,P.kill); fg=lerp(fg,0.3,P.kill);
     /* the knock: the right arm raised to the wall, the forearm rapping */
-    if(s==="R"&&P.knock>0.01){
+    if(!L&&P.knock>0.01){
       ux=lerp(ux,-1.25-trunk*0.5,P.knock);
       fx=lerp(fx,-1.0+0.32*Math.sin(tNow*26),P.knock);
       fg=lerp(fg,-0.9,P.knock);
     }
-    rot(B["clav"+s], 0, 0, sg*(0.05*P.rise+0.06*P.kill));
+    /* an arm this long would go through the carpet: the elbow gives instead */
+    const a=trunk+ux, b=a+fx, low=top0-0.92*Math.cos(a)*Math.cos(uz)-0.91*Math.cos(b)-0.19*Math.cos(b)-0.26*Math.cos(b+fg)-0.32*Math.cos(b+fg+tp)-0.04;
+    if(low<0) fx+=(b>0.2?1:-1)*Math.acos(clamp(Math.cos(b)+low/1.5,-1,1))-b;
+    rot(B["clav"+s], 0, 0, sg*(0.16*P.rise+0.20*P.kill+0.10*P.agit)-0.05*calm);
     rot(B["upper"+s], ux, 0, uz);
-    rot(B["fore"+s], fx, 0, 0);
-    rot(B["hand"+s], hx, 0, -sg*0.05);
-    rot(B["fing"+s], fg+0.12*Math.sin(tNow*1.3+sg), 0, 0);
+    rot(B["fore"+s], fx, 0, -sg*0.10*P.rise);
+    rot(B["hand"+s], 0.05, 0, -sg*0.05);
+    const flex=0.10*Math.sin(tNow*1.3+sg)+0.16*P.rise*jolt(tNow,2.5,sg*3);
+    rot(B["fing"+s], fg+flex, 0, 0);
+    rot(B["tip"+s], tp+flex*1.4, 0, 0);
+    if(P.kill>0.5){
+      _qp.copy(B.hips.quaternion).multiply(B.spine.quaternion).multiply(B.chest.quaternion).multiply(B["clav"+s].quaternion);
+      for(const [n,x,y,z] of KILL_ARM){
+        const b=B[n+s];
+        _kd.set(sg*x*(L?1:0.86),y+(L?0:0.14),z).normalize().applyQuaternion(_qa.copy(_qp).invert());
+        b.quaternion.setFromUnitVectors(_dn,_kd);
+        _qp.multiply(b.quaternion);
+      }
+    }
+  }
+  /* ---- the leads: hung from the back, solved so the last length always lies
+     on the carpet, thrown wide when it turns ---- */
+  if(dt>0){
+    const yaw=m.mesh.rotation.y, d=P.yaw===null?0:Math.atan2(Math.sin(yaw-P.yaw),Math.cos(yaw-P.yaw)); P.yaw=yaw;
+    P.swing+=(clamp(d/dt*0.10,-0.5,0.5)-P.swing)*(1-Math.exp(-dt*4));
+  }
+  const top=hipY+0.10+0.36*Math.cos(B.spine.rotation.x)+0.35*Math.cos(trunk)+0.08*Math.sin(trunk);
+  for(const s of ["L","R"]){
+    const sg=s==="L"?1:-1, w=Math.sin(ph*0.5+sg)*0.05*walk01;
+    const a0=0.16+0.40*P.drag+w, a1=0.36+0.50*P.drag-w;
+    const a2=Math.acos(clamp((top-0.065-0.85*Math.cos(a0)-0.95*Math.cos(a1))/0.95,-0.2,1));
+    rot(B["line"+s+0], a0-trunk, 0, sg*0.05-P.swing-B.chest.rotation.z);
+    rot(B["line"+s+1], a1-a0, 0, -P.swing*0.6);
+    rot(B["line"+s+2], a2-a1, 0, sg*0.06);
+    rot(B["line"+s+3], Math.PI/2-a2, 0, sg*0.22-P.swing);
   }
   if(m.knockAnim>0) m.knockAnim-=dt;
 }
