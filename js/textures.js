@@ -333,33 +333,6 @@ export const texCarpetPile = makeCanvas(256,256,(g,w,h)=>{
     return pileMean;
   });
 }
-/* sparse large-scale stain overlay, tiled at a different (non-integer)
-   rate than the carpet so the two layers never line up — kills the
-   visible repeat without true uniqueness. Restored: at 1024² with tide
-   rings on it, the field stamps ran three metres across and every one of
-   them grew a closed dark loop, i.e. a crop circle on the floor. Eight
-   soft washes and four drag streaks is the whole brief. */
-export const texStains = makeCanvas(512,512,(g,w,h)=>{
-  g.clearRect(0,0,w,h);
-  for(let i=0;i<8;i++){
-    const x=Math.random()*w,y=Math.random()*h,r=40+Math.random()*120;
-    g.save();g.translate(x,y);g.rotate(Math.random()*Math.PI);g.scale(1,0.35+Math.random()*1.1);
-    const a=0.05+Math.random()*0.13;
-    const gr=g.createRadialGradient(0,0,4,0,0,r);
-    gr.addColorStop(0,`rgba(28,22,7,${a})`);gr.addColorStop(0.7,`rgba(28,22,7,${a*0.5})`);
-    gr.addColorStop(1,"rgba(28,22,7,0)");
-    g.fillStyle=gr;g.fillRect(-r,-r,r*2,r*2);g.restore();
-  }
-  /* a few long drag streaks */
-  for(let i=0;i<4;i++){
-    const x=Math.random()*w,y=Math.random()*h,len=80+Math.random()*160;
-    g.save();g.translate(x,y);g.rotate(Math.random()*Math.PI);
-    const gr=g.createLinearGradient(-len/2,0,len/2,0);
-    const a=0.04+Math.random()*0.08;
-    gr.addColorStop(0,"rgba(30,24,8,0)");gr.addColorStop(0.5,`rgba(30,24,8,${a})`);gr.addColorStop(1,"rgba(30,24,8,0)");
-    g.fillStyle=gr;g.fillRect(-len/2,-9-Math.random()*10,len,18+Math.random()*20);g.restore();
-  }
-});
 /* ---- the suspended ceiling ----
    1024² over a 4m repeat: 256 px/m, one metre per tile, sixteen tiles a
    canvas. It was a 256² at 64 px/m holding a flat cream fill, a 3px grey grid
@@ -517,6 +490,45 @@ export const texCeilBump = makeCanvas(1024,1024,(g,w,h)=>{
   });
   ceilJoints(g,w,(x,y)=>{ g.fillStyle="rgba(255,255,255,0.9)";g.fillRect(x-CAP/2-1,y-CAP/2-1,CAP+2,CAP+2); });
 });
+/* ---- the level's WEAR grain ----
+   What roughens the edge of every stain, tear and tide line on level 0. The
+   shapes come from the plan of the level (bakeHistory, scene.js), which is
+   true in one place only, so this may repeat: it holds nothing but noise.
+   R is lumps from half a metre down to a couple of centimetres, stretched to
+   the full range so a threshold on it tears cleanly; G is fine tooth; B and A
+   are the slope of the plaster behind the paper, already differentiated. */
+export function makeWearTexture(){
+  const N=LOW_TEX?256:512, F=new Float32Array(N*N), P=new Float32Array(N*N);
+  let s=90210; const rnd=()=>{ s=(Math.imul(s,1103515245)+12345)&0x7fffffff; return ((s>>>8)&0x3fffff)/0x400000; };
+  /* one octave of wrapped value noise, `c` lattice cells across the tile */
+  const octave=(D,c,amp)=>{
+    const L=new Float32Array(c*c); for(let i=0;i<L.length;i++) L[i]=rnd()*2-1;
+    const ix=new Int32Array(N), fx=new Float32Array(N);
+    for(let i=0;i<N;i++){ const u=i*c/N; ix[i]=u|0; const f=u-ix[i]; fx[i]=f*f*(3-2*f); }
+    for(let y=0;y<N;y++){
+      const r0=ix[y]*c, r1=((ix[y]+1)%c)*c, fy=fx[y];
+      for(let x=0,k=y*N;x<N;x++,k++){
+        const a=ix[x], b=a+1===c? 0 : a+1, f=fx[x];
+        const p=L[r0+a]+(L[r0+b]-L[r0+a])*f, q=L[r1+a]+(L[r1+b]-L[r1+a])*f;
+        D[k]+=(p+(q-p)*fy)*amp;
+      }
+    }
+  };
+  octave(F,5,1); octave(F,11,0.7); octave(F,23,0.5); octave(F,47,0.34); octave(F,97,0.22);
+  octave(P,4,1); octave(P,7,0.55); octave(P,17,0.16);
+  const d=new Uint8Array(N*N*4), W=2.2*N/512;
+  for(let y=0,k=0;y<N;y++) for(let x=0;x<N;x++,k++){
+    const xr=y*N+((x+1)&(N-1)), yu=((y+1)&(N-1))*N+x, o=k*4;
+    d[o]=Math.max(0,Math.min(255,128+F[k]*92));
+    d[o+1]=rnd()*256;
+    d[o+2]=Math.max(0,Math.min(255,128+(P[xr]-P[k])*W*2600));
+    d[o+3]=Math.max(0,Math.min(255,128+(P[yu]-P[k])*W*2600));
+  }
+  const t=new THREE.DataTexture(d,N,N,THREE.RGBAFormat);
+  t.wrapS=t.wrapT=THREE.RepeatWrapping; t.magFilter=THREE.LinearFilter; t.minFilter=THREE.LinearMipmapLinearFilter;
+  t.generateMipmaps=true; t.needsUpdate=true;
+  return t;
+}
 /* a soft round dab — alpha falling linearly to the rim, which is exactly what
    a radial gradient to transparent gives — laid straight into a float field
    and wrapped at its edges. Tens of thousands of them through canvas
@@ -777,66 +789,7 @@ export const texGalv = makeCanvas(256,256,(g,w,h)=>{
     g.fillStyle=gr;g.fillRect(x,0,ww,h);
   }
 });
-/* ceiling stains: a mixed population of irregular dried rings, soft filled
-   blotches, and dark mold clusters. Lives on its own overlay plane tiled at
-   a non-integer rate so a tile's stains never visibly repeat on the grid.
-   Shapes come from a wobbling closed loop (radius varies with angle by a
-   couple of sine harmonics) rather than perfect circles. */
 texFor(0);
-export const texCeilStains = makeCanvas(512,512,(g,w,h)=>{
-  g.clearRect(0,0,w,h);
-  /* stamp soft dabs along (or inside) one irregular loop */
-  const stampLoop=(x,y,r,sx,col,alpha,thick,fill)=>{
-    const p1=Math.random()*7,p2=Math.random()*7;
-    const h1=0.10+Math.random()*0.20, h2=0.06+Math.random()*0.16;
-    const rot=Math.random()*Math.PI;
-    for(let a=0;a<Math.PI*2;a+=0.09){
-      const rr=r*(1+h1*Math.sin(a*2+p1)+h2*Math.sin(a*3+p2))*(fill? Math.sqrt(Math.random()):1);
-      const ex=Math.cos(a)*rr*sx, ey=Math.sin(a)*rr;
-      const px=x+ex*Math.cos(rot)-ey*Math.sin(rot), py=y+ex*Math.sin(rot)+ey*Math.cos(rot);
-      const sr=thick*(0.7+Math.random()*0.6);
-      const gr=g.createRadialGradient(px,py,0.4,px,py,sr);
-      gr.addColorStop(0,`rgba(${col},${alpha*(0.7+Math.random()*0.5)})`);
-      gr.addColorStop(1,`rgba(${col},0)`);
-      g.fillStyle=gr;g.beginPath();g.arc(px,py,sr,0,7);g.fill();
-    }
-  };
-  for(let i=0;i<18;i++){
-    const r=16+Math.random()*64, sx=0.55+Math.random()*0.8;
-    const kind=Math.random();
-    /* keep every stamp fully inside the canvas: a stain crossing the wrap
-       seam reappears in-game as a hard cut line along a tile boundary */
-    const m=(kind<0.45? 34 : r*1.5)+4;
-    const x=m+Math.random()*(w-2*m), y=m+Math.random()*(h-2*m);
-    if(kind<0.45){            // dried water ring: dark crinkled rim, faint wash inside
-      /* rings run far smaller than the blotches (max −80%): big tide lines
-         read as massive on the ceiling, real ones stay under a metre */
-      const rr=5+Math.random()*11;
-      const a=0.13+Math.random()*0.14;
-      stampLoop(x,y,rr,sx,"94,68,28",a*1.5,rr*0.22+1,false);
-      stampLoop(x,y,rr*0.85,sx,"118,92,44",a*0.5,rr*0.3+1,true);
-      if(Math.random()<0.6)   // older inner tide line
-        stampLoop(x,y,rr*(0.4+Math.random()*0.25),sx,"94,68,28",a,rr*0.16+1,false);
-    } else if(kind<0.8){      // soft filled blotch — kept faint, it covers a lot of area
-      const a=0.045+Math.random()*0.06;
-      stampLoop(x,y,r*0.9,sx,"108,84,40",a,r*0.34,true);
-      stampLoop(x+r*0.25,y+r*0.15,r*0.5,sx,"88,66,28",a*0.9,r*0.22,true);
-    } else {                  // mold cluster: tight dark speckles, greenish-black
-      const n=24+Math.random()*26;
-      for(let j=0;j<n;j++){
-        const aa=Math.random()*Math.PI*2, rr=Math.pow(Math.random(),1.6)*r*0.8;
-        const px=x+Math.cos(aa)*rr*sx, py=y+Math.sin(aa)*rr;
-        const sr=1.2+Math.random()*3.4;
-        const col=Math.random()<0.4? "34,40,22":"26,24,14";
-        const gr=g.createRadialGradient(px,py,0.3,px,py,sr);
-        gr.addColorStop(0,`rgba(${col},${0.16+Math.random()*0.2})`);
-        gr.addColorStop(1,`rgba(${col},0)`);
-        g.fillStyle=gr;g.beginPath();g.arc(px,py,sr,0,7);g.fill();
-      }
-    }
-  }
-});
-
 /* slime-mold for the baseboards: blackish with hints of dark green. Each
    call grows ONE unique colony and renders it onto a paired wall canvas and
    floor canvas: the same lobes appear in both, so the growth visibly wraps
