@@ -28,6 +28,7 @@ import { makeCanvas, texFor, texLibWall, texLibCarpet, texLibCeil, texShelfWood,
          texWetFloor, makeCatalogTexture, CATALOG_COLS, CATALOG_ROWS, texPaperSheets, PAPER_UV,
          texShaftMasonry, texShaftMasonryBump, texSpoil, texSlabSection } from "./textures.js";
 import { texLibTrough } from "./textures.js";
+import { MAS_COURSES, texDigDust, texWellGlow } from "./textures.js";
 import { makeElevator, ELEV, addInteractable } from "./props.js";
 import { makeDustSystem, makeDebris } from "./particles.js";
 import { sfxLightsOut, escalateLibraryAmbience, sfxComputerBoot, sfxComputerStatic } from "./audio.js";
@@ -2506,6 +2507,52 @@ function makeFixture(wx,wz,alongZ,fy=3.78){     // base layer hung +20% higher (
   return {group:g, glowMat, tubeMat, fixY:FY-0.35};
 }
 
+/* Silk hung in open air: a thread is far thinner than a pixel from across the
+   room and a pipe if it is drawn wide enough to see. So a line is a ribbon
+   turned to the eye in the vertex shader, never narrower than about a pixel:
+   what it lacks in width it gives back in alpha, and most of what shows is
+   GLINT, broken up along its length. */
+const silkMat=new THREE.ShaderMaterial({transparent:true, depthWrite:false, fog:true, side:THREE.DoubleSide,
+  uniforms:THREE.UniformsUtils.merge([THREE.UniformsLib.fog,{uH:{value:720}, uCol:{value:new THREE.Color(0xd9dee1)}}]),
+  vertexShader:`attribute vec3 aT; attribute vec4 aS; uniform float uH; varying vec3 vS;
+#include <fog_pars_vertex>
+void main(){
+  vec4 mvPosition=modelViewMatrix*vec4(position,1.0);
+  vec2 t=normalize((modelViewMatrix*vec4(aT,0.0)).xy+vec2(1e-5,0.0));
+  float px=2.0*max(0.05,-mvPosition.z)/(projectionMatrix[1][1]*uH), w=max(aS.y,px*0.62);
+  mvPosition.xy+=vec2(-t.y,t.x)*aS.x*w;
+  vS=vec3(aS.x,aS.z,aS.w*min(1.0,0.42+0.58*aS.y/w));
+  gl_Position=projectionMatrix*mvPosition;
+  #include <fog_vertex>
+}`,
+  fragmentShader:`uniform vec3 uCol; varying vec3 vS;
+#include <fog_pars_fragment>
+float h1(float n){ return fract(sin(n)*43758.5453); }
+void main(){
+  float s=vS.y*2.3, i=floor(s), f=fract(s), g=mix(h1(i),h1(i+1.0),f*f*(3.0-2.0*f));
+  float bead=smoothstep(0.86,1.0,h1(floor(vS.y*31.0)));
+  gl_FragColor=vec4(uCol*(0.62+0.55*g*g+0.5*bead),vS.z*(0.45+0.8*g)*(1.0-0.6*vS.x*vS.x));
+  #include <fog_fragment>
+}`});
+class SilkAcc{
+  constructor(){ this.p=[]; this.t=[]; this.s=[]; this.i=[]; }
+  /* a thread through `pts`: half-width in metres and how strongly it shows */
+  line(pts,w,a,fade=0){
+    let d=0; const o=this.p.length/3, n=pts.length, d0=pts[0].x*7.1+pts[0].z*3.3;
+    pts.forEach((p,k)=>{
+      const q=pts[Math.min(n-1,k+1)], r=pts[Math.max(0,k-1)]; if(k) d+=p.distanceTo(pts[k-1]);
+      for(const s of[-1,1]){ this.p.push(p.x,p.y,p.z); this.t.push(q.x-r.x,q.y-r.y,q.z-r.z); this.s.push(s,w,d+d0,a*(1-fade*k/(n-1))); }
+      if(k){ const b=o+k*2; this.i.push(b-2,b-1,b, b-1,b+1,b); }
+    });
+  }
+  geometry(){
+    const g=new THREE.BufferGeometry();
+    g.setAttribute("position",new THREE.Float32BufferAttribute(this.p,3)); g.setAttribute("aT",new THREE.Float32BufferAttribute(this.t,3));
+    g.setAttribute("aS",new THREE.Float32BufferAttribute(this.s,4)); g.setIndex(this.i); return g;
+  }
+  mesh(){ const m=new THREE.Mesh(this.geometry(),silkMat); m.onBeforeRender=silkSize; return m; }
+}
+const silkSize=()=>{ silkMat.uniforms.uH.value=renderer.domElement.height; };
 /* ---------------- the way down ----------------
    A round shaft behind the desk: the floor torn open in section, the earth
    the librarian clawed through, and under that the dressed stone of a stair
@@ -2518,102 +2565,253 @@ const HOLE_R=2.7, HOLE_DEPTH=22;
 const STAIR_RISE=4.48, STAIR_STEPS=16;           // rise per revolution / steps per revolution
 /* the treads run from the well's edge right into the masonry */
 export const STAIR={RISE:STAIR_RISE, STEPS:STAIR_STEPS, IN:1.36, OUT:2.9, T:0.32, RAIL_R:1.47};
-const STEP_A=Math.PI*2/STAIR_STEPS;
+const STEP_A=Math.PI*2/STAIR_STEPS, COURSE=STAIR_RISE/STAIR_STEPS;
+/* the shaft's builders roll their own dice, so what they draw never moves a
+   prop dealt after them */
+const seeded=s=>()=>{ s=(s+0x6D2B79F5)|0; let t=Math.imul(s^(s>>>15),1|s); t=(t+Math.imul(t^(t>>>7),61|t))^t; return ((t^(t>>>14))>>>0)/4294967296; };
+const fmod=(a,b)=>((a%b)+b)%b, smooth=(a,b,x)=>{ const t=clamp((x-a)/(b-a),0,1); return t*t*(3-2*t); };
+/* noise round a ring: whole harmonics, so it closes */
+const ringNoise=(rnd,lo,hi,n=5)=>{
+  const h=[]; for(let i=0;i<n;i++) h.push([Math.round(lerp(lo,hi,n>1? i/(n-1):0)),rnd()*7,0.6+rnd()*0.8]);
+  const k=1/Math.sqrt(n*0.7);
+  return (a,ph=0)=>{ let s=0; for(const [f,p,w] of h) s+=Math.sin(a*f+p+ph*(1+f*0.13))*w; return s*k; };
+};
+/* Everything in the shaft is one accumulator a material: position, normal,
+   uv and a baked tone per vertex (contact shade, wear, damp) in one mesh. */
+export class ShaftAcc{
+  constructor(){ this.pos=[]; this.nor=[]; this.uv=[]; this.col=[]; this.idx=[]; }
+  get n(){ return this.pos.length/3; }
+  vert(x,y,z,nx,ny,nz,u,v,c){ this.pos.push(x,y,z); this.nor.push(nx,ny,nz); this.uv.push(u,v); this.col.push(c[0],c[1],c[2]); return this.n-1; }
+  tri(a,b,c){ this.idx.push(a,b,c); }
+  /* an (nu × nv) sheet from fn(i,j)=[x,y,z,u,v,[r,g,b]], wound to face `want`
+     (a function of a point); `ring` closes the normals over the uv seam,
+     `flat` gives every triangle its own */
+  grid(nu,nv,fn,want,{ring=false,flat=false}={}){
+    const W=nu+1, P=[], T=[], N=[];
+    for(let j=0;j<=nv;j++) for(let i=0;i<=nu;i++){ P.push(fn(i,j)); N.push([0,0,0]); }
+    for(let j=0;j<nv;j++) for(let i=0;i<nu;i++){ const a=j*W+i; T.push([a,a+1,a+W],[a+1,a+W+1,a+W]); }
+    const face=t=>{ const [p,q,r]=t.map(k=>P[k]), ax=q[0]-p[0],ay=q[1]-p[1],az=q[2]-p[2],bx=r[0]-p[0],by=r[1]-p[1],bz=r[2]-p[2];
+      return [ay*bz-az*by, az*bx-ax*bz, ax*by-ay*bx]; };
+    let s=0; const F=T.map(face);
+    F.forEach((f,k)=>{ const w=want(P[T[k][0]]); s+=f[0]*w[0]+f[1]*w[1]+f[2]*w[2]; });
+    const sg=s<0? -1 : 1;
+    if(flat){
+      F.forEach((f,k)=>{ const l=(Math.hypot(f[0],f[1],f[2])||1)*sg, t=sg>0? T[k] : [T[k][0],T[k][2],T[k][1]];
+        this.idx.push(...t.map(i=>{ const p=P[i]; return this.vert(p[0],p[1],p[2],f[0]/l,f[1]/l,f[2]/l,p[3],p[4],p[5]); })); });
+      return;
+    }
+    F.forEach((f,k)=>{ for(const i of T[k]) for(let c=0;c<3;c++) N[i][c]+=f[c]*sg; });
+    if(ring) for(let j=0;j<=nv;j++){ const a=N[j*W], b=N[j*W+nu]; for(let c=0;c<3;c++) a[c]=b[c]=a[c]+b[c]; }
+    const o=this.n;
+    P.forEach((p,i)=>{ const q=N[i], l=Math.hypot(q[0],q[1],q[2])||1; this.vert(p[0],p[1],p[2],q[0]/l,q[1]/l,q[2]/l,p[3],p[4],p[5]); });
+    for(const t of T){ if(sg>0) this.idx.push(o+t[0],o+t[1],o+t[2]); else this.idx.push(o+t[0],o+t[2],o+t[1]); }
+  }
+  /* any finished geometry under a matrix; uvf/colf (point, normal, index) replace what it carries */
+  geo(g,M,uvf,colf){
+    const p=g.attributes.position, q=g.attributes.normal, t=g.attributes.uv, k=g.attributes.color, o=this.n;
+    const a=new THREE.Vector3(), b=new THREE.Vector3(), nm=new THREE.Matrix3().getNormalMatrix(M);
+    for(let i=0;i<p.count;i++){
+      a.fromBufferAttribute(p,i).applyMatrix4(M); b.fromBufferAttribute(q,i).applyMatrix3(nm).normalize();
+      const w=uvf? uvf(a,b,i) : [t.getX(i),t.getY(i)], c=k? [k.getX(i),k.getY(i),k.getZ(i)] : [1,1,1], f=colf? colf(a,b,i) : [1,1,1];
+      this.vert(a.x,a.y,a.z,b.x,b.y,b.z,w[0],w[1],[c[0]*f[0],c[1]*f[1],c[2]*f[2]]);
+    }
+    if(g.index) for(let i=0;i<g.index.count;i++) this.idx.push(o+g.index.getX(i)); else for(let i=0;i<p.count;i++) this.idx.push(o+i);
+  }
+  /* a tapering rod through `pts` */
+  rod(pts,r0,r1,sides,segs,col,uvS=1.4){
+    const cv=new THREE.CatmullRomCurve3(pts), F=cv.computeFrenetFrames(segs,false), L=cv.getLength();
+    this.grid(sides,segs,(i,j)=>{
+      const t=j/segs, p=cv.getPointAt(t), a=i/sides*Math.PI*2, r=lerp(r0,r1,t), n=F.normals[j], b=F.binormals[j], c=Math.cos(a)*r, s=Math.sin(a)*r;
+      const k=0.85+0.3*hash(Math.floor(t*segs)*7.1+pts[0].x*31);
+      return [p.x+n.x*c+b.x*s, p.y+n.y*c+b.y*s, p.z+n.z*c+b.z*s, i/sides*0.15, t*L*uvS, [col[0]*k,col[1]*k,col[2]*k]];
+    },(()=>{ const q=new THREE.Vector3(); return p=>{ let d=1e9, m=null; q.set(p[0],p[1],p[2]);
+        for(const c of pts){ const e=c.distanceToSquared(q); if(e<d){ d=e; m=c; } } return [p[0]-m.x,p[1]-m.y,p[2]-m.z]; }; })(),{ring:true});
+  }
+  /* a broken slab: a convex outline [[x,z]…] with a thickness, every face flat,
+     the underside knocked in so no two edges are square */
+  prism(out,h,M,rnd,uvf,cTop,cSide){
+    const n=out.length, v=new THREE.Vector3(), at=(x,y,z)=>{ v.set(x,y,z).applyMatrix4(M); return [v.x,v.y,v.z]; };
+    const cx=out.reduce((s,p)=>s+p[0],0)/n, cz=out.reduce((s,p)=>s+p[1],0)/n;
+    const T=out.map(([x,z])=>[x,h/2-rnd()*h*0.08,z]), B=out.map(([x,z])=>{ const k=0.8+rnd()*0.28; return [cx+(x-cx)*k,-h/2+rnd()*h*0.25,cz+(z-cz)*k]; });
+    const E=T.map(p=>[cx+(p[0]-cx)*1.03,p[1]-0.018-rnd()*0.02,cz+(p[2]-cz)*1.03]);
+    const face=(ps,c)=>{
+      const w=ps.map(p=>at(...p)), [a,b,d]=w, ax=b[0]-a[0],ay=b[1]-a[1],az=b[2]-a[2],bx=d[0]-a[0],by=d[1]-a[1],bz=d[2]-a[2];
+      let q=[ay*bz-az*by,az*bx-ax*bz,ax*by-ay*bx]; const l=Math.hypot(...q)||1;
+      const o=at(cx,0,cz), out1=(a[0]-o[0])*q[0]+(a[1]-o[1])*q[1]+(a[2]-o[2])*q[2]>0, s=out1? 1/l : -1/l;
+      const ids=ps.map((p,i)=>{ const u=uvf(p,q); return this.vert(w[i][0],w[i][1],w[i][2],q[0]*s,q[1]*s,q[2]*s,u[0],u[1],c); });
+      if(out1) this.idx.push(...ids); else this.idx.push(ids[0],ids[2],ids[1]);
+    };
+    for(let i=0;i<n;i++){
+      const j=(i+1)%n, k=0.8+rnd()*0.35, cs=cSide.map(x=>x*k);
+      face([[cx,h/2,cz],T[i],T[j]],cTop); face([[cx,-h/2,cz],B[i],B[j]],cs);
+      face([T[i],E[i],E[j]],cTop); face([T[i],E[j],T[j]],cTop);
+      face([E[i],B[i],B[j]],cs); face([E[i],B[j],E[j]],cs);
+    }
+  }
+  mesh(mat){
+    const g=new THREE.BufferGeometry();
+    g.setAttribute("position",new THREE.Float32BufferAttribute(this.pos,3));
+    g.setAttribute("normal",new THREE.Float32BufferAttribute(this.nor,3));
+    g.setAttribute("uv",new THREE.Float32BufferAttribute(this.uv,2));
+    g.setAttribute("color",new THREE.Float32BufferAttribute(this.col,3));
+    g.setIndex(this.idx);
+    const m=new THREE.Mesh(g,mat); m.matrixAutoUpdate=false; m.updateMatrix(); return m;
+  }
+}
 /* One tread, in its own frame: an annular sector from angle 0 to one step
    (plus a nosing), top at y=0. Placed with rotation.y=−θ its span starts at
    world angle θ — the same convention libGroundY reads the stair with, so
-   what you see under your feet is what you are standing on. */
-let TREAD_GEO=null;
-export function stairTreadGeo(){
-  if(TREAD_GEO) return TREAD_GEO;
-  const {IN,OUT,T}=STAIR, NOSE=0.045/2, CH=0.035, CHA=0.03/2;
-  const phiF=STEP_A+NOSE, top=phiF-CHA;
-  const pos=[],nor=[],uv=[];
-  const P=(r,f,y)=>new THREE.Vector3(r*Math.cos(f),y,r*Math.sin(f));
-  const e1=new THREE.Vector3(), e2=new THREE.Vector3(), n=new THREE.Vector3();
-  const quad=(a,b,c,d,want,uvf)=>{
-    e1.subVectors(b,a); e2.subVectors(c,a); n.crossVectors(e1,e2).normalize();
-    let q=[a,b,c,d]; if(n.dot(want)<0){ q=[a,d,c,b]; n.negate(); }
-    const tri=[q[0],q[1],q[2],q[0],q[2],q[3]];
-    for(const p of tri){ pos.push(p.x,p.y,p.z); nor.push(n.x,n.y,n.z); const t=uvf(p); uv.push(t[0],t[1]); }
-  };
-  const uvTop=p=>[p.x*0.5,p.z*0.5];
-  const up=new THREE.Vector3(0,1,0), dn=new THREE.Vector3(0,-1,0);
-  const RS=3, AS=4;
-  /* the top, worn into a shallow hollow where the feet went */
-  const wear=(r,f)=>0.014*Math.sin(Math.PI*(r-IN)/(OUT-0.4-IN))*Math.sin(Math.PI*f/top)*(r<OUT-0.4?1:0);
-  for(let j=0;j<RS;j++)for(let k=0;k<AS;k++){
-    const r0=IN+(OUT-IN)*j/RS, r1=IN+(OUT-IN)*(j+1)/RS, f0=top*k/AS, f1=top*(k+1)/AS;
-    quad(P(r0,f0,-wear(r0,f0)),P(r1,f0,-wear(r1,f0)),P(r1,f1,-wear(r1,f1)),P(r0,f1,-wear(r0,f1)),up,uvTop);
-  }
-  for(let j=0;j<RS;j++){
-    const r0=IN+(OUT-IN)*j/RS, r1=IN+(OUT-IN)*(j+1)/RS;
-    const mid=(r0+r1)/2, front=new THREE.Vector3(-Math.sin(phiF),0,Math.cos(phiF));
-    /* the chamfered nosing, the riser, the back and the soffit */
-    quad(P(r0,top,0),P(r1,top,0),P(r1,phiF,-CH),P(r0,phiF,-CH),front.clone().add(up).normalize(),p=>[Math.hypot(p.x,p.z)*0.5,p.y*0.5]);
-    quad(P(r0,phiF,-CH),P(r1,phiF,-CH),P(r1,phiF,-T),P(r0,phiF,-T),front,p=>[Math.hypot(p.x,p.z)*0.5,p.y*0.5]);
-    quad(P(r0,0,0),P(r1,0,0),P(r1,0,-T),P(r0,0,-T),new THREE.Vector3(0,0,-1),p=>[Math.hypot(p.x,p.z)*0.5,p.y*0.5]);
-    for(let k=0;k<AS;k++){
-      const f0=phiF*k/AS, f1=phiF*(k+1)/AS;
-      quad(P(r0,f0,-T),P(r1,f0,-T),P(r1,f1,-T),P(r0,f1,-T),dn,uvTop);
-    }
-    void mid;
-  }
-  /* the inner end, the face you see across the well */
-  for(let k=0;k<AS;k++){
-    const f0=phiF*k/AS, f1=phiF*(k+1)/AS, fm=(f0+f1)/2;
-    const ytop=f1>top? -CH : 0;
-    quad(P(IN,f0,f0>top?-CH:0),P(IN,f1,ytop),P(IN,f1,-T),P(IN,f0,-T),
-      new THREE.Vector3(-Math.cos(fm),0,-Math.sin(fm)),p=>[Math.atan2(p.z,p.x)*IN*0.5,p.y*0.5]);
-  }
-  const g=new THREE.BufferGeometry();
-  g.setAttribute("position",new THREE.Float32BufferAttribute(pos,3));
-  g.setAttribute("normal",new THREE.Float32BufferAttribute(nor,3));
-  g.setAttribute("uv",new THREE.Float32BufferAttribute(uv,2));
-  TREAD_GEO=markShared(g);
+   what you see under your feet is what you are standing on. The tone baked
+   into it is the stair's age: dirt in the angle under the next riser and
+   along the wall, the walking line rubbed pale, a nosing chipped somewhere
+   different on each `variant` (−1 is the plain one for the depths). */
+const TREAD_GEO=new Map();
+export function stairTreadGeo(variant=0){
+  if(TREAD_GEO.has(variant)) return TREAD_GEO.get(variant);
+  const {IN,OUT,T}=STAIR, rnd=seeded(variant*977+5), far=variant<0;
+  const phiF=STEP_A+0.0225, top=phiF-0.024, A=new ShaftAcc();
+  const RS=far? [IN,2.1,OUT] : [IN,1.62,1.88,2.12,2.36,2.6,OUT], AS=far? [0,1] : [0,0.24,0.62,1], nr=RS.length-1;
+  const chip=RS.map(r=>far? 0 : (rnd()<0.3? 0.03+rnd()*0.045 : rnd()*0.012)/r);
+  const walk=r=>Math.exp(-Math.pow((r-2.06)/0.34,2)), wall=r=>smooth(OUT-0.05,2.3,r);
+  const edge=i=>top-chip[i], grain=(r,f)=>0.9+0.2*hash(Math.round(r*50)*3.7+Math.round(f*300)*1.9+variant*11);
+  const yTop=(i,k)=>k===0||far? 0 : -0.02*walk(RS[i])*AS[k]-(AS[k]===1? chip[i]*0.25 : 0);
+  const P=(r,f,y,u,v,t)=>[r*Math.cos(f),y,r*Math.sin(f),u,v,[t*1.0,t*0.99,t*0.97]];
+  const planar=(r,f)=>[r*Math.cos(f)*0.5+variant*0.31, r*Math.sin(f)*0.5+variant*0.17];
+  A.grid(nr,AS.length-1,(i,k)=>{ const r=RS[i], f=AS[k]*edge(i), w=planar(r,f);
+    return P(r,f,yTop(i,k),w[0],w[1],grain(r,f)*(0.42+0.58*smooth(0,0.45,AS[k]))*(0.5+0.5*wall(r))*(0.86+0.5*walk(r)*AS[k])); },()=>[0,1,0]);
+  const fr=[-Math.sin(phiF),0,Math.cos(phiF)], ek=AS.length-1;
+  A.grid(nr,1,(i,k)=>{ const r=RS[i], y=yTop(i,ek);
+    return k? P(r,phiF-chip[i]*0.5,y-0.035,r*0.5,-0.02,1.0*(0.5+0.5*wall(r))) : P(r,edge(i),y,r*0.5,0,(1.2+0.35*walk(r))*(0.5+0.5*wall(r))); },()=>[fr[0],1,fr[2]]);
+  A.grid(nr,1,(i,k)=>{ const r=RS[i];
+    return k? P(r,phiF,-T,r*0.5,-T*0.5,0.34) : P(r,phiF-chip[i]*0.5,yTop(i,ek)-0.035,r*0.5,-0.02,0.85*(0.5+0.5*wall(r))); },()=>fr);
+  A.grid(1,1,(i,k)=>P(i?OUT:IN,0,k?-T:0,(i?OUT:IN)*0.5,k?-T*0.5:0,0.55),()=>[0,0,-1]);
+  const fs=far? 2 : 4;
+  A.grid(1,fs,(i,k)=>{ const r=i?OUT:IN, f=phiF*k/fs, w=planar(r,f); return P(r,f,-T,w[0],w[1],i? 0.3 : 0.6); },()=>[0,-1,0]);
+  A.grid(fs,1,(k,j)=>{ const f=phiF*k/fs; return P(IN,f,j? -T : (k===fs? yTop(0,ek)-0.035 : 0),f*IN*0.5,j? -T*0.5 : 0,j? 0.6 : 1.05); },p=>[-p[0],0,-p[2]]);
+  const g=A.mesh(null).geometry;
+  TREAD_GEO.set(variant,markShared(g));
   return g;
 }
-/* The iron rail: a post on every other tread and a handrail and mid-rail
-   following the treads down. `list` is the treads it runs over, each
-   {th, y} (span start angle, top height), about the centre (cx,cz). */
-export function stairRailMeshes(cx,cz,list,mat){
-  const R=STAIR.RAIL_R, posts=[], hi=[], lo=[];
+/* The iron rail, one mesh: a post on every other tread, a handrail and a
+   mid-rail following the treads. `list` is the treads it runs over, each
+   {th, y} (span start angle, top height), about the centre (cx,cz). It is
+   torn off at the list's first end: the last of the bar hangs bent into the
+   well. `more(acc)` adds iron of the caller's own to the same mesh. */
+export function stairRailMeshes(cx,cz,list,mat,more){
+  const R=STAIR.RAIL_R, A=new ShaftAcc(), hi=[], lo=[];
+  if(list.length>1){
+    const t0=list[0], sg=Math.sign(list[1].th-t0.th)||1, dy=list[1].y-t0.y;
+    const torn=(h,back,drop,inn)=>{ const a=t0.th+STEP_A*(0.5-sg*back), r=R-inn; return new THREE.Vector3(cx+Math.cos(a)*r,t0.y-dy*back+h-drop,cz+Math.sin(a)*r); };
+    hi.push(torn(0.95,1.15,0.42,0.30),torn(0.95,0.72,0.1,0.10)); lo.push(torn(0.45,0.9,0.3,0.06),torn(0.45,0.5,0.06,0));
+  }
   list.forEach((t,i)=>{
     const a=t.th+STEP_A*0.5, x=cx+Math.cos(a)*R, z=cz+Math.sin(a)*R;
     hi.push(new THREE.Vector3(x,t.y+0.95,z)); lo.push(new THREE.Vector3(x,t.y+0.45,z));
     if(i%2===0){
-      const p=new THREE.Mesh(new THREE.CylinderGeometry(0.015,0.018,0.96,6),mat);
-      p.position.set(x,t.y+0.47,z); posts.push(p);
-      const f=new THREE.Mesh(new THREE.CylinderGeometry(0.035,0.04,0.02,8),mat);
-      f.position.set(x,t.y+0.01,z); posts.push(f);
+      const M=new THREE.Matrix4(), v=0.7+0.5*hash(i*3.3);
+      A.geo(RAIL_POST,M.makeTranslation(x,t.y,z),null,p=>{ const k=p.y-t.y<0.2? 1.25 : v; return [k*1.15,k*0.95,k*0.8]; });
     }
   });
-  const out=[];
-  if(posts.length){ out.push(mergeStatic(posts,mat)); for(const p of posts) p.geometry.dispose(); }
-  if(hi.length>1){
-    out.push(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(hi),hi.length*3,0.022,6,false),mat));
-    out.push(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(lo),lo.length*3,0.011,5,false),mat));
+  if(hi.length>3){
+    A.rod(hi,0.021,0.021,6,Math.round(hi.length*2),[1.5,1.4,1.3]);
+    A.rod(lo,0.010,0.010,3,lo.length*2,[1.0,0.85,0.72]);
   }
-  return out;
+  if(more) more(A);
+  return A.n? [A.mesh(mat)] : [];
 }
-/* The shaft's own weather: every surface in it drifts toward the blue of
-   the light below the deeper it sits, so from the rim the stair fades into
-   glow rather than into black, and nothing has to be a plane stood across
-   the shaft for the camera to walk through. */
-const HAZE_COL={value:new THREE.Color(0x1d5374)};
+/* foot, shank, a knop at the mid-rail and a saddle under the hand: turned as one */
+const RAIL_POST=(()=>{
+  const g=new THREE.LatheGeometry([[0.045,0],[0.040,0.016],[0.0165,0.035],[0.0145,0.42],[0.025,0.45],[0.0145,0.49],[0.017,0.945]].map(p=>new THREE.Vector2(p[0],p[1])),5);
+  return markShared(g);
+})();
+/* The shaft's own weather: every surface in it drifts toward one colour the
+   further along the shaft it sits, so the stair fades into the light below
+   (or, from THE NEST, into the dark above) and nothing has to be a plane
+   stood across the shaft for the camera to walk through. */
 function hazeCompile(sh){
-  sh.uniforms.uHaze=HAZE_COL;
+  const h=this.userData.haze;
+  sh.uniforms.uHaze={value:h.col}; sh.uniforms.uHazeY={value:h.range};
   sh.vertexShader=sh.vertexShader.replace("#include <common>","#include <common>\nvarying float vHzY;")
     .replace("#include <project_vertex>","#include <project_vertex>\n  vHzY=(modelMatrix*vec4(transformed,1.0)).y;");
-  sh.fragmentShader=sh.fragmentShader.replace("#include <common>","#include <common>\nuniform vec3 uHaze; varying float vHzY;")
-    .replace("#include <fog_fragment>","gl_FragColor.rgb=mix(gl_FragColor.rgb,uHaze,smoothstep(-2.5,-18.0,vHzY)*0.8);\n#include <fog_fragment>");
+  sh.fragmentShader=sh.fragmentShader.replace("#include <common>","#include <common>\nuniform vec3 uHaze; uniform vec3 uHazeY; varying float vHzY;")
+    .replace("#include <fog_fragment>","gl_FragColor.rgb=mix(gl_FragColor.rgb,uHaze,smoothstep(0.0,1.0,(vHzY-uHazeY.x)/(uHazeY.y-uHazeY.x))*uHazeY.z);\n#include <fog_fragment>");
 }
-const hazed=m=>{ m.onBeforeCompile=hazeCompile; return m; };
-const ironMat=hazed(new THREE.MeshPhongMaterial({color:0x2c2a28, specular:0x5a5652, shininess:40}));
-const rootMat=new THREE.MeshPhongMaterial({color:0x3a2a1c, specular:0x0a0806, shininess:6});
-const jutelMat=new THREE.MeshPhongMaterial({color:0x6a5a40, specular:0x080604, shininess:3, side:THREE.BackSide});
-const shaftSilkMat=new THREE.MeshBasicMaterial({color:0xb8c4c8, transparent:true, opacity:0.14, depthWrite:false});
-const concreteMat=new THREE.MeshPhongMaterial({map:texSlabSection, color:0x77736c, specular:0x151515, shininess:6});
+/* every shaft material is this one program: map, bump and baked tone, facing
+   front (geometry is wound to face the well), hazed between heights y0 → y1 */
+export function shaftMaterial(opt,col=0x1d5374,y0=-2.5,y1=-18,amount=0.8){
+  const m=new THREE.MeshPhongMaterial({vertexColors:true, bumpMap:opt.map, ...opt});
+  m.userData.haze={col:new THREE.Color(col), range:new THREE.Vector3(y0,y1,amount)};
+  m.onBeforeCompile=hazeCompile;
+  return m;
+}
+/* The masonry, laid block by block off the same table its map is painted
+   from: each stone stands a little in or out of its neighbours with its
+   arrises worn round, so the light coming along the shaft finds every joint.
+   Course k runs from y0+k·COURSE; a course is one tread's rise, so the stair
+   climbs the wall on the coursing. `shade(a,y)` is the baked contact tone,
+   `skip(k,a)` leaves a stone out,
+   courses where `open(k)` get the stones' other faces (with `outer`, the
+   back as well, for a ring seen from outside), and courses where `plain(k)`
+   are bare rings, for the stretch nobody gets near. */
+export function courseWall(A,o){
+  const {x,z,y0,courses,shade,skip,plain,open}=o, R=o.R||2.8, rnd=seeded(o.seed||1), REP=6, rows=[0,0.05,0.95,1];
+  const tone=ringNoise(rnd,2,17,6), damp=ringNoise(rnd,5,31,5);
+  const put=(a,y,r,nr,na,ny,c)=>{ const ca=Math.cos(a), sa=Math.sin(a), l=Math.hypot(nr,na,ny);
+    return A.vert(x+ca*r,y,z+sa*r,(-ca*nr-sa*na)/l,ny/l,(-sa*nr+ca*na)/l,a/(Math.PI*2)*REP,(y-y0)/(8*COURSE),c); };
+  for(let k=0;k<courses;k++){
+    const yb=y0+k*COURSE;
+    if(plain&&plain(k)){
+      const N=48, o0=A.n;
+      for(let i=0;i<=N;i++){ const a=i/N*Math.PI*2; for(const j of[0,1]){ const s=shade(a+(i<N?0.01:-0.01),yb+(j?0.96:0.04)*COURSE)*0.8; put(a,yb+j*COURSE,R,1,0,0,[s,s,s]); } }
+      for(let i=0;i<N;i++){ const q=o0+i*2; A.idx.push(q,q+2,q+1, q+1,q+2,q+3); }
+      continue;
+    }
+    const table=MAS_COURSES[7-fmod(k,8)];
+    for(let rep=0;rep<REP;rep++) for(const [u0,u1] of table){
+      const a0=(rep+u0)/REP*Math.PI*2, a1=(rep+u1)/REP*Math.PI*2, am=(a0+a1)/2, q=rnd(), set=rnd(), tl=(rnd()-0.5)*0.05, ty=(rnd()-0.5)*0.07;
+      if(skip&&skip(k,am)) continue;
+      const d=q<0.05? -0.035 : q>0.95? 0.034 : 0.004+0.017*set, cols=a1-a0>0.34? 3 : 2, b=Math.min(0.0075,(a1-a0)*0.2), o0=A.n;
+      const own=(0.84+0.26*rnd())*(1+0.13*tone(am,yb*1.7)), wet=smooth(0.5,1.5,damp(am,yb*0.35))*0.4;
+      const C=[a0]; for(let i=0;i<=cols;i++) C.push(lerp(a0+b,a1-b,i/cols)); C.push(a1);
+      C.forEach((a,i)=>rows.forEach((v,j)=>{
+        const side=i===0||i===C.length-1, cap=j===0||j===3, face=!side&&!cap;
+        const e=(a-am)/(a1-a0), rr=face||(!side&&cap)||side? (side||cap? R+0.016 : R-d+e*tl) : R;
+        const na=i<=1? -0.5 : i>=C.length-2? 0.5 : 0, ny=j<=1? -0.45 : 0.45;
+        const s=shade(clamp(a,a0+0.004,a1-0.004),yb+v*COURSE)*own*(face? 1 : 0.5)*(1-wet);
+        put(a,yb+v*COURSE,rr,1,(face? 0.35:1)*na-tl,(face? 0.35:1)*ny+ty,[s*1.03,s*(1+wet*0.06),s*(0.97+wet*0.2)]);
+      }));
+      for(let i=0;i<C.length-1;i++) for(let j=0;j<3;j++){ const p=o0+i*4+j; A.idx.push(p,p+4,p+1, p+1,p+4,p+5); }
+      if(open&&open(k)) A.grid(4,1,(i,j)=>{ const a=i===0||i===3||i===4? a0 : a1, y=yb+(i>1&&i<4? COURSE : 0), r=R+(j? 0.24 : 0.014), t=own*(j? 0.25 : 0.62);
+        return [x+Math.cos(a)*r,y,z+Math.sin(a)*r,am+(i%2)*0.3+j*0.1,(y-y0)/(8*COURSE)+j*0.08,[t,t,t]]; },
+        p=>{ const c=Math.cos(am), s=Math.sin(am), rc=R+0.12; return [p[0]-x-c*rc,p[1]-yb-COURSE/2,p[2]-z-s*rc]; },{flat:true});
+      if(open&&open(k)&&o.outer){ const t=own*0.8, q=[[a1,0],[a0,0],[a0,1],[a1,1]].map(([a,j])=>{ const c=Math.cos(a), s=Math.sin(a), r=R+0.24; return A.vert(x+c*r,yb+j*COURSE,z+s*r,c,0,s,a/(Math.PI*2)*REP,(yb+j*COURSE-y0)/(8*COURSE),[t,t,t]); }); A.idx.push(q[0],q[1],q[2],q[0],q[2],q[3]); }
+    }
+  }
+}
+/* contact shade off the stair: dark in the angle over a tread and under the
+   next flight's soffit. The tread spanning from angle a0 has its top at y0; the
+   stair has none above `top` or below `foot` */
+export function stairShade(a0,y0,top=1e9,foot=-1e9){
+  return (a,y)=>{
+    const j=Math.floor(fmod(a-a0,Math.PI*2)/STEP_A), q=fmod(y-(y0-j*COURSE),STAIR_RISE), u=STAIR_RISE-STAIR.T-q;
+    const over=y-q+STAIR_RISE<=top, under=y-q>=foot;
+    return over&&u<0? 0.3 : (under? 0.42+0.58*smooth(-0.05,0.55,q) : 1)*(over? 0.45+0.55*smooth(0,0.8,u) : 1);
+  };
+}
+/* declared nearest first: r128 draws opaque meshes of one program in material
+   order, and the masonry is behind all of it */
+const ironMat=shaftMaterial({map:texSpoil, bumpScale:0.006, color:0x8a8078, specular:0x5a5652, shininess:34});
+const slabMat=shaftMaterial({map:texSlabSection, bumpScale:0.03, color:0xeae2d4, specular:0x0e0e0e, shininess:5});
+const stepMat=shaftMaterial({map:texCaveRock, bumpScale:0.05, color:0xc8c8c4, emissive:0x05080c, specular:0x181c22, shininess:12});
+const earthMat=shaftMaterial({map:texSpoil, bumpScale:0.075, color:0xffffff, specular:0x0a0806, shininess:4});
+const masonryMat=shaftMaterial({map:texShaftMasonry, bumpMap:texShaftMasonryBump, bumpScale:0.03, color:0x94908a, specular:0x1a1e24, shininess:14, emissive:0x03060a});
+/* multiplied, so it wears the carpet's own light instead of working it out again */
+const dustMat=new THREE.MeshBasicMaterial({map:texDigDust, transparent:true, blending:THREE.MultiplyBlending, depthWrite:false, fog:false, toneMapped:false,
+  polygonOffset:true, polygonOffsetFactor:-2, polygonOffsetUnits:-2});
+/* the light in the well: a stack of soft discs in one mesh, deepest first,
+   which is back to front from anywhere you can look down it */
+const wellMat=new THREE.MeshBasicMaterial({map:texWellGlow, color:0x3a93c6, transparent:true, opacity:0.13, depthWrite:false});
+for(const t of[texShaftMasonry,texShaftMasonryBump,texSpoil,texSlabSection]) t.anisotropy=Math.min(8,renderer.capabilities.getMaxAnisotropy());
 let dotTex=null;
 function motesTex(){
   if(dotTex) return dotTex;
@@ -2623,209 +2821,207 @@ function motesTex(){
   markShared(dotTex);
   return dotTex;
 }
-/* a lump of spoil: an icosphere pushed about by a few octaves of sines,
-   flattened, and cut off at the floor so it sits ON the carpet */
-function spoilHeap(sx,sy,sz){
-  const g=new THREE.IcosahedronGeometry(1,2), p=g.attributes.position, ph=Math.random()*9;
-  for(let i=0;i<p.count;i++){
-    let x=p.getX(i), y=p.getY(i), z=p.getZ(i);
-    const k=1+0.22*Math.sin(x*3.1+ph)*Math.sin(z*2.7+ph*1.3)+0.12*Math.sin(x*7+z*6+ph)+0.06*Math.sin(y*11+x*9);
-    x*=sx*k; z*=sz*k; y=Math.max(0,y)*sy*k;
-    p.setXYZ(i,x,y,z);
+/* a clod: an icosahedron knocked about by where its corners are, flat-faced */
+const CLOD=new THREE.IcosahedronGeometry(1,0);
+function clod(A,x,y,z,s,sq,seed,c){
+  const p=CLOD.attributes.position, ry=seed*2.4, cr=Math.cos(ry), sr=Math.sin(ry);
+  for(let i=0;i<p.count;i+=3){
+    const v=[0,1,2].map(k=>{ const a=p.getX(i+k), b=p.getY(i+k), d=p.getZ(i+k), n=0.62+0.6*hash(Math.round(a*9)*1.7+Math.round(b*9)*5.3+Math.round(d*9)*9.1+seed);
+      return [(a*cr-d*sr)*n*s,b*n*s*sq,(a*sr+d*cr)*n*s*(0.75+0.4*hash(seed))]; });
+    if(v[0][1]<-0.35*s*sq&&v[1][1]<-0.35*s*sq&&v[2][1]<-0.35*s*sq) continue;      // buried
+    const ax=v[1][0]-v[0][0],ay=v[1][1]-v[0][1],az=v[1][2]-v[0][2],bx=v[2][0]-v[0][0],by=v[2][1]-v[0][1],bz=v[2][2]-v[0][2];
+    const n=[ay*bz-az*by,az*bx-ax*bz,ax*by-ay*bx], l=Math.hypot(...n)||1;
+    A.idx.push(...v.map(q=>{ const k=0.72+0.4*clamp(q[1]/(s*sq),-1,1); return A.vert(x+q[0],y+q[1],z+q[2],n[0]/l,n[1]/l,n[2]/l,(x+q[0]+q[1])*0.7,(z+q[2])*0.7+q[1],[c[0]*k,c[1]*k,c[2]*k]); }));
   }
-  g.computeVertexNormals();
-  const uv=g.attributes.uv; for(let i=0;i<uv.count;i++) uv.setXY(i,p.getX(i)*0.8,p.getZ(i)*0.8+p.getY(i)*0.8);
-  return g;
 }
 function buildHole(hc,carpetMat){
-  const SZ=LW*CELL;
+  const SZ=LW*CELL, TAU=Math.PI*2, RC=HOLE_R-0.62;
   const g=new THREE.Group();
   g.visible=false;
-  const {IN,OUT,T}=STAIR, RC=HOLE_R-0.62;
-  /* ---- the shaft wall, top down: floor section, earth, masonry ---- */
-  /* the shaft is walked at arm's length and seen along its curve, the
-     grazing angle an isotropic mip chain smears worst */
-  const ANI=Math.min(8,renderer.capabilities.getMaxAnisotropy());
-  const aniso=t=>{ t.anisotropy=ANI; t.needsUpdate=true; return t; };
-  const secTex=aniso(texSlabSection.clone()); secTex.repeat.set(4,1); secTex.wrapT=THREE.ClampToEdgeWrapping;
-  /* the top two bands sit above where the haze begins; left plain they share programs */
-  const secMat=new THREE.MeshPhongMaterial({map:secTex, specular:0x0c0c0c, shininess:4, side:THREE.BackSide});
-  const SEC_H=0.5;
+  const roll=()=>Math.floor(Math.random()*1e9), rnd=seeded(roll()^roll()^roll()), rr=(a,b)=>a+rnd()*(b-a);
+  const stair={a0:Math.PI/2, dir:1, rc:RC, rise:STAIR_RISE, steps:STAIR_STEPS, n:Math.round(4.5*STAIR_STEPS)};
+  const shade=stairShade(stair.a0,-0.02,-0.01), V3=(a,r,y)=>new THREE.Vector3(hc.x+Math.cos(a)*r,y,hc.z+Math.sin(a)*r);
+  const inward=p=>[hc.x-p[0],0,hc.z-p[2]], up=()=>[0,1,0], dirt=new ShaftAcc(), spoil=new ShaftAcc(), slab=new ShaftAcc(), wall=new ShaftAcc(), steps=new ShaftAcc(), rug=new ShaftAcc();
+  const EARTH=[1.25,0.84,0.90], SPOIL=[0.95,0.84,0.86], tint=(c,k)=>[c[0]*k,c[1]*k,c[2]*k];
+  /* ---- the floor, broken through ----
+     The slab's broken edge leans in past the circle the floor is cut on, by
+     as much as a head coming down the flight below it leaves room for. */
+  const room=a=>{ const j=fmod(a-stair.a0,TAU)/STEP_A; return j<3? 0.07 : j<10.5? lerp(0.07,0.17,smooth(3,4,j)) : j<14.5? 0.25 : lerp(0.25,0.07,smooth(14.5,15.6,j)); };
+  const brk=[]; for(let a=0;a<TAU-0.06;a+=rr(0.09,0.30)) brk.push([a,rnd()<0.22? rr(0,0.15) : rr(0.3,1)]);
+  const lip=a=>{ a=fmod(a,TAU); let i=brk.length-1; while(i>0&&brk[i][0]>a) i--; const p=brk[i], q=brk[(i+1)%brk.length], w=i+1<brk.length? q[0] : TAU;
+    return HOLE_R-room(a)*lerp(p[1],q[1],(a-p[0])/(w-p[0]))-0.012*hash(Math.round(a*60)); };
   {
-    const geo=new THREE.CylinderGeometry(HOLE_R,HOLE_R+0.02,SEC_H,56,1,true);
-    const p=geo.attributes.position;
-    for(let i=0;i<p.count;i++){ const a=Math.atan2(p.getZ(i),p.getX(i)), k=1+0.012*Math.sin(a*13)+0.008*Math.sin(a*29);
-      p.setX(i,p.getX(i)*k); p.setZ(i,p.getZ(i)*k); }
-    geo.computeVertexNormals();
-    const m=new THREE.Mesh(geo,secMat); m.position.set(hc.x,-SEC_H/2+0.001,hc.z); g.add(m);
+    const SEG=132, n1=ringNoise(rnd,9,41), n2=ringNoise(rnd,7,37);
+    const rows=[[a=>2.76,-0.006,0.86,0.62],[a=>lip(a),-0.012,0.875,0.7],[a=>lip(a)+0.02,-0.05,0.8,0.62],[a=>lip(a)+0.035+0.02*n1(a),-0.2,0.6,0.5],[a=>Math.min(2.8,lip(a)+0.07+0.035*n2(a)),-0.36,0.33,0.4],[a=>2.84,-0.5,0.14,0.2]];
+    slab.grid(SEG,rows.length-1,(i,j)=>{ const a=i/SEG*TAU, [f,y,v,t]=rows[j], b=i===SEG? 0 : a, r=f(b), yy=y-(j>1&&j<5? 0.03*hash((i%SEG)*3.1+j) : 0);
+      const k=t*(0.72+0.5*hash(Math.floor((i%SEG)/3)*7.7+j)); return [hc.x+Math.cos(a)*r,yy,hc.z+Math.sin(a)*r,i/SEG*4,v,[k,k*0.98,k*0.94]]; },
+      p=>[(hc.x-p[0]),1.2,(hc.z-p[2])],{flat:true});
   }
-  const earthTex=aniso(texSpoil.clone()); earthTex.repeat.set(7,2);
-  const earthMat=new THREE.MeshPhongMaterial({map:earthTex, bumpMap:earthTex, bumpScale:0.05,
-    specular:0x0a0806, shininess:4, side:THREE.BackSide});
-  const EARTH_B=-2.7;
+  /* ---- the carpet, torn ----
+     Sheets of it round the edge, each lifted off the screed and either
+     buckled, sagging over the break under its own weight, or folded back on
+     itself with the jute up. The steps in are left clear of the big folds. */
+  const sheets=[];
   {
-    /* claw-dug: gouged in long vertical grooves, and bulging where it slumped */
-    const geo=new THREE.CylinderGeometry(HOLE_R+0.02,HOLE_R+0.1,-SEC_H-EARTH_B,64,10,true);
-    const p=geo.attributes.position, ph=Math.random()*9;
-    for(let i=0;i<p.count;i++){
-      const a=Math.atan2(p.getZ(i),p.getX(i)), y=p.getY(i);
-      const edge=Math.abs(y)>(-SEC_H-EARTH_B)/2-0.01? 0 : 1;
-      const k=1+edge*(0.03*Math.pow(Math.abs(Math.sin(a*19+ph)),3)+0.02*Math.sin(a*5+y*2+ph)+0.012*Math.sin(y*9+a*3));
-      p.setX(i,p.getX(i)*k); p.setZ(i,p.getZ(i)*k);
+    const NS=12, off=rr(0,1), cut=[]; for(let i=0;i<NS;i++) cut.push((i+rr(-0.3,0.3))/NS*TAU+off);
+    for(let s=0;s<NS;s++){
+      const a0=cut[s], a1=s+1<NS? cut[s+1] : cut[0]+TAU, mid=(a0+a1)/2, j=fmod(mid-stair.a0,TAU)/STEP_A, way=j<2.5||j>14, d=rnd();
+      const kind=way? 0 : d<0.36? 1 : d<0.62? 2 : 0;                              // 0 sags · 1 folded back · 2 buckled
+      sheets.push({a0,a1,kind,rb:HOLE_R+(kind===1? rr(0.45,0.85) : rr(0.25,0.6)),curl:rr(2.3,3.3),ph:rr(0,9),lift:rr(0.6,1.2),way});
     }
-    geo.computeVertexNormals();
-    const m=new THREE.Mesh(geo,earthMat); m.position.set(hc.x,(-SEC_H+EARTH_B)/2,hc.z); g.add(m);
-  }
-  /* The masonry is built course by course, not as one smooth tube: each
-     course its own ring, stood a few millimetres in or out of the next and
-     bellied a little round its length, so the light running down the shaft
-     catches every joint. Its bottom sits on a tread's rise, so every course
-     line is a tread line and the stair climbs the wall on the coursing. */
-  const COURSE=STAIR_RISE/STAIR_STEPS, NC=78, MAS_B=-0.02-NC*COURSE, MAS_T=EARTH_B+0.05, MAS_H=MAS_T-MAS_B;
-  const masTex=aniso(texShaftMasonry.clone()), masBump=aniso(texShaftMasonryBump.clone());
-  for(const t of[masTex,masBump]) t.repeat.set(6,MAS_H/(8*COURSE));
-  const masMat=hazed(new THREE.MeshPhongMaterial({map:masTex, bumpMap:masBump, bumpScale:0.045,
-    color:0x8c8a86, specular:0x1a1e24, shininess:14, emissive:0x03060a, side:THREE.BackSide}));
-  {
-    const SEG=64, pos=[], uv=[], idx=[];
-    for(let c=0;c*COURSE<MAS_H;c++){
-      const y0=MAS_B+c*COURSE, y1=Math.min(MAS_T,y0+COURSE);
-      const rc=2.8+(Math.random()-0.5)*0.018, ph=Math.random()*9, amp=0.004+Math.random()*0.006;
-      const o=pos.length/3;
-      for(let i=0;i<=SEG;i++){
-        const u=i/SEG, a=u*Math.PI*2;
-        const r=rc+amp*Math.sin(a*3+ph)+amp*0.6*Math.sin(a*7+ph*1.7);
-        for(const y of[y0,y1]){ pos.push(hc.x+Math.cos(a)*r, y, hc.z+Math.sin(a)*r); uv.push(u,(y-MAS_B)/MAS_H); }
+    const NV=7;
+    for(const S of sheets){
+      const nu=Math.max(4,Math.round((S.a1-S.a0)*2.7/0.12)), cols=[];
+      for(let i=0;i<=nu;i++){
+        const e=i/nu, jag=hash(i*5.3+S.ph)*0.5+hash(i*1.7+S.ph*3)*0.5, am=lerp(S.a0,S.a1,e);
+        const over=S.kind===1? -0.06-0.16*jag : S.kind===2? 0.02-0.14*jag : (S.way? 0.03 : 0.06)+0.16*jag*(S.way? 0.4 : 1);
+        const L=S.rb-lip(am)+over, ds=L/NV, col=[]; let r=S.rb, y=0.014, th=0;
+        for(let k=0;k<=NV;k++){
+          const t=k/NV, side=1-(S.kind===1? 0.26 : 0.06)*t, wob=(hash(k*3.1+S.ph+(e>0.5?7:0))-0.5)*0.05*t;
+          const a=lerp((S.a0+S.a1)/2, am, side)+(i===0||i===nu? wob : 0);
+          col.push([hc.x+Math.cos(a)*r,y,hc.z+Math.sin(a)*r,S.rb-t*L,am]);
+          if(S.kind===1) th=S.curl*Math.pow(t,1.25)*(0.9+0.2*hash(S.ph+i*0.9|0));
+          else if(S.kind===2) th=0.62*S.lift*Math.sin(t*TAU*0.92)+0.12*Math.sin(e*9+S.ph);
+          else th=r<lip(am)+0.015? Math.max(-1.35,th-1.0) : 0.16*S.lift*Math.sin(t*5+S.ph+e*5);
+          r-=Math.cos(th)*ds; y+=Math.sin(th)*ds;
+          if(r>lip(am)-0.01) y=Math.max(0.014,y);
+        }
+        cols.push(col);
       }
-      for(let i=0;i<SEG;i++){ const A=o+i*2; idx.push(A,A+1,A+2, A+1,A+3,A+2); }   // faces out: the material draws BackSide
+      /* judged on the flat end of the sheet, which always faces up */
+      const flatUp=(A,want,uvc)=>{ const B=new ShaftAcc();
+        B.grid(nu,NV,(i,k)=>{ const c=cols[i][k], w=uvc(c,i,k); return [c[0],c[1],c[2],w[0],w[1],w[2]]; },p=>{ const r=Math.hypot(p[0]-hc.x,p[2]-hc.z); return r>S.rb-0.12? want : [0,0,0]; });
+        const o=A.n; A.pos.push(...B.pos); A.nor.push(...B.nor); A.uv.push(...B.uv); A.col.push(...B.col); for(const q of B.idx) A.idx.push(o+q); };
+      flatUp(rug,[0,1,0],(c,i,k)=>{ const q=(0.78-0.25*smooth(NV-2,NV,k))*(0.9+0.2*hash(i*2.9+k)); return [(hc.x+Math.cos(c[4])*c[3])/SZ+0.5,0.5-(hc.z+Math.sin(c[4])*c[3])/SZ,[q*1.04,q*0.98,q*0.93]]; });
+      if(S.kind) flatUp(dirt,[0,-1,0],(c,i,k)=>{ const q=0.85+0.5*hash(i*2.3+k*5.9); return [c[4]*4,c[3]*1.5,[1.25*q,0.86*q,0.92*q]]; });
     }
-    const geo=new THREE.BufferGeometry();
-    geo.setAttribute("position",new THREE.Float32BufferAttribute(pos,3));
-    geo.setAttribute("uv",new THREE.Float32BufferAttribute(uv,2));
-    geo.setIndex(idx); geo.computeVertexNormals();
-    g.add(new THREE.Mesh(geo,masMat));
+    /* what was under it: a ring of dusty screed, seen where a sheet is folded back */
+    const base=a=>{ for(const S of sheets){ const f=fmod(a-S.a0,TAU); if(f<=S.a1-S.a0) return S.rb; } return HOLE_R+0.3; };
+    slab.grid(72,1,(i,k)=>{ const a=i/72*TAU, r=k? base(a)+0.01 : HOLE_R-0.03, q=0.6+0.25*hash((i%72)*3.7+k); return [hc.x+Math.cos(a)*r,0.007,hc.z+Math.sin(a)*r,i/72*4,k? 0.70 : 0.87,[q,q*0.95,q*0.88]]; },up);
   }
+  /* ---- the earth it clawed through ----
+     Undercut beneath the slab, dragged into sets of three grooves, slumped
+     onto the old stair's broken top course. */
+  {
+    const SEG=192, NR=11, Y0=-0.44, Y1=-3.45, big=ringNoise(rnd,3,11), mid=ringNoise(rnd,13,31), fine=ringNoise(rnd,37,71), claws=[];
+    for(let i=0;i<26;i++) claws.push({a:rr(0,TAU),y:rr(-0.45,-2.0),l:rr(0.7,1.5),s:rr(-0.2,0.2),w:rr(0.034,0.046),d:rr(0.07,0.13)});
+    dirt.grid(SEG,NR,(i,j)=>{
+      const b=(i%SEG)/SEG*TAU, a=i/SEG*TAU, y=lerp(Y0,Y1,j/NR);
+      let cut=0; for(const c of claws){ const t=(c.y-y)/c.l; if(t<0||t>1) continue; const da=fmod(b-c.a-c.s*t+Math.PI,TAU)-Math.PI;
+        for(let q=-1;q<=1;q++){ const e=(da-q*c.w*2.4)/c.w; if(e>-1.6&&e<1.6) cut=Math.max(cut,Math.exp(-e*e*2.2)*Math.sin(Math.PI*Math.pow(t,0.45))*c.d*(q? 0.8 : 1)); } }
+      const under=0.09*smooth(-1.0,-0.5,y), low=0.2*smooth(-2.0,-2.75,y);
+      const r=2.72+under+low+0.045*big(b,y*1.3)+0.022*mid(b,y*2.6)+0.012*fine(b,y*5)+cut;
+      const k=(0.62+0.5*smooth(0.05,-0.05,0.022*mid(b,y*2.6)+0.03*big(b,y*1.3)))*(1-6*cut)*(0.3+0.7*smooth(-0.46,-1.0,y))*(0.35+0.65*shade(b+0.002,y))*1.15;
+      return [hc.x+Math.cos(a)*r,y,hc.z+Math.sin(a)*r,i/SEG*10,y*0.58,tint(EARTH,Math.max(0.12,k))];
+    },inward,{ring:true});
+    for(let i=0;i<46;i++){                                    // stones and clods still half in it
+      const a=rr(0,TAU), y=-0.62-rnd()*2.2, s=0.03+0.08*Math.pow(rnd(),2.2), p=V3(a,2.79+0.09*smooth(-1.0,-0.5,y)+0.2*smooth(-2.0,-2.75,y),y), q=1.0*(0.4+0.6*shade(a,y));
+      clod(dirt,p.x,p.y,p.z,s,0.8,rnd()*50,rnd()<0.4? [1.5*q,1.5*q,1.6*q] : tint(EARTH,q*1.1));
+    }
+  }
+  /* roots, hanging out of the earth it cut: they taper, and fork */
+  for(let i=0;i<13;i++){
+    const a=rr(0,TAU), y0=rr(-0.6,-1.7), len=rr(0.35,1.1), w=rr(0.004,0.011), bend=rr(-0.12,0.12), pts=[];
+    for(let k=0;k<=4;k++){ const t=k/4; pts.push(V3(a+bend*t+rr(-0.02,0.02),2.84-0.34*Math.sin(t*1.9)*rr(0.7,1),y0-t*t*len+0.05*t)); }
+    const c=[0.95,0.72,0.55]; dirt.rod(pts,w,w*0.2,4,8,c);
+    for(let f=0;f<2;f++){ const p=pts[1+f], q=p.clone(); q.x+=rr(-0.14,0.14); q.z+=rr(-0.14,0.14); q.y-=rr(0.12,0.4); dirt.rod([p,p.clone().lerp(q,0.5).add(new THREE.Vector3(rr(-0.03,0.03),0,rr(-0.03,0.03))),q],w*0.5,w*0.1,3,3,c); }
+  }
+  /* ---- the masonry, its top courses broken and buried ---- */
+  const NC=78, MAS_B=-0.02-NC*COURSE, top=ringNoise(rnd,2,5);
+  courseWall(wall,{x:hc.x,z:hc.z,y0:MAS_B,courses:69,shade,seed:Math.floor(rnd()*1e6),
+    skip:(k,a)=>k>65&&k-65>1.9+1.3*top(a), plain:k=>k<51, open:k=>k>63});
   /* ---- the stair ---- */
-  const stepTex=aniso(texCaveRock.clone());
-  const stepMat=hazed(new THREE.MeshPhongMaterial({map:stepTex, bumpMap:stepTex,
-    bumpScale:0.05, color:0x6a6e70, emissive:0x070b10, specular:0x181c22, shininess:10}));
-  const stair={a0:Math.PI/2, dir:1, rc:RC, rise:STAIR_RISE, steps:STAIR_STEPS,
-               n:Math.round(4.5*STAIR_STEPS)};
-  const treads=[], list=[];
-  const TG=stairTreadGeo();
+  const list=[];
   for(let i=0;i<stair.n;i++){
-    const th=stair.a0+i*STEP_A, y=-0.02-i*(STAIR_RISE/STAIR_STEPS);
-    const m=new THREE.Mesh(TG,stepMat);
-    m.position.set(hc.x,y,hc.z); m.rotation.y=-th;
-    treads.push(m); list.push({th,y});
+    const th=stair.a0+i*STEP_A, y=-0.02-i*COURSE, q=0.9+0.2*hash(i*7.7);
+    const M=new THREE.Matrix4().makeRotationY(-th).setPosition(hc.x,y,hc.z);
+    /* soil has washed down over the first of them */
+    steps.geo(stairTreadGeo(i>32? -1 : i%4),M,null,(p,n)=>{ const e=i<11&&n.y>0.5? smooth(11,2,i)*smooth(1.9,2.7,Math.hypot(p.x-hc.x,p.z-hc.z)) : 0; return [q*(1-0.1*e),q*(1-0.32*e),q*(1-0.45*e)]; });
+    list.push({th,y});
   }
-  g.add(mergeStatic(treads,stepMat));
-  for(const r of stairRailMeshes(hc.x,hc.z,list,ironMat)) g.add(r);
+  for(let i=0;i<46;i++){                                      // crumbs of the dig, down the first turn
+    const j=Math.floor(Math.pow(rnd(),1.6)*15), a=stair.a0+(j+rr(0.12,0.9))*STEP_A, r=rnd()<0.7? rr(2.3,2.66) : rr(1.5,2.3), p=V3(a,r,-0.02-j*COURSE);
+    clod(dirt,p.x,p.y,p.z,0.018+0.06*Math.pow(rnd(),2.5),0.7,rnd()*50,tint(EARTH,0.9));
+  }
+  /* ---- iron: the rail, and the slab's own bars bent out of the break ---- */
+  for(const r of stairRailMeshes(hc.x,hc.z,list,ironMat,A=>{
+    for(let i=0;i<15;i++){
+      const a=(i+rr(0.1,0.8))/15*TAU, ro=room(a), R0=lip(a), y=-0.2-rnd()*0.06, len=ro<0.1? rr(0.03,0.07) : rr(0.08,ro+0.1), dn=rr(-0.05,0.16);
+      const e=Math.max(2.42,R0-len);
+      A.rod([V3(a,R0+0.14,y),V3(a,lerp(R0,e,0.35),y),V3(a+rr(-0.02,0.02),lerp(R0,e,0.8),y-dn*0.5),V3(a+rr(-0.04,0.04),e,y-dn)],0.0085,0.008,5,5,[1.7,1.05,0.7],3);
+    }
+  })) g.add(r);
+  /* ---- what came up ---- */
+  /* one long bank of spoil flung back behind the digger (it faced the desk,
+     south), its foot run out under the carpet's own line */
+  const bankN=(x,z)=>0.5*Math.sin(x*2.3+z*1.1)*Math.sin(z*2.9-x*0.7)+0.3*Math.sin(x*5.1+z*4.3)+0.22*Math.sin(x*9.7-z*8.1)*Math.sin(z*6.1);
+  const side=ringNoise(rnd,2,7,4);
+  const bank=(a,r)=>{ const d=Math.abs(fmod(a+Math.PI/2+Math.PI,TAU)-Math.PI), w=smooth(1.55,0.55,d)*(0.8+0.25*side(a));
+    const c=3.75+0.25*side(a+1), p=smooth(2.72,c,r)*smooth(5.25+0.35*side(a+2),c+0.1,r);
+    return w*p*0.42*(1+0.5*bankN(r*Math.cos(a)*1.3,r*Math.sin(a)*1.3))-0.035+0.02*bankN(r*5*Math.cos(a),r*5*Math.sin(a)); };
+  spoil.grid(50,11,(i,j)=>{ const a=-Math.PI/2+(i/50-0.5)*3.3, r=lerp(2.75,5.7,j/11), y=bank(a,r), k=0.5+1.0*smooth(-0.03,0.4,y)+0.2*bankN(r*7*Math.cos(a),r*7*Math.sin(a));
+    return [hc.x+Math.cos(a)*r,y,hc.z+Math.sin(a)*r,Math.cos(a)*r*0.62,Math.sin(a)*r*0.62,tint(SPOIL,k)]; },up);
+  for(let i=0;i<120;i++){
+    const north=i<78, a=north? -Math.PI/2+rr(-1.35,1.35)*rr(0.5,1) : rr(0,TAU), r=north? rr(2.9,5.6) : HOLE_R+0.25+2.9*Math.pow(rnd(),1.7);
+    const s=0.022+(north? 0.13 : 0.08)*Math.pow(rnd(),2.6), y=north? Math.max(0,bank(a,r)) : 0, p=V3(a,r,y+0.01);
+    clod(spoil,p.x,p.y,p.z,s,0.72,rnd()*50,rnd()<0.14? [1.5,1.5,1.55] : tint(SPOIL,rr(0.8,1.25)));
+  }
+  /* the slab came up in plates, screed side pale, and one is still hanging */
+  {
+    const plate=(M,w,h,n=6)=>{ const o=[], q=rnd()*6; for(let i=0;i<n;i++){ const a=(i+rr(-0.28,0.28))/n*TAU+q; o.push([Math.cos(a)*w*rr(0.75,1.1),Math.sin(a)*w*rr(0.6,0.95)]); }
+      const u0=rnd()*3; slab.prism(o,h,M,rnd,p=>[u0+(p[0]+p[1]*0.3)*0.9,0.48+clamp((p[2]*0.6+p[1])*0.6,-0.2,0.2)],[0.78,0.76,0.72],[0.5,0.48,0.45]); };
+    const M=new THREE.Matrix4(), E=new THREE.Euler(), Q=new THREE.Quaternion(), one=new THREE.Vector3(1,1,1), lay=(a,r,y,rx,ry,rz)=>M.compose(V3(a,r,y),Q.setFromEuler(E.set(rx,ry,rz)),one);
+    for(let i=0;i<13;i++){
+      const north=i<8, a=north? -Math.PI/2+rr(-1.5,1.5) : rr(0,TAU), r=HOLE_R+rr(0.55,2.1), w=rr(0.1,0.34), y=north? Math.max(0,bank(a,r)) : 0;
+      plate(lay(a,r,y+0.05+w*0.12,rr(-0.35,0.35),rnd()*6,rr(-0.35,0.35)),w,rr(0.07,0.13));
+    }
+    const ah=stair.a0+12.6*STEP_A; plate(lay(ah,2.58,-0.62,0.25,-ah,-0.95),0.3,0.15,7);
+  }
   /* ---- the light below, filling the well ---- */
   const glow=[];
-  [[-3,0.05],[-5.5,0.10],[-8,0.17],[-10.5,0.28],[-13,0.46],[-16,0.68],[-19,0.9]]
-  .forEach(([y,op],i,arr)=>{
-    const c=new THREE.Color(0x2b4c66).lerp(new THREE.Color(0x63ccff),i/(arr.length-1));
-    const m=new THREE.MeshBasicMaterial({color:c, transparent:true, opacity:op,
-      depthWrite:false, side:THREE.DoubleSide});
-    const d=new THREE.Mesh(new THREE.CircleGeometry(IN-0.06,36),m);
-    d.rotation.x=-Math.PI/2; d.position.set(hc.x,y,hc.z);
-    glow.push({mat:m, baseOp:op}); g.add(d);
-  });
-  const cap=new THREE.Mesh(new THREE.CircleGeometry(2.85,40),
-    new THREE.MeshBasicMaterial({color:0x2a6f94}));
+  {
+    const N=13, pos=[], uv=[], idx=[], S=1.42;
+    for(let i=0;i<N;i++){ const y=lerp(-19.5,-2.6,Math.pow(i/(N-1),0.85)), o=i*4;
+      pos.push(hc.x-S,y,hc.z-S, hc.x+S,y,hc.z-S, hc.x+S,y,hc.z+S, hc.x-S,y,hc.z+S); uv.push(0,0,1,0,1,1,0,1); idx.push(o,o+2,o+1,o,o+3,o+2); }
+    const geo=new THREE.BufferGeometry(); geo.setAttribute("position",new THREE.Float32BufferAttribute(pos,3)); geo.setAttribute("uv",new THREE.Float32BufferAttribute(uv,2)); geo.setIndex(idx);
+    g.add(new THREE.Mesh(geo,wellMat)); glow.push({mat:wellMat, baseOp:0.13});
+  }
+  const cap=new THREE.Mesh(new THREE.CircleGeometry(2.85,40), new THREE.MeshBasicMaterial({color:0x2a6f94}));
   cap.rotation.x=-Math.PI/2; cap.position.set(hc.x,-HOLE_DEPTH+0.1,hc.z); g.add(cap);
   /* dust hanging in the light */
   const motes=(()=>{
-    const N=420, pos=new Float32Array(N*3);
-    for(let i=0;i<N;i++){ const a=Math.random()*Math.PI*2, r=Math.sqrt(Math.random())*2.55;
+    const N=912, pos=new Float32Array(N*3);
+    for(let i=0;i<N;i++){ const a=Math.random()*TAU, r=Math.sqrt(Math.random())*2.55;
       pos[i*3]=Math.cos(a)*r; pos[i*3+1]=-0.4-Math.random()*19; pos[i*3+2]=Math.sin(a)*r; }
     const geo=new THREE.BufferGeometry(); geo.setAttribute("position",new THREE.BufferAttribute(pos,3));
-    const pts=new THREE.Points(geo,new THREE.PointsMaterial({map:motesTex(), color:0x9ed4f0, size:0.045,
-      transparent:true, opacity:0.55, depthWrite:false, blending:THREE.AdditiveBlending}));
+    const pts=new THREE.Points(geo,new THREE.PointsMaterial({map:motesTex(), color:0x9ed4f0, size:0.024,
+      transparent:true, opacity:0.5, depthWrite:false, blending:THREE.AdditiveBlending}));
     pts.position.set(hc.x,0,hc.z); pts.userData.animated=true;
     return pts;
   })();
   g.add(motes);
   /* its silk: the lines it went down on, still hanging in the shaft */
-  for(let i=0;i<4;i++){
-    const a=Math.random()*Math.PI*2, r0=rand(1.9,2.5), len=rand(7,15), pts=[];
-    for(let k=0;k<=8;k++){ const t=k/8; pts.push(new THREE.Vector3(hc.x+Math.cos(a)*(r0-t*rand(0.3,0.8)), -t*len, hc.z+Math.sin(a)*(r0-t*0.5))); }
-    g.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts),16,0.006,4,false),shaftSilkMat));
-  }
-  /* roots, hanging out of the earth it cut */
   {
-    const roots=[];
-    for(let i=0;i<16;i++){
-      const a=Math.random()*Math.PI*2, y0=rand(-0.7,-2.4), len=rand(0.4,1.3), pts=[];
-      for(let k=0;k<=5;k++){ const t=k/5, rr=HOLE_R+0.06-t*rand(0.2,0.5);
-        pts.push(new THREE.Vector3(hc.x+Math.cos(a+t*0.1)*rr, y0-t*len, hc.z+Math.sin(a+t*0.1)*rr)); }
-      roots.push(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts),8,rand(0.006,0.014),4,false)));
+    const S=new SilkAcc();
+    for(let i=0;i<6;i++){
+      const a=rr(0,TAU), r0=lip(a)-0.02, len=rr(7,15), lean=rr(0.25,0.8), pts=[];
+      for(let k=0;k<=10;k++){ const t=k/10; pts.push(V3(a+0.05*Math.sin(t*5+i),r0-lean*Math.sqrt(t)*(1-0.3*t),-0.02-t*len)); }
+      S.line(pts,0.0016,0.3); if(i<3) S.line(pts.map((p,k)=>p.clone().add(new THREE.Vector3(0.05*Math.sin(k*2.1+i),0,0.05*Math.cos(k*1.7)))),0.0008,0.2);
     }
-    g.add(mergeStatic(roots,rootMat)); for(const r of roots) r.geometry.dispose();
+    g.add(S.mesh());
   }
-  /* ---- the rim ---- */
-  const dirtTex=texSpoil.clone(); dirtTex.needsUpdate=true; dirtTex.repeat.set(1,1);
-  const dirtMat=new THREE.MeshPhongMaterial({map:dirtTex, bumpMap:dirtTex, bumpScale:0.04,
-    specular:0x0a0806, shininess:4});
-  /* spoil flung back behind the digger (it faced the desk, south) — heaps
-     to the north, and a thinner scatter everywhere else */
+  /* the dirt ground into the carpet round it */
   {
-    const heaps=[];
-    for(let i=0;i<9;i++){
-      const north=i<6, a=north? -Math.PI/2+rand(-1.1,1.1) : Math.random()*Math.PI*2;
-      const rr=HOLE_R+rand(0.5,north?2.6:1.4), s=north? rand(0.6,1.2):rand(0.3,0.6);
-      const m=new THREE.Mesh(spoilHeap(s,s*rand(0.28,0.45),s*rand(0.7,1.1)),dirtMat);
-      m.position.set(hc.x+Math.cos(a)*rr,0,hc.z+Math.sin(a)*rr); m.rotation.y=Math.random()*6.28;
-      heaps.push(m);
-    }
-    for(let i=0;i<40;i++){
-      const a=Math.random()*Math.PI*2, rr=HOLE_R+rand(0.2,4.5), s=rand(0.05,0.16);
-      const m=new THREE.Mesh(spoilHeap(s,s*0.7,s),dirtMat);
-      m.position.set(hc.x+Math.cos(a)*rr,0,hc.z+Math.sin(a)*rr); heaps.push(m);
-    }
-    g.add(mergeStatic(heaps,dirtMat)); for(const h of heaps) h.geometry.dispose();
+    const m=new THREE.Mesh(new THREE.RingGeometry(HOLE_R+0.02,6.3,48,1),dustMat), p=m.geometry.attributes.position, uv=m.geometry.attributes.uv;
+    for(let i=0;i<uv.count;i++) uv.setXY(i,p.getX(i)/12.6+0.5,p.getY(i)/12.6+0.5);
+    m.rotation.x=-Math.PI/2; m.position.set(hc.x,0.011,hc.z); m.renderOrder=-1; g.add(m);
   }
-  /* the carpet torn back from the edge: flaps curling up and over, the
-     grey face up on some and the jute backing on the others */
-  {
-    const flaps=[];
-    for(let i=0;i<24;i++){
-      const a=i/24*Math.PI*2+rand(-0.1,0.1), w=rand(0.25,0.55), len=rand(0.3,0.75), curl=Math.random()<0.7? rand(0.25,0.9) : rand(1.6,2.6);
-      const geo=new THREE.PlaneGeometry(w,len,2,8), p=geo.attributes.position, uv=geo.attributes.uv;
-      for(let k=0;k<p.count;k++){
-        const t=(p.getY(k)+len/2)/len, ang=t*curl, R=len/curl;
-        /* rolled outward from the hole's edge: along the flap is along the radius */
-        const along=R*Math.sin(ang), rise=R*(1-Math.cos(ang));
-        const x=p.getX(k)*(1-t*0.65);
-        p.setXYZ(k,x,rise+0.006,-along);
-        uv.setXY(k,(x+hc.x)/SZ+0.5,(along)/SZ+0.5);
-      }
-      geo.computeVertexNormals();
-      const m=new THREE.Mesh(geo,carpetMat);
-      m.position.set(hc.x+Math.cos(a)*(HOLE_R-0.02),0,hc.z+Math.sin(a)*(HOLE_R-0.02));
-      m.rotation.y=-a-Math.PI/2;
-      flaps.push(m);
-    }
-    const top=mergeStatic(flaps,carpetMat), back=new THREE.Mesh(top.geometry,jutelMat);
-    back.matrixAutoUpdate=false; back.matrix.copy(top.matrix);
-    g.add(top); g.add(back);
-    for(const f of flaps) f.geometry.dispose();
-  }
-  /* slab broken out of the floor */
-  {
-    const chunks=[];
-    for(let i=0;i<9;i++){
-      const geo=new THREE.BoxGeometry(rand(0.15,0.45),rand(0.08,0.2),rand(0.15,0.4),1,1,1);
-      const p=geo.attributes.position;
-      for(let k=0;k<p.count;k++) p.setXYZ(k,p.getX(k)*rand(0.7,1.2),p.getY(k)*rand(0.7,1.2),p.getZ(k)*rand(0.7,1.2));
-      geo.computeVertexNormals();
-      const a=Math.random()*Math.PI*2, rr=HOLE_R+rand(0.3,2.2), m=new THREE.Mesh(geo,concreteMat);
-      m.position.set(hc.x+Math.cos(a)*rr,0.06,hc.z+Math.sin(a)*rr); m.rotation.set(rand(-0.3,0.3),Math.random()*6.28,rand(-0.3,0.3));
-      chunks.push(m);
-    }
-    g.add(mergeStatic(chunks,concreteMat)); for(const c of chunks) c.geometry.dispose();
-  }
+  g.add(wall.mesh(masonryMat)); g.add(steps.mesh(stepMat)); g.add(dirt.mesh(earthMat)); g.add(slab.mesh(slabMat));
+  const onFloor=[spoil.mesh(earthMat), rug.mesh(shaftMaterial({map:carpetMat.map, bumpMap:carpetMat.bumpMap, bumpScale:carpetMat.bumpScale, specular:0x0a0c10, shininess:3}))];
+  g.add(...onFloor);
+  /* what lies on the floor goes ahead of it and what is under it goes last, so
+     neither is shaded where the other hides it */
+  g.children.forEach(m=>{ if(m.isMesh&&!m.material.transparent) m.renderOrder=onFloor.includes(m)? -1 : 1; });
   /* the glow leaks: lights in the throat and one washing up over the rim.
      They live OUTSIDE the hidden group, in the scene and awake-but-dark from
      the first frame: revealing the hole must never change the scene's light
@@ -2838,7 +3034,7 @@ function buildHole(hc,carpetMat){
     l.position.set(hc.x,y,hc.z); scene.add(l);
     holeLights.push({l,I});
   });
-  for(const t of[secTex,earthTex,masTex,masBump,dirtTex,stepTex,texSpoil]) renderer.initTexture(t);
+  for(const t of[texSlabSection,texSpoil,texShaftMasonry,texShaftMasonryBump,texCaveRock]) renderer.initTexture(t);
   scene.add(g);
   /* the plug: a carpet-matched disc hiding all of it until the dig */
   const plugGeo=new THREE.CircleGeometry(HOLE_R+0.14,44);
@@ -3869,23 +4065,19 @@ export function buildLibrary(){
    up to / rappels down from the ceiling; on severing it shrivels into a
    shorter, wavy coil that stays forever (they accumulate). None of them
    collide — they are pure dressing. */
-const webMat=new THREE.MeshBasicMaterial({color:0xd9dee1, transparent:true,
-  opacity:0.32, depthWrite:false});
-/* a strand hanging from ceiling point `top`, `len` metres long. `wavy` (0..1)
-   bows it out of plumb so a settled coil reads as silk, not wire. */
+/* a strand hanging from ceiling point `top`, `len` metres long: a dragline
+   with two looser threads wound round it, spread into a splayed foot where
+   it is stuck to the ceiling. `wavy` (0..1) bows it out of plumb and frays
+   the cut end, so a settled coil reads as silk, not wire. */
 function buildStrand(top,len,wavy,seed){
-  const N=10, pts=[];
-  for(let i=0;i<=N;i++){
-    const f=i/N;
-    let ox=0, oz=0;
-    if(wavy>0){
-      const amp=wavy*0.22*Math.sin(f*Math.PI);          // bows most at the middle
-      ox=Math.sin(seed*1.7+f*8.5)*amp;
-      oz=Math.cos(seed*2.3+f*7.1)*amp;
-    }
-    pts.push(new THREE.Vector3(top.x+ox, top.y-len*f, top.z+oz));
-  }
-  return new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts),14,0.013,4,false);
+  const N=wavy>0? 18 : 12, S=new SilkAcc(), at=(f,k)=>{
+    const amp=wavy*0.24*Math.sin(f*Math.PI*0.86), w=k? (0.010+0.022*wavy)*Math.min(1,f*len*3)*(1+wavy*f) : 0, q=f*len*(k===1?5.1:-3.7)+seed+k*2;
+    return new THREE.Vector3(top.x+Math.sin(seed*1.7+f*8.5)*amp+Math.cos(q)*w, top.y-len*f*(1-0.06*wavy*k), top.z+Math.cos(seed*2.3+f*7.1)*amp+Math.sin(q)*w); };
+  for(let k=0;k<3;k++){ const pts=[]; for(let i=0;i<=N;i++) pts.push(at(i/N,k)); S.line(pts,k? 0.0022 : 0.0075,k? 0.3 : 0.42,wavy*0.5); }
+  const j=Math.min(0.45,len*0.3), hub=at(j/len,0);
+  for(let i=0;i<6;i++){ const a=i/6*Math.PI*2+hash(seed+i)*0.8, r=0.12+0.3*hash(seed*3+i); S.line([new THREE.Vector3(top.x+Math.cos(a)*r,top.y-0.01,top.z+Math.sin(a)*r),hub],0.002,0.3); }
+  if(wavy>0) for(let i=0;i<4;i++){ const e=at(1,0), a=hash(seed*5+i)*6.28, p=[e]; for(let k=1;k<=4;k++) p.push(new THREE.Vector3(e.x+Math.cos(a+k*0.7)*0.05*k*wavy,e.y+0.05*k*Math.sin(k+i)-0.03*k,e.z+Math.sin(a+k*0.7)*0.05*k*wavy)); S.line(p,0.0016,0.28*wavy,0.8); }
+  return S.geometry();
 }
 function reskin(rec,len,wavy){
   if(rec.mesh.geometry) rec.mesh.geometry.dispose();
@@ -3896,7 +4088,7 @@ export function spawnWeb(top,bottom){
   const rec={top:top.clone(), len:Math.max(0.1,top.y-bottom.y), botY:bottom.y,
              seed:Math.random()*99, live:true, dirty:false, sever:false,
              shrivelT:0, fullLen:0, finalLen:0};
-  rec.mesh=new THREE.Mesh(buildStrand(rec.top,rec.len,0,rec.seed),webMat);
+  rec.mesh=new THREE.Mesh(buildStrand(rec.top,rec.len,0,rec.seed),silkMat); rec.mesh.onBeforeRender=silkSize;
   LIB.webGroup.add(rec.mesh); LIB.webs.push(rec);
   return rec;
 }
@@ -3989,6 +4181,7 @@ export function updateLibrary(dt){
     /* the discs are for looking DOWN the well from the rim; from inside the
        shaft you would see them edge-on as plates, so they go as you descend */
     const fromRim=clamp(1+camera.position.y/4,0,1);
+    LIB.digFx.dust.glow.set(LIB.hole.x,-0.4,LIB.hole.z,LIB.hole.lights[1].l.intensity/LIB.hole.lights[1].I);
     LIB.hole.glow.forEach((gl,i)=>{ gl.mat.opacity=gl.baseOp*(1+0.10*Math.sin(tN*0.7+i*1.7))*fromRim; });
     if(LIB.hole.motes){ LIB.hole.motes.rotation.y+=dt*0.03; LIB.hole.motes.position.y=Math.sin(tN*0.21)*0.25; }
     /* the shaft's own weather: the deeper you walk the stairs, the bluer and
@@ -4028,13 +4221,13 @@ markShared(texLibWall,texLibCarpet,texLibCeil,texShelfWood,texDeskWood,texPages,
            TROUGH_GEO,texLibTrough,HOOK_GEO,COLUMN_GEO);
 markShared(shelfMat,shelfMatIn,deskMat,deskMatH,texDeskWoodH,texBeige,
            darkMetalMat,beigePlastic,beigePlasticDark,plasticWrap,shutterMat,discHubMat,
-           bookendMat,accentWood,accentBrass,mannequinMat,mannequinDark,webMat);
+           bookendMat,accentWood,accentBrass,mannequinMat,mannequinDark,silkMat);
 markShared(jarGlassMat,jarDregsMat,hourGlassMat,sandMat,candleMat,JAR_GEO,JAR_LID_GEO,JAR_DREGS_GEO);
 markShared(wainPanelMat,wireMat,ghostMat,corkMat,clockFaceMat,bakeliteMat,exitSignMat,
            staffSignMat,darkWoodMat,doorGlassMat,...pinMats,
            texCork,texGhost,texClockFace,texExitSign,texStaffSign);
 markShared(deskShadeMat,closedCardMat,closedCardMat.map,MOUSE_GEO,BEZEL_GEO,filmBack,filmFront,texStretchFilm);
-markShared(ironMat,rootMat,jutelMat,concreteMat,shaftSilkMat,texShaftMasonry,texShaftMasonryBump,texSpoil,texSlabSection);
+markShared(ironMat,masonryMat,stepMat,earthMat,slabMat,dustMat,wellMat,CLOD,texShaftMasonry,texShaftMasonryBump,texSpoil,texSlabSection,texDigDust,texWellGlow);
 markShared(drawerHoleMat,cardMat,wetFloorMat,ropeMat,paperMat,greenGlassMat,pencilMat,LAMP_BASE_GEO,
            texWetFloor,texPaperSheets);
 markShared(texWrapFilm,texTape,texCartPaint,texMannequin,             // the graphics pass's own

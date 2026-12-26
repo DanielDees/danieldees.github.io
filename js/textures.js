@@ -2660,11 +2660,20 @@ const MAS_LAYOUT=(()=>{
   const salts=[]; for(let i=0;i<50;i++) salts.push([Math.random()*W,Math.random()*W,4+Math.random()*18]);
   return {blocks,damp,salts,CH};
 })();
+/* the same layout as a table for the geometry: course by course down the
+   canvas, each block's span as a fraction of the tile's width, the mortar
+   left at a course's end included */
+export const MAS_COURSES=(()=>{
+  const out=Array.from({length:MAS_C},()=>[]);
+  for(const b of MAS_LAYOUT.blocks) out[Math.round(b.y0/MAS_LAYOUT.CH)].push([b.x/MAS_S,(b.x+b.bw)/MAS_S]);
+  for(const c of out){ const e=c[c.length-1]; e[1]=c[0][0]+1; }
+  return out;
+})();
 function drawMasonry(g,w,h,bump){
   const L=MAS_LAYOUT;
   const wrapX=fn=>{ for(const ox of[0,-w,w]) fn(ox); };
   const path=(pts,ox)=>{ g.beginPath(); pts.forEach(([px,py],i)=>i?g.lineTo(px+ox,py):g.moveTo(px+ox,py)); g.closePath(); };
-  g.fillStyle=bump? "#3a3a3a" : "#3a352e"; g.fillRect(0,0,w,h);
+  g.fillStyle=bump? "#7c7c7c" : "#3a352e"; g.fillRect(0,0,w,h);
   for(let i=0;i<(bump?4000:9000);i++){                           // the joints are sand and lime, not paint
     const v=Math.random();
     g.fillStyle=bump? `rgba(${v<0.5?20:70},${v<0.5?20:70},${v<0.5?20:70},0.5)`
@@ -2709,12 +2718,12 @@ function drawMasonry(g,w,h,bump){
     /* spalled arrises: bites out of the edge, down toward the joint */
     for(const c of b.chips){
       path(c,ox);
-      g.fillStyle=bump? "rgba(78,78,78,1)" : `rgba(${b.t-18|0},${b.t-20|0},${b.t-24|0},1)`;
+      g.fillStyle=bump? "rgba(112,112,112,1)" : `rgba(${b.t-18|0},${b.t-20|0},${b.t-24|0},1)`;
       g.fill();
     }
   });
   /* the fine grain of the stone: noise, not dots, and cheap */
-  addGrain(g,w,h,bump?[46,46,46]:[16,15,13]);
+  addGrain(g,w,h,bump?[16,16,16]:[13,12,10]);
   if(bump) return;
   for(const [x,y,wd,ln] of L.damp) for(const ox of[0,-w,w]) for(const oy of[0,-h]){
     const gr=g.createLinearGradient(0,y+oy,0,y+oy+ln);
@@ -2751,22 +2760,23 @@ export const texSpoil=makeCanvas(512,512,(g,w,h)=>{
     const x=Math.random()*w, y=Math.random()*h, r=1.2+Math.random()*4.5;
     const t=Math.random();
     wrap(x,y,(px,py)=>{
-      g.fillStyle=`rgba(18,12,6,${0.2+Math.random()*0.2})`; g.beginPath(); g.ellipse(px+1,py+1.5,r,r*0.7,0,0,7); g.fill();
-      g.fillStyle=t<0.8? `rgba(${70+Math.random()*24|0},${52+Math.random()*16|0},${34+Math.random()*12|0},0.7)`
-                       : `rgba(${74+Math.random()*16|0},${66+Math.random()*14|0},${54+Math.random()*12|0},0.6)`;
+      g.fillStyle=`rgba(18,12,6,${0.14+Math.random()*0.16})`; g.beginPath(); g.ellipse(px+1,py+1.5,r,r*0.7,0,0,7); g.fill();
+      g.fillStyle=t<0.8? `rgba(${70+Math.random()*24|0},${52+Math.random()*16|0},${34+Math.random()*12|0},0.36)`
+                       : `rgba(${74+Math.random()*16|0},${66+Math.random()*14|0},${54+Math.random()*12|0},0.3)`;
       g.beginPath(); g.ellipse(px,py,r,r*0.7,Math.random()*3,0,7); g.fill();
     });
   }
   for(let i=0;i<26;i++){                                         // stones, each with a lit crown
-    const x=Math.random()*w, y=Math.random()*h, r=4+Math.random()*9, t=58+Math.random()*24;
+    const x=Math.random()*w, y=Math.random()*h, r=4+Math.random()*9, t=46+Math.random()*18;
     wrap(x,y,(px,py)=>{
+      g.globalAlpha=0.4;
       g.fillStyle="rgba(16,12,8,0.6)"; g.beginPath(); g.ellipse(px+1.5,py+2.5,r,r*0.75,0,0,7); g.fill();
       const gr=g.createRadialGradient(px-r*0.3,py-r*0.4,1,px,py,r);
       gr.addColorStop(0,`rgb(${t+14|0},${t+10|0},${t+4|0})`); gr.addColorStop(1,`rgb(${t-24|0},${t-26|0},${t-30|0})`);
-      g.fillStyle=gr; g.beginPath(); g.ellipse(px,py,r,r*0.75,Math.random()*3,0,7); g.fill();
+      g.fillStyle=gr; g.beginPath(); g.ellipse(px,py,r,r*0.75,Math.random()*3,0,7); g.fill(); g.globalAlpha=1;
     });
   }
-  g.strokeStyle="rgba(150,120,80,0.35)"; g.lineWidth=1;
+  g.strokeStyle="rgba(130,104,72,0.16)"; g.lineWidth=1;
   for(let i=0;i<50;i++){
     let x=Math.random()*w, y=Math.random()*h, a=Math.random()*7;
     g.beginPath(); g.moveTo(x,y);
@@ -2801,6 +2811,27 @@ export const texSlabSection=makeCanvas(1024,128,(g,w,h)=>{
   g.fillStyle=e; g.fillRect(0,100,w,28);
   for(let i=0;i<120;i++){ const x=Math.random()*w; g.fillStyle="rgba(20,16,12,0.5)"; g.fillRect(x,34,1+Math.random()*2,Math.random()*60); }
 });
+/* the dirt trodden and thrown round the hole, heaviest to the north where the
+   spoil went: one disc MULTIPLIED over the carpet, white where there is none */
+export const texDigDust=makeCanvas(256,256,(g,w,h)=>{
+  const im=g.createImageData(w,h), d=im.data, hs=(x,y)=>{ const s=Math.sin(x*127.1+y*311.7)*43758.5453; return s-Math.floor(s); };
+  const vn=(x,y)=>{ const i=Math.floor(x), j=Math.floor(y), f=x-i, e=y-j, u=f*f*(3-2*f), v=e*e*(3-2*e);
+    return (hs(i,j)*(1-u)+hs(i+1,j)*u)*(1-v)+(hs(i,j+1)*(1-u)+hs(i+1,j+1)*u)*v; };
+  for(let y=0;y<h;y++) for(let x=0;x<w;x++){
+    const px=x/w-0.5, py=y/h-0.5, r=Math.hypot(px,py), n=vn(x/21,y/21)*0.5+vn(x/9,y/9)*0.3+vn(x/3.5,y/3.5)*0.2, north=r? Math.max(0,-py/r) : 0;
+    const reach=0.29+0.15*north+0.13*(n-0.5), t=Math.max(0,Math.min(1,(reach+0.06-r)/0.17)), i=(y*w+x)*4, k=0.9*t*t*(3-2*t)*Math.min(1,0.45+n);
+    d[i]=255-115*k; d[i+1]=255-137*k; d[i+2]=255-152*k; d[i+3]=255;
+  }
+  g.putImageData(im,0,0);
+});
+texDigDust.wrapS=texDigDust.wrapT=THREE.ClampToEdgeWrapping;
+/* one soft disc of light, for the stack that fills the well */
+export const texWellGlow=makeCanvas(64,64,(g,w,h)=>{
+  const im=g.createImageData(w,h), d=im.data;
+  for(let y=0;y<h;y++) for(let x=0;x<w;x++){ const r=Math.min(1,Math.hypot(x-31.5,y-31.5)/31), i=(y*w+x)*4; d[i]=d[i+1]=d[i+2]=255; d[i+3]=255*Math.pow(1-r*r,1.2); }
+  g.putImageData(im,0,0);
+});
+texWellGlow.wrapS=texWellGlow.wrapT=THREE.ClampToEdgeWrapping;
 /* ================= polythene: the film things are left wrapped in ==========
    The wrap was a box at 0.18 opacity with a flat blue-grey on it, which from
    any angle is a CUBE OF FOG — a solid you can partly see through, not a

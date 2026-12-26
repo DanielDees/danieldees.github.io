@@ -24,6 +24,7 @@ import { makeCanvas, texFor, texCaveRock, texShaftMasonry, texShaftMasonryBump,
          texCloth, texBone, texJournalPages } from "./textures.js";
 import { addInteractable } from "./props.js";
 import { stairTreadGeo, stairRailMeshes, STAIR } from "./library.js";
+import { ShaftAcc, courseWall, stairShade, shaftMaterial } from "./library.js";
 import { die } from "./lifecycle.js";
 import { caveSurfaces, rippleNormals } from "./cavemats.js";
 import { bakeFlush } from "./bake.js";
@@ -3391,56 +3392,51 @@ void main(){
      silk: the way back reads, and refuses. */
   {
     const M=CAVE.stairMouth, sx=M.x, sz=M.z, yL=M.lip;
-    /* the flowstone collar: welds the vault's jagged cut edge to the bore.
-       Inner lip tucked inside the bore's foot, outer skirt carried up past
-       the surrounding ceiling — no seam can ever show from below. */
+    const RISE=STAIR.RISE, STEPS=STAIR.STEPS, stepA=Math.PI*2/STEPS, COURSE=RISE/STEPS;
+    const yTop=yL+12.6, yBreak=3.3, treadAt=i=>({y:yBreak+0.12+i*COURSE, th:Math.PI/2+(yTop-yBreak-i*COURSE)/RISE*Math.PI*2-stepA/2});
+    const at=(a,r,y)=>[sx+Math.cos(a)*r,y,sz+Math.sin(a)*r];
+    /* the flowstone collar: calcite run down over the broken end of the bore
+       and rolled under it, so the masonry goes up INTO rock. The outer skirt
+       is carried past the surrounding ceiling — no seam can show from below. */
     {
-      const SEG=48, acc=new QuadAcc();
-      const rows=[[2.55,0,0.05],[3.6,0.55,0.10],[5.05,1,0.08]]; // [radius, lift, drip jitter]
+      const SEG=72, acc=new QuadAcc(), wob=(a,k)=>Math.sin(a*3+k)*0.5+Math.sin(a*7+k*2.3)*0.32+Math.sin(a*13+k*4.1)*0.18+Math.sin(a*23+k*7.7)*0.1;
+      /* it has only grown over part of the ring: elsewhere it stops behind the
+         stones and their broken foot hangs bare */
+      const cover=a=>clamp(0.55+0.62*Math.sin(a*2+0.6)+0.5*Math.sin(a*3+4.1)+0.2*wob(a,3),0,1);
+      const hang=a=>0.12+0.1*wob(a,1.3)+0.24*Math.pow(Math.max(0,wob(a,5.1)),2);     // how far the lip has run down
+      const prof=[[2.92,()=>0.42],[2.72,()=>0.16],[2.64,a=>-hang(a)*0.55],[2.72,a=>-hang(a)],[2.94,a=>-hang(a)*0.72],[3.35,()=>0.05]]
+        .map(([r,h],k)=>[a=>{ const c=cover(a); return lerp(3.10+k*0.03,r,c); },a=>lerp(0.42-0.05*k,h(a),cover(a))]);
       const cols=[];
       for(let s=0;s<=SEG;s++){
-        const th=(s%SEG)/SEG*Math.PI*2;          // s=SEG re-samples s=0: the seam closes
-        const col=[];
-        for(const[rBase,k,dj]of rows){
-          const rr=rBase+Math.sin(th*7+rBase*3)*dj+Math.sin(th*3+rBase)*dj*0.7;
-          const px=sx+Math.cos(th)*rr, pz=sz+Math.sin(th)*rr;
-          col.push([px, lerp(yL+Math.sin(th*5+1.3)*0.14, ceilYAt(px,pz)+0.5, k), pz]);
-        }
+        const th=(s%SEG)/SEG*Math.PI*2, col=[];
+        prof.forEach(([r,h],k)=>{ const rr=r(th)+0.05*wob(th,k*0.6+2)*(k?1:0); col.push([sx+Math.cos(th)*rr,yL+h(th),sz+Math.sin(th)*rr]); });
+        for(const [r,k] of[[4.1,0.5],[5.05,1]]){ const rr=r+0.09*wob(th,r), px=sx+Math.cos(th)*rr, pz=sz+Math.sin(th)*rr;
+          col.push([px,lerp(yL+0.12*wob(th,3.3),ceilYAt(px,pz)+0.5,k),pz]); }
         cols.push(col);
       }
-      for(let s=0;s<SEG;s++)for(let r=0;r<2;r++){
-        const a=cols[s][r], b=cols[s+1][r], c=cols[s+1][r+1], d=cols[s][r+1];
-        const u0=s/SEG*10, u1=(s+1)/SEG*10;
-        acc.tri(a,b,c,[[u0,r],[u1,r],[u1,r+1]]);
-        acc.tri(a,c,d,[[u0,r],[u1,r+1],[u0,r+1]]);
+      for(let s=0;s<SEG;s++)for(let r=0;r<cols[0].length-1;r++){
+        const a=cols[s][r], b=cols[s+1][r], c=cols[s+1][r+1], d=cols[s][r+1], z=[0,0];
+        acc.tri(a,b,c,[z,z,z]); acc.tri(a,c,d,[z,z,z]);
       }
       const collar=acc.mesh(curtainMat); plainUV(collar.geometry); smoothShade(collar.geometry,0.3);
       scene.add(collar);                         // DoubleSide calcite, like the drapery
     }
-    /* the bore: earth-stained stone, slightly belled at the break like the
-       library's, rising into a stacked haze that goes lightless — the dark
-       up there is the library's, not the cave's */
+    /* the bore: it is the library's shaft, so it is laid in the library
+       shaft's own stone, a course to a tread, block by block where the
+       lantern reaches and as plain rings above. It darkens as it climbs into
+       the library's dark, not the cave's. */
+    const DARK=0x060d13, y0=yL-1.0, y1=yL+9.5;
+    const k0=Math.ceil((yL-0.1-yBreak-0.12)/COURSE), foot=yBreak+0.12+k0*COURSE;
     {
-      /* it is the library's shaft, so it wears the library shaft's coursed
-         masonry — one course a tread, as up there — not a picture of rock */
-      const BLEN=14.5, COURSE=STAIR.RISE/STAIR.STEPS;
-      const bt=texShaftMasonry.clone(), bb=texShaftMasonryBump.clone();
-      for(const t of[bt,bb]){ t.needsUpdate=true; t.repeat.set(6,BLEN/(8*COURSE)); t.anisotropy=8; }
-      const boreMat=new THREE.MeshPhongMaterial({map:bt, bumpMap:bb, bumpScale:0.045, color:0x7c7a76,
-        emissive:0x04060a, specular:0x14181c, shininess:12, side:THREE.BackSide});
-      const bore=new THREE.Mesh(new THREE.CylinderGeometry(2.75,2.95,BLEN,48,1,true),boreMat);
-      bore.position.set(sx, yL-0.3+BLEN/2, sz); scene.add(bore);
-      const cap=new THREE.Mesh(new THREE.CircleGeometry(2.9,32),
-        new THREE.MeshBasicMaterial({color:0x020508}));
-      cap.rotation.x=Math.PI/2; cap.position.set(sx,yL+13.4,sz); scene.add(cap);
-      [[1.4,0.08],[3.4,0.16],[5.6,0.28],[7.8,0.45],[10.0,0.68],[12.2,0.9]]
-      .forEach(([dy,op],i,arr)=>{
-        const c=new THREE.Color(0x24404e).lerp(new THREE.Color(0x02040a),i/(arr.length-1));
-        const m=new THREE.MeshBasicMaterial({color:c, transparent:true, opacity:op,
-          depthWrite:false, side:THREE.DoubleSide});
-        const d=new THREE.Mesh(new THREE.CircleGeometry(2.72,32),m);
-        d.rotation.x=-Math.PI/2; d.position.set(sx,yL+dy,sz); scene.add(d);
-      });
+      const wall=new ShaftAcc(), t0=treadAt(0);
+      courseWall(wall,{x:sx,z:sz,y0:foot,courses:Math.ceil((yL+13.6-foot)/COURSE),R:2.83,seed:5,
+        shade:stairShade(t0.th,t0.y,yTop,t0.y-0.01), plain:k=>k>7, open:k=>k<3, outer:true,
+        skip:(k,a)=>k<2&&Math.sin(a*3+1)+Math.sin(a*7+4)*0.7>0.55+k*0.6});
+      /* the lid: up there the haze has already taken it all the way to DARK */
+      const lid=[0,1,2,3,4,5].map(i=>{ const p=at(i/6*Math.PI*2,3.3,yL+13.4); return wall.vert(p[0],p[1],p[2],0,-1,0,0,0,[0,0,0]); });
+      for(let i=1;i<5;i++) wall.tri(lid[0],lid[i],lid[i+1]);
+      scene.add(wall.mesh(shaftMaterial({map:texShaftMasonry, bumpMap:texShaftMasonryBump, bumpScale:0.03, color:0x8e8a84,
+        emissive:0x04060a, specular:0x14181c, shininess:12},DARK,y0,y1,1)));
       /* one cold breath in the throat so the collar and the silk lid read */
       const l=new THREE.PointLight(0x6e94a6,0.5,9,1.7);
       l.position.set(sx,yL+1.4,sz); scene.add(l);
@@ -3450,38 +3446,46 @@ void main(){
        unbroken from the haze down to the break. The treads are pivoted at
        the wall, so the sagging ones hang from it rather than from the air. */
     {
-      const stepMat=new THREE.MeshPhongMaterial({map:texCaveRock, bumpMap:texCaveRock,
-        bumpScale:0.05, color:0x4e555c, emissive:0x020508, specular:0x0c1016, shininess:6});
-      const railMat=new THREE.MeshPhongMaterial({color:0x2a2826, specular:0x3a3836, shininess:30});
-      const TG=stairTreadGeo(), RISE=STAIR.RISE, STEPS=STAIR.STEPS, stepA=Math.PI*2/STEPS;
-      const steps=[], rail=[];
-      const yTop=yL+12.6, yBreak=3.3;
-      const n=Math.ceil((yTop-yBreak)/(RISE/STEPS));
+      const stepMat=shaftMaterial({map:texCaveRock, bumpScale:0.05, color:0xb4b2ac, emissive:0x020508, specular:0x0c1016, shininess:8},DARK,y0,y1,1);
+      const railMat=shaftMaterial({map:texCaveRock, bumpScale:0.006, color:0x7c7068, specular:0x3a3836, shininess:30},DARK,y0,y1,1);
+      const steps=new ShaftAcc(), rail=[], X=new THREE.Matrix4(), E=new THREE.Euler(), Q=new THREE.Quaternion(), P=new THREE.Vector3(), S=new THREE.Vector3();
+      let seed=11; const dice=()=>hash(seed+=1.37);
+      /* a length of tread snapped off square to nothing: its outline runs out
+         from the wall to a ragged break */
+      const stub=(from,to,f1,jag)=>{ const o=[], n=4; for(let k=0;k<=n;k++){ const f=f1*k/n, r=to+(dice()-0.5)*jag; o.push([Math.cos(f)*r,Math.sin(f)*r]); }
+        for(let k=n;k>=0;k-=2){ const f=f1*k/n; o.push([Math.cos(f)*from,Math.sin(f)*from]); } return o; };
+      const rock=(p,q)=>Math.abs(q[1])>Math.hypot(q[0],q[2])? [p[0]*0.5,p[2]*0.5] : [(p[0]+p[2])*0.5,p[1]*0.5];
+      const n=Math.ceil((yTop-yBreak)/COURSE);
       for(let i=0;i<n;i++){
-        const yy=yBreak+i*(RISE/STEPS);
-        const th=Math.PI/2+(yTop-yy)/RISE*Math.PI*2-stepA/2;
-        const m=new THREE.Mesh(TG,stepMat);
-        m.position.set(sx,yy+0.12,sz); m.rotation.y=-th;
-        if(i<3){                       // the break: the last treads sag toward the fall
-          m.position.y-=(3-i)*0.08;
-          m.rotation.order="YXZ"; m.rotation.z=(Math.random()-0.5)*0.12; m.rotation.x=(Math.random()-0.5)*0.1;
-        } else rail.push({th,y:yy+0.12});
-        steps.push(m);
+        const {th,y}=treadAt(i), sag=i<3;
+        E.set(0,-th,0,"XYZ"); P.set(sx,y,sz); S.set(1,1,1);
+        if(sag){                       // the break: the last treads sag toward the fall
+          P.y-=(3-i)*0.08;
+          E.order="YXZ"; E.z=(Math.random()-0.5)*0.12; E.x=(Math.random()-0.5)*0.1;
+        } else rail.push({th,y});
+        X.compose(P,Q.setFromEuler(E),S);
+        if(i===0){ X.multiply(new THREE.Matrix4().makeTranslation(0,-STAIR.T/2,0)); steps.prism(stub(STAIR.OUT,2.25,stepA*0.95,0.5),STAIR.T,X,dice,rock,[0.95,0.94,0.92],[0.7,0.69,0.68]); }
+        else steps.geo(stairTreadGeo(i>14? -1 : i%4),X);
       }
-      /* the fallen flight, where it landed: snapped treads half-sunk at the foot */
-      const cm=(STAIR.IN+STAIR.OUT)/2, piece=TG.clone().translate(-cm*Math.cos(stepA/2),STAIR.T/2,-cm*Math.sin(stepA/2));
+      /* the fallen flight, where it landed: treads snapped in two, half sunk
+         in the silt, and stones out of the bore's own foot among them */
       for(let i=0;i<8;i++){
         const a=Math.random()*Math.PI*2, rr=rand(0.3,1.8);
-        const m=new THREE.Mesh(piece,stepMat);
         const bx=sx+Math.cos(a)*rr, bz=sz+Math.sin(a)*rr;
-        const s=rand(0.45,0.8);
-        m.scale.set(s,s,s);
-        m.position.set(bx, floorYAt(bx,bz)+rand(0.0,0.1), bz);
-        m.rotation.set(rand(-0.4,0.4),Math.random()*Math.PI*2,rand(-0.5,0.5));
-        steps.push(m);
+        const s=rand(0.45,0.8), fy=floorYAt(bx,bz);
+        const y=rand(0.0,0.1); E.order="XYZ"; E.set(rand(-0.4,0.4),Math.random()*Math.PI*2,rand(-0.5,0.5));
+        const inner=i%2===0, r0=inner? STAIR.IN : 2.15, r1=inner? 2.2 : STAIR.OUT, cm=(r0+r1)/2;
+        const o=inner? stub(r0,r1,stepA*0.96,0.4) : stub(r1,r0,stepA*0.96,0.4);
+        const k=0.75+s*0.3; for(const p of o){ p[0]=(p[0]-cm*Math.cos(stepA/2))*k; p[1]=(p[1]-cm*Math.sin(stepA/2))*k; }
+        P.set(bx,fy+y+0.02,bz); X.compose(P,Q.setFromEuler(E),S.set(1,1,1));
+        steps.prism(o,STAIR.T*0.85,X,dice,rock,[1.05,1.02,0.98],[0.72,0.7,0.68]);
       }
-      scene.add(mergeStatic(steps,stepMat));
-      piece.dispose();
+      for(let i=0;i<11;i++){
+        const a=dice()*Math.PI*2, rr=0.4+1.45*dice(), w=0.07+0.17*dice(), bx=sx+Math.cos(a)*rr, bz=sz+Math.sin(a)*rr, h=w*(0.7+0.5*dice());
+        E.set((dice()-0.5)*0.7,dice()*6,(dice()-0.5)*0.7); P.set(bx,floorYAt(bx,bz)+h*0.22,bz);
+        steps.prism([[-w,-w*0.6],[w*0.9,-w*0.65],[w,w*0.55],[-w*0.85,w*0.6]],h,X.compose(P,Q.setFromEuler(E),S),dice,rock,[1.0,0.98,0.94],[0.72,0.7,0.67]);
+      }
+      scene.add(steps.mesh(stepMat));
       for(const r of stairRailMeshes(sx,sz,rail,railMat)) scene.add(r);
     }
     /* (the silk sealing this mouth is built with the web pass above;
