@@ -381,9 +381,9 @@ function flameAtlas(){
   return FLAME_ATLAS;
 }
 const FVS=`
-attribute vec4 iPos; attribute vec4 iCol; attribute vec2 iRot;
+attribute vec4 iPos; attribute vec4 iCol; attribute vec4 iRot;
 uniform vec3 uCamR; uniform vec3 uCamU;
-varying vec2 vUv; varying vec4 vCol;
+varying vec2 vUv; varying vec4 vCol; varying vec2 vQ; varying float vAge; varying float vSeed;
 #include <fog_pars_vertex>
 void main(){
   float c=cos(iRot.x), s=sin(iRot.x);
@@ -391,9 +391,34 @@ void main(){
   vec2 r=vec2(c*q.x-s*q.y, s*q.x+c*q.y)*iPos.w;
   vec3 wp=iPos.xyz+uCamR*r.x+uCamU*r.y;
   vUv=(uv+vec2(mod(iRot.y,2.0),floor(iRot.y/2.0)))*0.5; vCol=iCol;
+  vQ=uv; vAge=iRot.z; vSeed=iRot.w;
   vec4 mvPosition=viewMatrix*vec4(wp,1.0);
   gl_Position=projectionMatrix*mvPosition;
   #include <fog_vertex>
+}`;
+/* the tongue is only where a flame may be. What licks is a noise running up
+   through it: it eats the shape from the tip down as the flame ages, and the
+   colour follows how far inside that ragged edge you are, so the outline is
+   sharp and red and the heart is not */
+const FFS=`
+uniform sampler2D uMap;
+varying vec2 vUv; varying vec4 vCol; varying vec2 vQ; varying float vAge; varying float vSeed;
+#include <fog_pars_fragment>
+float h21(vec2 p){ p=fract(p*vec2(123.34,345.45)); p+=dot(p,p+34.345); return fract(p.x*p.y); }
+float vn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
+  return mix(mix(h21(i),h21(i+vec2(1.0,0.0)),f.x),mix(h21(i+vec2(0.0,1.0)),h21(i+vec2(1.0,1.0)),f.x),f.y); }
+void main(){
+  vec2 q=vec2(vQ.x*3.4,vQ.y*2.6-vAge*3.2)+vSeed*17.0;
+  float n=vn(q)*0.62+vn(q*2.3+5.1)*0.38;
+  vec2 bend=vec2((n-0.5)*0.16*vQ.y,0.0);
+  float a=texture2D(uMap,clamp(vUv+bend*0.5,floor(vUv*2.0)*0.5+0.004,floor(vUv*2.0)*0.5+0.496)).a;
+  float th=0.12+0.50*vAge*vAge+0.34*vQ.y;
+  float d=a+(n-0.52)*1.05-th;
+  float body=smoothstep(0.0,0.16,d), core=smoothstep(0.10,0.62,d);
+  vec3 c=mix(vec3(0.86,0.13,0.015),vec3(1.0,0.46,0.07),smoothstep(0.02,0.30,d));
+  c=mix(c,vec3(1.0,0.86,0.50),core*(1.0-0.6*vAge));
+  gl_FragColor=vec4(c*mix(vec3(0.85),vCol.rgb+0.15,0.35)*body*vCol.a,1.0);
+  #include <fog_fragment>
 }`;
 export function makeFlameSystem(N=260){
   const geo=new THREE.InstancedBufferGeometry();
@@ -402,20 +427,20 @@ export function makeFlameSystem(N=260){
   geo.setIndex([0,1,2,0,2,3]);
   const aPos=new THREE.InstancedBufferAttribute(new Float32Array(N*4),4);
   const aCol=new THREE.InstancedBufferAttribute(new Float32Array(N*4),4);
-  const aRot=new THREE.InstancedBufferAttribute(new Float32Array(N*2),2);
+  const aRot=new THREE.InstancedBufferAttribute(new Float32Array(N*4),4);
   for(const a of[aPos,aCol,aRot]) a.setUsage(THREE.DynamicDrawUsage);
   geo.setAttribute("iPos",aPos); geo.setAttribute("iCol",aCol); geo.setAttribute("iRot",aRot);
   geo.instanceCount=0;
   const mat=new THREE.ShaderMaterial({
     uniforms:THREE.UniformsUtils.merge([THREE.UniformsLib.fog,{
       uMap:{value:null}, uCamR:{value:new THREE.Vector3(1,0,0)}, uCamU:{value:new THREE.Vector3(0,1,0)}}]),
-    vertexShader:FVS, fragmentShader:MFS, transparent:true, depthWrite:false, fog:true,
+    vertexShader:FVS, fragmentShader:FFS, transparent:true, depthWrite:false, fog:true,
     blending:THREE.AdditiveBlending});
   mat.uniforms.uMap.value=flameAtlas();
   const mesh=new THREE.Mesh(geo,mat);
   mesh.frustumCulled=false; mesh.userData.animated=true;
   const P=[];
-  for(let i=0;i<N;i++) P.push({life:0,max:1,x:0,y:0,z:0,vx:0,vy:0,vz:0,s:0.5,rot:0,rv:0,fr:0,a:1,heat:1});
+  for(let i=0;i<N;i++) P.push({life:0,max:1,x:0,y:0,z:0,vx:0,vy:0,vz:0,s:0.5,rot:0,rv:0,fr:0,sd:i*0.618%1,a:1,heat:1});
   const sys={mesh,
     spawn(x,y,z,vx,vy,vz,size,life,alpha,heat=1){
       const p=P.find(q=>q.life<=0); if(!p) return;
@@ -431,10 +456,10 @@ export function makeFlameSystem(N=260){
         const k=1-p.life/p.max;
         /* white-hot root → orange body → a dull red as it curls away */
         const hr=p.heat, r=1, g=Math.max(0.12,0.85-k*0.75)*hr+0.1*(1-hr), b=Math.max(0.02,0.5-k*0.9)*hr;
-        const a=p.a*Math.min(1,k*6)*Math.pow(1-k,1.3);
+        const a=p.a*Math.min(1,k*7)*Math.pow(1-k,0.7);
         pa[n*4]=p.x; pa[n*4+1]=p.y; pa[n*4+2]=p.z; pa[n*4+3]=p.s*(0.7+0.6*Math.sin(Math.min(1,k*1.4)*Math.PI*0.5+0.2));
         pc[n*4]=r; pc[n*4+1]=g; pc[n*4+2]=b; pc[n*4+3]=a;
-        pr[n*2]=p.rot; pr[n*2+1]=p.fr;
+        pr[n*4]=p.rot; pr[n*4+1]=p.fr; pr[n*4+2]=k; pr[n*4+3]=p.sd;
         n++;
       }
       geo.instanceCount=n;

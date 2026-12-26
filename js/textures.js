@@ -3846,39 +3846,46 @@ texFor(2);
    The corpse was six boxes and a sphere in two flat colours, and the
    journal beside it two more boxes. It is the first thing the level shows
    you and the reason you have a lantern at all, so it earns real skin. */
-/* rotted canvas workwear: weave, damp bloom, and the holes it has worn */
+/* rotted canvas workwear: a diagonal twill, damp worked into it at the scale
+   of a hand, threadbare where it rubbed. No holes: a dark round mark in a
+   map that repeats is a leopard's spots */
 export const texCloth = makeCanvas(256,256,(g,w,h)=>{
-  g.fillStyle="#2b2822";g.fillRect(0,0,w,h);
-  for(let i=0;i<10;i++){          // damp blooms and dark staining
-    const x=Math.random()*w,y=Math.random()*h,r=24+Math.random()*70;
-    const gr=g.createRadialGradient(x,y,2,x,y,r);
-    const dark=Math.random()<0.6;
-    gr.addColorStop(0,dark?`rgba(12,11,9,${0.16+Math.random()*0.18})`
-                         :`rgba(74,66,50,${0.10+Math.random()*0.12})`);
-    gr.addColorStop(1,"rgba(0,0,0,0)");
-    g.fillStyle=gr;g.beginPath();g.arc(x,y,r,0,7);g.fill();
+  g.fillStyle="#7c766a";g.fillRect(0,0,w,h);
+  const wrap=(x,y,r,fn)=>{ for(const ox of[0,-w,w]) for(const oy of[0,-h,h])
+    if(x+ox>-r&&x+ox<w+r&&y+oy>-r&&y+oy<h+r) fn(x+ox,y+oy); };
+  for(let i=0;i<30;i++){          // damp, mud and fade
+    const x=Math.random()*w,y=Math.random()*h,r=18+Math.random()*60,dark=Math.random()<0.58,al=0.12+Math.random()*0.2;
+    wrap(x,y,r,(X,Y)=>{
+      const gr=g.createRadialGradient(X,Y,1,X,Y,r);
+      gr.addColorStop(0,dark?`rgba(34,28,20,${al})`:`rgba(168,160,140,${al*0.8})`);
+      gr.addColorStop(1,"rgba(0,0,0,0)");
+      g.fillStyle=gr;g.beginPath();g.arc(X,Y,r,0,7);g.fill(); });
   }
-  for(let x=0;x<w;x+=3){          // the weave: warp and weft
-    g.fillStyle=`rgba(${64+Math.random()*26|0},${58+Math.random()*22|0},${46+Math.random()*18|0},${0.10+Math.random()*0.10})`;
-    g.fillRect(x,0,1.4,h);
+  g.lineCap="round";
+  for(let d=-h;d<w;d+=4){         // the twill's diagonal, broken so it is yarn and not a rule
+    for(let y=0;y<h;y+=8+Math.random()*10){
+      const L=6+Math.random()*10;
+      g.strokeStyle=`rgba(24,20,15,${0.16+Math.random()*0.2})`;g.lineWidth=1.3;
+      g.beginPath();g.moveTo(d+y,y);g.lineTo(d+y+L,y+L);g.stroke();
+      g.strokeStyle=`rgba(186,178,158,${0.08+Math.random()*0.14})`;g.lineWidth=1;
+      g.beginPath();g.moveTo(d+y+2,y);g.lineTo(d+y+2+L,y+L);g.stroke();
+    }
   }
-  for(let y=0;y<h;y+=3){
-    g.fillStyle=`rgba(${16+Math.random()*14|0},${14+Math.random()*12|0},${11+Math.random()*10|0},${0.10+Math.random()*0.12})`;
-    g.fillRect(0,y,w,1.4);
+  for(let i=0;i<16;i++){          // threadbare: pale crossing fibre, never a filled patch
+    const cx=Math.random()*w,cy=Math.random()*h,R=8+Math.random()*18;
+    for(let k=0;k<46;k++){
+      const a=Math.random()*7,rr=Math.sqrt(Math.random())*R,b=k%2?0.1:1.6,L=3+Math.random()*7;
+      const x=cx+Math.cos(a)*rr,y=cy+Math.sin(a)*rr*0.7,al=0.1+Math.random()*0.2;
+      wrap(x,y,12,(X,Y)=>{ g.strokeStyle=`rgba(200,192,172,${al})`;g.lineWidth=0.8;
+        g.beginPath();g.moveTo(X,Y);g.lineTo(X+Math.cos(b)*L,Y+Math.sin(b)*L);g.stroke(); });
+    }
   }
-  for(let i=0;i<26;i++){          // worn holes, with frayed pale edges
-    const x=Math.random()*w,y=Math.random()*h,r=2+Math.random()*9;
-    g.fillStyle=`rgba(6,5,4,${0.4+Math.random()*0.4})`;
-    g.beginPath();g.arc(x,y,r,0,7);g.fill();
-    g.strokeStyle=`rgba(96,88,70,${0.14+Math.random()*0.16})`;g.lineWidth=1;
-    g.beginPath();g.arc(x,y,r+0.9,0,7);g.stroke();
-  }
-  for(let i=0;i<600;i++){         // grit worked into the fibres
-    g.fillStyle=`rgba(${52+Math.random()*40|0},${46+Math.random()*32|0},${36+Math.random()*26|0},${0.06+Math.random()*0.12})`;
-    g.fillRect(Math.random()*w,Math.random()*h,1+Math.random()*1.8,1+Math.random()*1.8);
+  for(let i=0;i<700;i++){         // grit worked into the fibres
+    g.fillStyle=`rgba(${i%3?40:170},${i%3?34:160},${i%3?26:138},${0.08+Math.random()*0.16})`;
+    g.fillRect(Math.random()*w,Math.random()*h,1+Math.random()*1.4,1+Math.random()*1.4);
   }
 });
-texCloth.wrapS=texCloth.wrapT=THREE.RepeatWrapping;
+texCloth.wrapS=texCloth.wrapT=THREE.RepeatWrapping; texCloth.anisotropy=4;
 /* dry bone: porous, blotched with the cave's minerals, hairline cracks */
 export const texBone = makeCanvas(128,128,(g,w,h)=>{
   g.fillStyle="#b3ab99";g.fillRect(0,0,w,h);

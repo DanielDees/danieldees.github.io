@@ -32,6 +32,7 @@ import { initDrips, releaseDrip, updateDrips, initSpores, updateSpores, initRock
          initMist, updateMist, initShaftMotes, updateShaftMotes } from "./cavefx.js";
 import { makeClutch, updateClutch, initClutchFire, updateClutchFire, cocoonGeo, silkLayerTex, addCocoons } from "./clutch.js";
 import { makeLanternModel, initViewmodel } from "./viewmodel.js";
+import { sweepGeo, clothFold } from "./viewmodel.js";
 import { SilkLines, SILK_LINE_MAT, orbWeb, tangleWeb, cloudPts } from "./weblines.js";
 import { LANT } from "./lantern.js";
 import { renderObjectives, toast } from "./ui.js";
@@ -732,16 +733,16 @@ const texWaterSurf=makeCanvas(256,256,(g,w,h)=>{
 markShared(HALO_TEX,texCaustic,texWaterSurf);
 const boneMat=new THREE.MeshPhongMaterial({map:texBone, bumpMap:texBone, bumpScale:0.006,
   color:0x7c7464, specular:0x2a2822, shininess:14});
-const clothMat=new THREE.MeshPhongMaterial({map:texCloth, bumpMap:texCloth, bumpScale:0.008,
-  color:0x585048, specular:0x0c0b0a, shininess:4});
+const clothMat=new THREE.MeshPhongMaterial({map:texCloth, bumpMap:texCloth, bumpScale:0.0012,
+  color:0x6f6a5e, specular:0x0c0b0a, shininess:4});
 /* the outer layer reads darker and slightly greener than the shirt under
    it, so the coat separates from the body instead of merging into one
    uniform tan mass; boots and belt are near-black oiled leather */
-const coatMat=new THREE.MeshPhongMaterial({map:texCloth, bumpMap:texCloth, bumpScale:0.012,
-  color:0x3e4038, specular:0x100f0c, shininess:5});
-const bootMat=new THREE.MeshPhongMaterial({map:texCloth, color:0x2a2724,
+const coatMat=new THREE.MeshPhongMaterial({map:texCloth, bumpMap:texCloth, bumpScale:0.0014,
+  color:0x4c5348, specular:0x100f0c, shininess:5});
+const bootMat=new THREE.MeshPhongMaterial({map:texCloth, color:0x2f2822,
   specular:0x1a1714, shininess:22});
-const beltMat=new THREE.MeshPhongMaterial({map:texCloth, color:0x33291f,
+const beltMat=new THREE.MeshPhongMaterial({map:texCloth, color:0x443424,
   specular:0x241d14, shininess:18});
 const brassMat=new THREE.MeshPhongMaterial({color:0x6e5a2e, specular:0x8a7340, shininess:55});
 markShared(voidMat,texCaveRock,boneMat,clothMat,brassMat,
@@ -1679,130 +1680,190 @@ function makeJournal(){
   jr.add(mergeStatic(L,leather), mergeStatic(E,edge), mergeStatic(P,page));
   return jr;
 }
-/* the one who got this far: prone, face down, the lantern still clipped on */
-/* The one who came before. It used to be six boxes and a sphere in two
-   flat colours — the first thing the level shows you, reading as crates.
-   Limbs are tapered capsules now, the ribcage shows through the rotted
-   canvas, the skull has a face, and the whole body is slumped rather than
-   laid out square. */
+/* ---- the one who came before ----
+   A body in its clothes, on its back beside the lantern: one knee fallen
+   outward, one arm thrown up past the head and the other hand laid across
+   the stomach, the coat pinned under it and spilled open so the ribs stand
+   over the hollow, the shirt gone slack where there is nothing under it any
+   more. Ellipsoids and straight cylinders are a shop dummy whatever is
+   printed on them; what makes it a person is
+   the joints, hems, cuffs and hands, and clothes that hang on less than they
+   were cut for. Everything merges to one draw per material. */
+const bump=(p,c,s,k)=>{ const d=((p[0]-c[0])**2+(p[1]-c[1])**2+(p[2]-c[2])**2)/(s*s); return k*Math.exp(-d); };
+/* a skull, face toward −z, crown +y, in metres about its own middle: one
+   sphere, its longitudes crowded toward the face, pushed into shape */
+function skullGeo(){
+  const NU=30, NV=22, pos=[], uv=[], idx=[];
+  for(let j=0;j<=NV;j++)for(let i=0;i<=NU;i++){
+    const t=(i%NU)/NU*Math.PI*2, th=t+0.62*Math.sin(t), ph=Math.PI*j/NV;    // t=π is the face
+    const dx=Math.sin(ph)*Math.sin(th), dy=Math.cos(ph), dz=Math.sin(ph)*Math.cos(th);
+    const low=Math.max(0,-dy), front=Math.max(0,-dz), back=Math.max(0,dz);
+    const p=[dx*0.071*(1-0.34*low*front-0.10*low), dy*(0.080-0.020*low*back)-0.020*low*front, dz*(0.090+0.008*back)-0.004*front*low];
+    let r=0, z=0;
+    for(const s of[-1,1]){
+      z+=bump(p,[s*0.030,-0.010,-0.076],0.0165,0.040);                       // the orbits
+      r+=bump(p,[s*0.030,0.014,-0.078],0.013,0.0075)                        // the brow over them
+        +bump(p,[s*0.052,-0.030,-0.052],0.013,0.0095)                       // cheekbones
+        -bump(p,[s*0.044,-0.062,-0.046],0.017,0.012)                        // hollow under them
+        -bump(p,[s*0.066,0.006,-0.042],0.022,0.008);                        // temples
+      z+=bump(p,[s*0.0055,-0.038,-0.084],0.0085,0.022);                     // the nose, a hole
+    }
+    r+=bump(p,[0,-0.012,-0.086],0.0075,0.0075)+bump(p,[0,-0.066,-0.072],0.018,0.005);
+    pos.push(p[0]+dx*r,p[1]+dy*r,p[2]+dz*r+z); uv.push(i/NU*3,j/NV*1.5);
+  }
+  const W=NU+1;
+  for(let j=0;j<NV;j++)for(let i=0;i<NU;i++){ const q=j*W+i, b=q+W; if(j) idx.push(q,b,q+1); if(j<NV-1) idx.push(b,b+1,q+1); }
+  const g=new THREE.BufferGeometry();
+  g.setAttribute("position",new THREE.Float32BufferAttribute(pos,3));
+  g.setAttribute("uv",new THREE.Float32BufferAttribute(uv,2));
+  g.setIndex(idx); g.computeVertexNormals();
+  return g;
+}
+/* a hand of bones: palm toward −y, fingers toward +z, `curl` 0 flat … 1 closed */
+function boneHand(add,curl,sd){
+  const S=sd>0? 1:-1;
+  for(let i=0;i<5;i++){
+    const th=i===0, x0=S*(th? 0.016 : 0.012-(i-1)*0.0085), x1=S*(th? 0.040 : 0.029-(i-1)*0.0185);
+    const L=th? [0.036,0.030,0.024] : [[0.066,0.040,0.026,0.018],[0.064,0.044,0.029,0.019],[0.060,0.040,0.027,0.018],[0.054,0.032,0.020,0.016]][i-1];
+    let x=x0, y=0.012, z=th? 0.014:0.012, a=0.08; const K=[], dx=(x1-x0)/L[0]*0.9;
+    L.forEach((l,k)=>{
+      const n=k? 0.35:1;
+      K.push({p:[x,y,z],rx:0.0062-k*0.0008},{p:[x+dx*l*0.5*n,y+Math.sin(-a)*l*0.5,z+Math.cos(a)*l*0.5],rx:0.0036-k*0.0004});
+      x+=dx*l*n; y-=Math.sin(a)*l; z+=Math.cos(a)*l; a+=curl*(0.55+0.12*i)+(k===0? 0.12:0);
+    });
+    K.push({p:[x,y,z],rx:0.0026});
+    add(K,{seg:4,sub:1,up:[1,0,0],tile:0.1});
+  }
+  add([{p:[-S*0.012,0.010,-0.008],rx:0.010},{p:[S*0.000,0.013,0.002],rx:0.017,ry:0.009},{p:[S*0.002,0.012,0.016],rx:0.018,ry:0.007}],{seg:7,sub:2,tile:0.1});   // the wrist
+}
 function makeCorpse(){
   const g=new THREE.Group();
-  /* cloth does not run smooth over a limb — it creases, bunches at the
-     joints and hangs slack. Without this the tapered cylinders read as a
-     wooden artist's mannequin, which is exactly what the last pass looked
-     like: correct proportions, no material truth. */
-  const wrinkle=(geo,amp)=>{
-    const pos=geo.attributes.position, sd=Math.random()*10;
-    for(let i=0;i<pos.count;i++){
-      const x=pos.getX(i), y=pos.getY(i), z=pos.getZ(i);
-      const r=Math.hypot(x,z)||1e-6;
-      const k=1+amp*(Math.sin(y*11+sd)*0.5+Math.sin(y*23+sd*2)*0.3
-                    +Math.sin(Math.atan2(z,x)*4+y*7+sd)*0.45);
-      pos.setXYZ(i, x/r*r*k, y, z/r*r*k);
+  const part=(geo,mat,host)=>{ const m=new THREE.Mesh(geo,mat); (host||g).add(m); return m; };
+  const sweep=(K,mat,o,host)=>part(sweepGeo(K.map(k=>Array.isArray(k)? {p:[k[0],k[1],k[2]],rx:k[3],ry:k[4]}:k),o),mat,host);
+  const sd=Math.random()*9;
+  /* the chest: a dark hollow with the ribs standing over it */
+  sweep([[0,0.050,-0.30,0.07,0.03],[0,0.052,-0.18,0.150,0.042],[0,0.050,0.02,0.150,0.040],[0,0.048,0.16,0.13,0.040]],voidMat,{seg:10,sub:2});
+  const RZ=i=>-0.215+i*0.043, RW=i=>0.098+0.042*Math.sin(Math.min(1,(i+0.8)/4)*Math.PI*0.5), RY=i=>0.172-0.004*Math.abs(i-2);
+  sweep([[0,RY(0)-0.012,-0.25,0.022,0.006],[0,RY(0),-0.21,0.016,0.006],[0,RY(3),-0.08,0.012,0.005],[0.002,RY(5)-0.004,0.0,0.009,0.004]],boneMat,{seg:6,sub:2,tile:0.1});
+  for(let i=0;i<7;i++) for(const s of[-1,1]){
+    if(i===4&&s>0) continue;                                      // one has gone
+    const w=RW(i), z=RZ(i), y=RY(Math.min(i,5)), sag=i===5&&s>0? 0.022:0;
+    sweep([[s*0.010,y-0.004,z+0.012+i*0.004,0.0085,0.0045],[s*w*0.45,y+0.002-sag,z+0.004,0.0070,0.0042],[s*w*0.82,y-0.022-sag,z-0.006,0.0072,0.0042],[s*w,y-0.068,z-0.018,0.0068,0.0042],[s*w*0.90,y-0.118,z-0.030,0.006,0.004]],
+      boneMat,{seg:4,sub:2,tile:0.1,sq:2});
+  }
+  for(const s of[-1,1]) sweep([[s*0.016,0.166,-0.242,0.008],[s*0.07,0.170,-0.262,0.0055],[s*0.125,0.158,-0.252,0.0065],[s*0.165,0.140,-0.236,0.008]],boneMat,{seg:5,sub:2,tile:0.1});
+  for(let i=0;i<4;i++){ const m=part(new THREE.SphereGeometry(0.019,7,5),boneMat); m.scale.set(1,0.8,0.62); m.position.set(0.004*i,0.075+i*0.004,-0.315-i*0.024); }  // the neck
+  /* the shirt: whole from the ribs down, fallen in over the belly */
+  sweep([[0,0.080,0.055,0.140,0.076],[0,0.078,0.075,0.147,0.080],[0,0.066,0.16,0.138,0.064],[0,0.058,0.26,0.136,0.056],[0,0.066,0.37,0.148,0.066]],
+    clothMat,{seg:20,sub:4,sq:2.4,open:true,fold:clothFold(0.012,sd,0.085)});
+  /* belt and trousers: the seat, then each leg over its own knee */
+  sweep([[0,0.066,0.345,0.152,0.070],[0,0.067,0.372,0.156,0.073],[0,0.067,0.376,0.150,0.068]],beltMat,{seg:20,sub:1,sq:2.4,open:true});
+  { const b=part(new THREE.TorusGeometry(0.019,0.0042,4,4),beltMat); b.rotation.set(Math.PI/2,0,Math.PI/4); b.scale.x=1.2; b.position.set(0.004,0.142,0.362); }
+  sweep([[0,0.064,0.372,0.146,0.064],[0,0.070,0.44,0.158,0.072],[0,0.066,0.54,0.150,0.064],[0,0.058,0.585,0.115,0.045]],clothMat,{seg:16,sub:3,sq:2.5,fold:clothFold(0.009,sd+2,0.08)});
+  const legO=q=>({seg:12,sub:5,sq:2.2,fold:clothFold(0.0105,sd+q,0.115)});
+  sweep([[-0.080,0.072,0.46,0.078,0.066],[-0.20,0.105,0.70,0.070,0.062],[-0.315,0.150,0.885,0.066,0.060],[-0.272,0.096,1.07,0.057,0.050],[-0.200,0.060,1.225,0.056,0.050],[-0.188,0.058,1.255,0.061,0.054]],clothMat,legO(3));
+  sweep([[0.080,0.072,0.46,0.078,0.066],[0.125,0.066,0.70,0.070,0.058],[0.160,0.066,0.905,0.066,0.060],[0.192,0.054,1.11,0.056,0.047],[0.222,0.052,1.30,0.055,0.048],[0.226,0.052,1.33,0.060,0.052]],clothMat,legO(5));
+  /* boots, built heel at the origin, toe +z, the leg +y, then laid over the
+     way a dead foot falls: heel down, toe up and out */
+  const boot=(at,knee,out)=>{
+    const B=new THREE.Group();
+    sweep([[0,0.046,-0.040,0.026,0.030],[0,0.056,-0.012,0.036,0.044],[0,0.062,0.030,0.036,0.050],[0,0.050,0.080,0.038,0.038],[0,0.040,0.130,0.044,0.029],[0,0.038,0.172,0.041,0.027],[0,0.032,0.205,0.024,0.017]],bootMat,{seg:12,sub:2,sq:2.3,tile:0.16},B);
+    sweep([[0,0.060,-0.002,0.037,0.046],[0,0.115,-0.010,0.038,0.043],[0,0.170,-0.014,0.043,0.047],[0,0.205,-0.014,0.047,0.051],[0,0.200,-0.014,0.040,0.044]],bootMat,{seg:12,sub:3,up:[0,0,1],tile:0.16,open:true,fold:clothFold(0.0045,sd+4,0.05)},B);
+    sweep([[0,0.010,-0.046,0.026,0.009],[0,0.010,-0.020,0.039,0.010],[0,0.010,0.070,0.036,0.010],[0,0.010,0.130,0.049,0.010],[0,0.013,0.180,0.044,0.010],[0,0.018,0.215,0.022,0.008]],beltMat,{seg:8,sub:2,sq:4},B);
+    sweep([[0,-0.008,-0.045,0.027,0.011],[0,-0.008,-0.020,0.037,0.011],[0,-0.008,0.026,0.035,0.011]],beltMat,{seg:8,sub:1,sq:4},B);
+    for(let i=0;i<4;i++){ const y=0.092-i*0.010+(i<2? 0.022-i*0.012:0), z=0.038+i*0.021+(i<1? -0.008:0), k=i&1? 1:-1;
+      sweep([[-0.026,y-0.010,z-0.004*k,0.0024],[0,y+0.003,z,0.0026],[0.026,y-0.010,z+0.004*k,0.0024]],beltMat,{seg:4,sub:1,up:[0,0,1]},B); }
+    const Y=new THREE.Vector3(...knee).sub(new THREE.Vector3(...at)).normalize(), Z=new THREE.Vector3(Math.sin(out),Math.cos(out),0.25);
+    Z.addScaledVector(Y,-Z.dot(Y)).normalize();
+    B.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(new THREE.Vector3().crossVectors(Y,Z),Y,Z));
+    B.position.set(...at); g.add(B);
+  };
+  boot([-0.166,0.046,1.375],[-0.272,0.096,1.07],-0.95); boot([0.240,0.046,1.455],[0.192,0.056,1.11],0.62);
+  /* the coat: a yoke over the shoulders, sleeves, and two fronts that are
+     sheets — the left still lying over the ribs, the right thrown off them */
+  sweep([[-0.225,0.082,-0.165,0.060,0.058],[-0.165,0.092,-0.235,0.062,0.066],[-0.06,0.066,-0.292,0.040,0.052],[0.06,0.066,-0.292,0.040,0.052],[0.165,0.092,-0.235,0.062,0.066],[0.225,0.082,-0.165,0.060,0.058]],
+    coatMat,{seg:12,sub:5,sq:2.3,fold:clothFold(0.009,sd+1,0.08)});
+  sweep([[-0.085,0.142,-0.215,0.012,0.026],[-0.092,0.120,-0.305,0.011,0.034],[-0.045,0.075,-0.352,0.011,0.040],[0.045,0.075,-0.352,0.011,0.040],[0.095,0.115,-0.310,0.011,0.034],[0.112,0.120,-0.225,0.012,0.024]],
+    coatMat,{seg:8,sub:4,up:[0,1,-0.35],fold:clothFold(0.004,sd+6,0.07)});   // the collar, standing
+  const armO=q=>({seg:11,sub:5,sq:2.2,fold:clothFold(0.0085,sd+q,0.105)});
+  sweep([[-0.195,0.088,-0.195,0.060,0.058],[-0.325,0.058,-0.285,0.056,0.042],[-0.445,0.052,-0.365,0.050,0.042],[-0.492,0.048,-0.420,0.049,0.040],[-0.522,0.040,-0.520,0.049,0.031],[-0.552,0.036,-0.622,0.052,0.028],[-0.556,0.036,-0.638,0.056,0.031]],coatMat,armO(7));
+  sweep([[0.195,0.088,-0.195,0.060,0.058],[0.288,0.056,-0.105,0.056,0.042],[0.348,0.052,0.010,0.050,0.042],[0.338,0.066,0.065,0.049,0.040],[0.258,0.112,0.130,0.049,0.032],[0.172,0.144,0.180,0.050,0.029],[0.156,0.149,0.189,0.054,0.032]],coatMat,armO(8));
+  const hand=(at,to,palm,curl,s)=>{
+    const H=new THREE.Group(), Z=new THREE.Vector3(...to).normalize(), Y=new THREE.Vector3(...palm).negate();
+    boneHand((K,o)=>part(sweepGeo(K,o),boneMat,H),curl,s);
+    Y.addScaledVector(Z,-Y.dot(Z)).normalize();
+    H.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(new THREE.Vector3().crossVectors(Y,Z),Y,Z));
+    H.position.set(...at); g.add(H);
+  };
+  /* each wrist shows past its cuff: two bones, then the hand */
+  for(const x of[-0.010,0.010]){
+    sweep([[-0.548+x,0.040,-0.60,0.006],[-0.560+x*0.7,0.034,-0.69,0.0065]],boneMat,{seg:5,sub:1,tile:0.1});
+    sweep([[0.180,0.148+x*0.4,0.180+x,0.006],[0.112,0.158,0.212+x*0.7,0.0065]],boneMat,{seg:5,sub:1,tile:0.1});
+  }
+  hand([-0.561,0.022,-0.69],[-0.10,-0.02,-1],[0,-1,0],0.34,1);
+  hand([0.108,0.140,0.214],[-1,-0.24,0.22],[0,-1,0],0.30,-1);
+  /* a front: u across the cloth from its own edge, v down the coat */
+  const front=(line,fold,z0,z1)=>{
+    const NU=11, NV=14, geo=new THREE.PlaneGeometry(1,1,NU,NV), P=geo.attributes.position, U=geo.attributes.uv;
+    for(let j=0;j<=NV;j++){
+      const v=j/NV, L=new THREE.CatmullRomCurve3(line(v).map(p=>new THREE.Vector3(p[0],p[1],0)),false,"centripetal");
+      for(let i=0;i<=NU;i++){
+        const u=i/NU, c=L.getPoint(u), f=fold(u,v), rag=0.012*Math.sin(u*17+sd)+0.009*Math.sin(u*41+sd*2);
+        P.setXYZ(j*(NU+1)+i, c.x+f[0], c.y+f[1], z0+(z1-z0)*v+(v>0.99? rag:0)+0.02*Math.sin(u*5+sd)*v);
+        U.setXY(j*(NU+1)+i, u*1.6, v*3.4);
+      }
     }
-    geo.computeVertexNormals();
-    return geo;
+    geo.computeVertexNormals(); part(geo,coatMat);
+    /* and its lining: the same sheet turned over, since one double-sided
+       material would be one more shader for the whole floor */
+    const lin=geo.clone(), I=lin.index.array, Nn=lin.attributes.normal.array;
+    for(let i=0;i<I.length;i+=3){ const t=I[i]; I[i]=I[i+1]; I[i+1]=t; }
+    for(let i=0;i<Nn.length;i++) Nn[i]=-Nn[i];
+    part(lin,coatMat);
   };
-  const limb=(x,y,z, dx,dy,dz, len, r0,r1, mat, amp)=>{
-    const geo=new THREE.CylinderGeometry(r1,r0,len,9);
-    geo.translate(0,len/2,0);
-    if(amp!==0) wrinkle(geo, amp===undefined? 0.10:amp);
-    const m=new THREE.Mesh(geo,mat);
-    m.position.set(x,y,z);
-    const L=Math.hypot(dx,dy,dz)||1;
-    m.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0),
-      new THREE.Vector3(dx/L,dy/L,dz/L));
-    g.add(m);
-    return [x+dx/L*len, y+dy/L*len, z+dz/L*len];
-  };
-  const blob=(x,y,z, r, sx,sy,sz, mat, amp)=>{
-    const geo=new THREE.SphereGeometry(r,10,8);
-    if(amp) wrinkle(geo,amp);
-    const m=new THREE.Mesh(geo,mat);
-    m.scale.set(sx,sy,sz); m.position.set(x,y,z); g.add(m); return m;
-  };
-  /* torso: collapsed onto one shoulder, the chest fallen in */
-  const torso=blob(0,0.14,0, 0.30, 0.80,0.52,1.32, clothMat, 0.07);
-  torso.rotation.set(0.10,0.12,0.22);
-  /* the coat over it: a looser shell, split down the front, with the collar
-     standing up behind the neck — the silhouette that says "dressed" */
-  const coat=blob(0,0.155,0.04, 0.325, 0.86,0.50,1.24, coatMat, 0.11);
-  coat.rotation.set(0.10,0.12,0.22);
-  for(const sx of[-1,1]){                            // the front panels, fallen open
-    const flap=new THREE.Mesh(wrinkle(new THREE.SphereGeometry(0.20,9,7),0.13),coatMat);
-    flap.scale.set(0.42,0.30,1.05);
-    flap.position.set(sx*0.24,0.075,0.02); flap.rotation.set(0.1,0,sx*0.5);
-    g.add(flap);
-  }
-  const collar=new THREE.Mesh(new THREE.TorusGeometry(0.115,0.045,5,11,Math.PI*1.25),coatMat);
-  collar.position.set(0.01,0.185,-0.30); collar.rotation.set(1.30,0,0.15); g.add(collar);
-  const belt=new THREE.Mesh(new THREE.TorusGeometry(0.175,0.026,5,13),beltMat);
-  belt.position.set(-0.01,0.125,0.34); belt.rotation.set(1.44,0,0.10); g.add(belt);
-  /* the ribs the cloth has rotted off, showing through the split coat */
-  for(let i=0;i<4;i++){
-    const rib=new THREE.Mesh(new THREE.TorusGeometry(0.135-i*0.012,0.010,4,9,Math.PI*0.9),boneMat);
-    rib.position.set(0.02,0.215-i*0.004,-0.16+i*0.085);
-    rib.rotation.set(Math.PI/2,0,0.20+i*0.03); g.add(rib);
-  }
-  blob(-0.03,0.115,0.50, 0.20, 1.0,0.62,0.86, clothMat, 0.08);
-  /* legs: one folded under, one thrown out — trousers, then a boot */
-  let k=limb(-0.10,0.11,0.60,  -0.16,-0.12,1.0, 0.44,0.105,0.085, clothMat);
-  k=limb(k[0],k[1],k[2],       -0.05,-0.05,1.0, 0.40,0.082,0.062, clothMat);
-  blob(k[0],k[1]+0.01,k[2]+0.05, 0.085, 1.05,0.95,1.85, bootMat, 0.05);
-  k=limb(0.12,0.11,0.60,        0.52,-0.10,0.85,0.42,0.105,0.085, clothMat);
-  k=limb(k[0],k[1],k[2],        0.16,-0.06,1.0, 0.38,0.082,0.060, clothMat);
-  blob(k[0]+0.02,k[1]+0.01,k[2]+0.04, 0.082, 1.05,0.95,1.85, bootMat, 0.05);
-  /* arms: one flung back toward the stair, one folded under the chest */
-  k=limb(-0.24,0.16,-0.10,     -0.72,-0.10,-0.68,0.34,0.070,0.055, clothMat);
-  k=limb(k[0],k[1],k[2],       -0.42,-0.14,-0.90,0.28,0.052,0.040, clothMat);
-  blob(k[0]-0.02,k[1],k[2]-0.03, 0.055, 1.0,0.75,1.25, boneMat, 0.10);   // the hand
-  k=limb(0.24,0.16,-0.08,       0.62,-0.12,0.42, 0.32,0.070,0.055, clothMat);
-  k=limb(k[0],k[1],k[2],       -0.10,-0.16,0.86, 0.26,0.052,0.040, clothMat);
-  blob(k[0],k[1],k[2]+0.03, 0.052, 1.0,0.75,1.25, boneMat, 0.10);
-  /* skull: turned to the side, jaw fallen open, sockets sunk. It was a
-     white ball with two black dots — a cartoon. A skull is a long cranium
-     over a narrower face: a brow that overhangs the orbits, cheekbones that
-     flare, a row of teeth, and a jaw that has dropped. */
+  const rid=x=>{ const s=1-Math.abs(Math.sin(x)); return s*s; };
+  front(v=>{ const b=v<0.42? 0:Math.min(1,(v-0.42)/0.3), top=0.186-0.040*b-0.010*Math.max(0,v-0.8);
+    return [[-0.030-0.05*b-0.02*Math.sin(v*7+sd),top-0.004],[-0.085-0.03*b,top],[-0.150-0.02*b,top-0.030],[-0.196-0.02*b,0.090],[-0.222-0.03*b,0.022],[-0.285-0.05*b,0.010]]; },
+    (u,v)=>{ const k=0.022*rid(u*6.5+v*5.2+1.2*Math.sin(v*4+sd))*(0.35+0.65*v); return [-k*0.5*u,k]; },-0.262,0.70);
+  front(v=>{ const w=0.10+0.13*Math.sin(Math.min(1,v*1.5)*1.57);
+    return [[0.135,0.055],[0.185,0.040],[0.215+w*0.25,0.012],[0.225+w*0.6,0.009],[0.235+w,0.009],[0.245+w*1.35,0.012]]; },
+    (u,v)=>{ const k=rid(u*7.3+v*3.1+1.4*Math.sin(v*5+sd*2)); return [0.012*k,Math.max(0,(0.040*k)*Math.min(1,u*2.2)*(1-0.4*u))]; },-0.215,0.68);
+  /* the skull, rolled to one side on its neck, the jaw dropped open */
   const sk=new THREE.Group();
-  const cranGeo=new THREE.SphereGeometry(0.105,18,14);
-  { const P=cranGeo.attributes.position;
-    for(let i=0;i<P.count;i++){ const x=P.getX(i), y=P.getY(i), z=P.getZ(i);
-      const back=Math.max(0,z)/0.105, low=Math.max(0,-y)/0.105;
-      P.setXYZ(i,x*(0.86-0.12*low),y*(0.92-0.10*back)*(1-0.18*low),z*(1.08+0.06*back)); }
-    cranGeo.computeVertexNormals(); }
-  sk.add(new THREE.Mesh(cranGeo,boneMat));
-  const face=new THREE.Mesh(new THREE.SphereGeometry(0.068,12,10),boneMat);
-  face.scale.set(0.78,0.70,0.72); face.position.set(0,-0.042,-0.070); sk.add(face);
-  const brow=new THREE.Mesh(new THREE.TorusGeometry(0.052,0.013,6,14,Math.PI),boneMat);
-  brow.position.set(0,0.020,-0.090); brow.rotation.set(0.25,0,0); sk.add(brow);
-  for(const sx of[-1,1]){
-    const cheek=new THREE.Mesh(new THREE.SphereGeometry(0.022,8,6),boneMat);
-    cheek.scale.set(1.5,0.8,1.1); cheek.position.set(sx*0.058,-0.030,-0.070); sk.add(cheek);
-    const soc=new THREE.Mesh(new THREE.SphereGeometry(0.028,10,8),voidMat);   // the sockets
-    soc.scale.set(1,0.9,0.7); soc.position.set(sx*0.034,-0.002,-0.100); sk.add(soc);
+  part(skullGeo(),boneMat,sk);
+  for(const s of[-1,1]){ const o=part(new THREE.SphereGeometry(0.0165,9,7),voidMat,sk); o.position.set(s*0.0300,-0.011,-0.0555); }
+  { const n=part(new THREE.SphereGeometry(0.010,7,5),voidMat,sk); n.scale.set(0.9,1.25,1); n.position.set(0,-0.038,-0.0675); }
+  const lost=[]; for(let i=0;i<8;i++) lost.push(Math.random()<0.2);
+  const tooth=(i,n,y,host,h)=>{ const a=(i/(n-1)-0.5)*2.1, t=part(new THREE.CylinderGeometry(0.0036,0.0026,h,5),boneMat,host);
+    t.position.set(Math.sin(a)*0.0285,y,-0.0385-Math.cos(a)*0.040); t.scale.z=0.75; t.rotation.y=-a; };
+  for(let i=0;i<12;i++) if(!lost[i%8]||i===5) tooth(i,12,-0.089,sk,0.013);
+  const jaw=new THREE.Group(); jaw.position.set(0,-0.034,-0.006);
+  sweep([[0.050,0.008,0,0.0045,0.008],[0.049,-0.026,0.002,0.0048,0.013],[0.043,-0.052,-0.012,0.0055,0.011],[0.029,-0.064,-0.046,0.006,0.010],[0.012,-0.070,-0.072,0.0065,0.011],
+    [-0.012,-0.070,-0.072,0.0065,0.011],[-0.029,-0.064,-0.046,0.006,0.010],[-0.043,-0.052,-0.012,0.0055,0.011],[-0.049,-0.026,0.002,0.0048,0.013],[-0.050,0.008,0,0.0045,0.008]],
+    boneMat,{seg:7,sub:2,up:[0,0.7,-0.7],tile:0.1},jaw);
+  for(let i=0;i<10;i++) if(!lost[(i+3)%8]) tooth(i,10,-0.054,jaw,0.011);
+  jaw.rotation.x=-0.34; sk.add(jaw);
+  /* supine: crown away from the body, face to the vault, then turned */
+  sk.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(new THREE.Vector3(-1,0,0),new THREE.Vector3(0,0,-1),new THREE.Vector3(0,-1,0)));
+  sk.quaternion.premultiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(-0.30,0.18,0.72)));
+  sk.scale.setScalar(1.08); sk.position.set(0.018,0.094,-0.452); g.add(sk);
+  /* the pack that came down with them: a canvas sack slumped on its side,
+     its flap strapped down over a pocket */
+  const pk=new THREE.Group(), pf=clothFold(0.010,sd+9,0.10);
+  sweep([[0,0.02,0,0.10,0.055],[0,0.05,0,0.142,0.082],[0,0.17,0.004,0.150,0.092],[0,0.29,0,0.140,0.080],[0,0.345,-0.004,0.112,0.056],[0,0.36,-0.006,0.06,0.03]],coatMat,{seg:16,sub:3,sq:3.2,up:[0,0,1],fold:pf},pk);
+  sweep([[0,0.055,0.088,0.090,0.018],[0,0.085,0.094,0.100,0.032],[0,0.155,0.096,0.098,0.030],[0,0.175,0.090,0.090,0.014]],coatMat,{seg:12,sub:2,sq:4,up:[0,0,1],fold:clothFold(0.004,sd+3,0.08)},pk);
+  sweep([[0,0.352,-0.070,0.118,0.006],[0,0.372,-0.02,0.128,0.007],[0,0.350,0.058,0.134,0.007],[0,0.285,0.096,0.136,0.007],[0,0.205,0.112,0.132,0.007],[0,0.190,0.112,0.120,0.006]],coatMat,{seg:12,sub:4,sq:4,up:[0,0.5,1],fold:clothFold(0.005,sd+5,0.09)},pk);
+  for(const s of[-1,1]){
+    sweep([[s*0.066,0.360,0.045,0.011,0.003],[s*0.066,0.290,0.108,0.011,0.003],[s*0.066,0.195,0.126,0.011,0.003],[s*0.066,0.110,0.130,0.010,0.003]],beltMat,{seg:6,sub:3,sq:4,up:[0,0.3,1]},pk);
+    const b=part(new THREE.TorusGeometry(0.013,0.0026,4,4),beltMat,pk); b.rotation.z=Math.PI/4; b.position.set(s*0.066,0.176,0.131);
   }
-  const nas=new THREE.Mesh(new THREE.SphereGeometry(0.016,6,5),voidMat);
-  nas.scale.set(0.8,1.4,0.7); nas.position.set(0,-0.040,-0.112); sk.add(nas);
-  for(let i=0;i<8;i++){                              // the upper teeth, a few gone
-    if(Math.random()<0.2) continue;
-    const a=(i/7-0.5)*1.9, t=new THREE.Mesh(new THREE.BoxGeometry(0.008,0.014,0.007),boneMat);
-    t.position.set(Math.sin(a)*0.036,-0.074,-0.080-Math.cos(a)*0.028); t.rotation.y=a; sk.add(t);
-  }
-  const jaw=new THREE.Mesh(new THREE.TorusGeometry(0.045,0.011,5,12,Math.PI*1.05),boneMat);
-  jaw.position.set(0,-0.108,-0.058); jaw.rotation.set(1.05,0,0); sk.add(jaw);
-  sk.position.set(0.03,0.10,-0.46); sk.rotation.set(0.25,0.85,0.30); g.add(sk);
-  /* the pack that came down with them, strap still over the shoulder */
-  const pack=new THREE.Mesh(wrinkle(new THREE.SphereGeometry(0.22,10,8),0.12),coatMat);
-  pack.scale.set(0.86,0.62,0.70); pack.position.set(-0.44,0.10,0.16);
-  pack.rotation.set(0.2,0.5,0.35); g.add(pack);
-  const strap=new THREE.Mesh(new THREE.TorusGeometry(0.155,0.020,4,11,Math.PI*0.8),beltMat);
-  strap.position.set(-0.26,0.14,0.02); strap.rotation.set(1.2,0.7,0.3); g.add(strap);
-  /* a scatter of what the dark left */
+  pk.rotation.set(-1.32,0.55,0,"YXZ"); pk.position.set(-0.50,0.088,0.40); g.add(pk);
+  sweep([[-0.44,0.10,0.10,0.014,0.004],[-0.36,0.055,-0.03,0.014,0.004],[-0.33,0.115,-0.18,0.014,0.004],[-0.24,0.158,-0.20,0.014,0.004],[-0.215,0.115,-0.09,0.014,0.004],[-0.27,0.016,0.03,0.014,0.004],[-0.42,0.03,0.14,0.014,0.004]],beltMat,{seg:6,sub:4,sq:4});
+  /* a scatter of what the dark left: small bones, flared at the ends */
   for(let i=0;i<5;i++){
-    const b=new THREE.Mesh(new THREE.CylinderGeometry(rand(0.014,0.024),rand(0.014,0.024),rand(0.13,0.28),6),boneMat);
-    b.position.set(rand(-0.6,0.6),0.02,rand(-0.8,1.3));
-    b.rotation.set(Math.PI/2+rand(-0.2,0.2),Math.random()*Math.PI,rand(-0.3,0.3));
-    g.add(b);
+    const r=rand(0.0045,0.0075), L=rand(0.08,0.17), m=sweep([[0,-L/2,0,r*1.9,r*1.3],[0,-L*0.40,0,r*1.2],[0.004,0,0,r*0.85],[0,L*0.40,0,r*1.1],[0,L/2,0,r*1.7,r*1.4]],boneMat,{seg:6,sub:1,up:[0,0,1],tile:0.1});
+    m.position.set(rand(-0.6,0.6),0.007,rand(-0.8,1.3));
+    m.rotation.set(Math.PI/2+rand(-0.06,0.06),0,Math.random()*Math.PI);
   }
   /* the brood had begun on them: lines of silk over the legs and back,
      staked to the floor either side */
@@ -3233,7 +3294,7 @@ export function buildCave(){
     const p=CAVE.corpseP;
     const body=makeCorpse();
     body.position.set(p.x+0.4,floorYAt(p.x+0.4,p.z),p.z);
-    body.rotation.y=rand(0,Math.PI*2);
+    body.rotation.y=rand(3.2,3.9);                 // the lantern and the journal lie clear of the limbs only this way round
     scene.add(body);
     /* the same lantern you will carry (viewmodel.js), knocked over on its
        side where it was dropped, its mantle still holding an ember */
