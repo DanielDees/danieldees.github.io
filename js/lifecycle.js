@@ -130,6 +130,7 @@ export function enterTheEnd(){
   spider.mesh=makeSpider(); scene.add(spider.mesh);
   resetSpider(LIB.spawn.x,LIB.spawn.z,40);
   spider.active=false;                 // it starts its rounds when the intro ends
+  renderer.compile(scene,camera);      // it joins after the room's own pre-warm: its programs would compile the first time it walked into view
   STATE.pos.copy(LIB.spawn);
   STATE.y=0; STATE.vy=0; STATE.grounded=true; STATE.velX=0; STATE.velZ=0;
   STATE.yaw=LIB.spawnYaw; STATE.pitch=0; STATE.stamina=1; STATE.crouch=false;
@@ -169,6 +170,7 @@ export function enterTheNest(){
   resetSpiderCave(CAVE.spawn.x,CAVE.spawn.z,34);
   spider.active=false;                  // it starts tending when the intro ends
   makeHatchlings();
+  renderer.compile(scene,camera);       // the spider and the brood join after the cave's own pre-warm
   STATE.pos.copy(CAVE.spawn);
   STATE.y=0; STATE.vy=0; STATE.grounded=true; STATE.velX=0; STATE.velZ=0;
   STATE.yaw=CAVE.spawnYaw; STATE.pitch=0; STATE.stamina=1; STATE.crouch=false;
