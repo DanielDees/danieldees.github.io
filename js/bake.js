@@ -137,9 +137,9 @@ export function bakeTexture(size,body,opts={}){
   if(!_late){ _late=true; queueMicrotask(()=>{ _late=false; bakeFlush(); }); }
   return rt.texture;
 }
-/* The cave's dressing is drawn from the game's random stream after the bakes,
-   and every three object made here draws an id from it. Spending what a bake
-   has always spent keeps a seeded cave the same cave. */
+/* The cave's dressing is drawn from the game's random stream after the bakes.
+   A bake with no seed used to draw one from it: spending the same keeps a
+   seeded cave the same cave. */
 export function spendRandom(n){ while(n-->0) Math.random(); }
 /* paint everything asked for, and let the one-shot programs go */
 export function bakeFlush(){

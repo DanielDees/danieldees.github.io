@@ -328,7 +328,7 @@ function surfMat(set,o){
 /* a tangent-space normal map off any grey texture (its R as height, its G
    carried into the alpha), for the canvas-drawn skins that want relief */
 export function normalFromHeight(H,size,tile,relief){
-  spendRandom(13);
+  spendRandom(1);
   return normalOf(H,size,tile,relief);
 }
 function normalOf(H,size,tile,relief){
@@ -349,7 +349,7 @@ export function rippleNormals(){
   if(RIPPLE) return RIPPLE;
   const S=LOW_BAKE? 256:512;
   const H=bakeTexture(S,RIPPLE_GLSL+BAKE_MAIN,{uniforms:{uMode:1},float:true});
-  spendRandom(13);
+  spendRandom(1);
   RIPPLE=normalFromHeight(H,S,1.5,0.012);
   return RIPPLE;
 }
@@ -378,7 +378,7 @@ export function caveSurfaces(){
   rock.F=fineN(FINE_GLSL,0.9,0.006);
   drip.F=fineN(DFINE_GLSL,0.8,0.005);
   floor.F=fineN(GRIT_GLSL,0.6,0.004);
-  spendRandom(169);
+  spendRandom(9);
   const rockOpts={tile:4.0, ftile:0.9, spec:0x30363a, shin:30,
     dry:0.10, wetDark:0.22, fineK:0.35, aoK:0.8, emissive:0x010101};
   SURF={rock, floor, drip,
