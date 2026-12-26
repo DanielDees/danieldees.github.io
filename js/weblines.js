@@ -61,6 +61,7 @@ export function silkMaterial(map,o={}){
   m.userData.U={uHaze:{value:o.hazeMap||map}, uSk:{value:new THREE.Vector4(o.raw?0:1, o.haze||0, o.hazeRep||2, o.burn===undefined?1:o.burn)},
     uBurn:SILK_BURN, uEmb:SILK_EMBER};
   m.onBeforeCompile=silkCompile;
+  m.extensions={derivatives:true};         // WebGL1 has to ask for dFdx
   return m;
 }
 function silkCompile(sh){

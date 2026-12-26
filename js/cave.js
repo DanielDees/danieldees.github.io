@@ -3069,6 +3069,7 @@ export function buildCave(){
         emissive:0x081418, emissiveMap:FSKIN.emit, specular:0x0d1213, shininess:9,
         side:THREE.DoubleSide});           // the mycelium cords are open ribbons
       glowMat.onBeforeCompile=fungusCompile;
+      glowMat.extensions={derivatives:true};   // WebGL1 has to ask for fwidth
       const parts=[];
       /* every fruiting body books the point its cords leave from: a root
          system that starts at the group's average position starts inside
