@@ -933,6 +933,39 @@ const SPEED_TARGETS={wander:2.0, investigate:3.4, alert:0, chase:7.04, hunt:3.4}
    still dirty style; quantizing to 0.01 also skips imperceptible deltas.
    Read-compare (not a cache) — cutscenes/lifecycle write these directly too. */
 const setFx=(el,v)=>{ const s=String(Math.round(v*100)/100); if(el.style.opacity!==s) el.style.opacity=s; };
+/* what you hear of it from `d` metres off, by what it is doing: how near it
+   is (0..1), the level of the proximity bed and of its breathing */
+export function monsterVoiceAt(d,state,o={}){
+  const prox=clamp(1-d/22,0,1);
+  /* all entity noise +20% in v1.5 (bed 0.30→0.36 / 0.17→0.204) */
+  o.prox=prox;
+  o.bed=(state==="chase"||state==="alert")? prox*0.36 : prox*0.204;
+  o.breath=state==="chase"? clamp(1-d/28,0,1)*0.54 : clamp(1-d/18,0,1)*0.29;
+  return o;
+}
+/* the chase as sound: the bed, the breathing and your heart, for one frame.
+   Both the AI and the elevator cutscene drive them through here, so handing it
+   from one to the other cannot be heard. `lag` scales the time constants;
+   `shut` 0..1 puts a closed door between you. */
+export function monsterVoices(dt,v,pan,lag=1,shut=0){
+  if(AU.ctx){
+    const t=AU.ctx.currentTime;
+    AU.proxGain.gain.setTargetAtTime(v.bed, t, 0.25*lag);
+    AU.proxOsc.frequency.setTargetAtTime(46+v.prox*30, t, 0.4);
+    AU.breathGain.gain.setTargetAtTime(v.breath, t, 0.35*lag);
+    /* keep its constant sounds glued to its true direction */
+    if(AU.breathPan) AU.breathPan.pan.setTargetAtTime(pan, t, 0.15);
+    if(AU.proxPan)   AU.proxPan.pan.setTargetAtTime(pan*0.7, t, 0.2);
+    if(shut!==AU.shut){
+      AU.shut=shut;
+      AU.proxLP.frequency.setTargetAtTime(lerp(240,70,shut), t, 0.08);
+      AU.breathBP.frequency.setTargetAtTime(lerp(420,150,shut), t, 0.08);
+    }
+  }
+  AU.heartTimer-=dt;
+  if(v.prox>0.25 && AU.heartTimer<=0){ sfxHeartbeat(); AU.heartTimer = lerp(1.4,0.45,v.prox); }
+}
+const VOICE={};
 export function updateMonster(dt){
   updatePoofs(dt);
   /* delayed first wake: the almond-water grab lights a short fuse */
@@ -1126,20 +1159,8 @@ export function updateMonster(dt){
      gain ever received: the entity's drone sat under the death card, under
      the menu and straight through the respawn, forever. A sustained gain
      may only be written by a frame the world is still running in. */
-  const prox = clamp(1 - d/22, 0, 1);
-  if(AU.ctx && !STATE.dead){
-    const t=AU.ctx.currentTime;
-    /* all entity noise +20% in v1.5 (bed 0.30→0.36 / 0.17→0.204) */
-    const bedGain = (m.state==="chase"||m.state==="alert")? prox*0.36 : prox*0.204;
-    AU.proxGain.gain.setTargetAtTime(bedGain, t, 0.25);
-    AU.proxOsc.frequency.setTargetAtTime(46+prox*30, t, 0.4);
-    const breathTarget = (m.state==="chase")? clamp(1-d/28,0,1)*0.54 : clamp(1-d/18,0,1)*0.29;
-    AU.breathGain.gain.setTargetAtTime(breathTarget, t, 0.35);
-    /* keep its constant sounds glued to its true direction */
-    const entPan=panTo(m.pos.x,m.pos.z);
-    if(AU.breathPan) AU.breathPan.pan.setTargetAtTime(entPan, t, 0.15);
-    if(AU.proxPan)   AU.proxPan.pan.setTargetAtTime(entPan*0.7, t, 0.2);
-  }
+  const prox=monsterVoiceAt(d,m.state,VOICE).prox;
+  if(!STATE.dead) monsterVoices(dt,VOICE,panTo(m.pos.x,m.pos.z));
   m.groanT-=dt;
   if(m.groanT<=0){
     m.groanT=rand(4.2,9.2);                  // 30% more frequent
@@ -1150,6 +1171,4 @@ export function updateMonster(dt){
   /* analogue static climbs as it closes in — strongest when it could touch you */
   setFx(ui.staticfx, prox<=0? 0
     : Math.pow(prox,1.6)*0.4 + (d<2.6? (1-d/2.6)*0.26 : 0));
-  AU.heartTimer-=dt;
-  if(prox>0.25 && AU.heartTimer<=0){ sfxHeartbeat(); AU.heartTimer = lerp(1.4,0.45,prox); }
 }

@@ -1,5 +1,6 @@
 /* ---------------- interaction ---------------- */
 import { STATE, KEYS, TOUCH, monster } from "./state.js";
+import { CELL, worldToCell, isWall } from "./map.js";
 import { scene } from "./scene.js";
 import { interactables } from "./props.js";
 import { sfxPickup, sfxClunk, sfxDiscPickup, sfxDiscInsert, sfxStrikerTick, sfxDoorRattle } from "./audio.js";
@@ -102,6 +103,14 @@ export function updateInteractHold(dt){
     ui.prompt.classList.remove("show");
   }
 }
+/* the reach below is a circle and knows nothing of walls: beside the elevator,
+   behind its face, the call button counts only if you could step round to it */
+function walledOff(g){
+  const ox=Math.sin(g.rotation.y), oz=Math.cos(g.rotation.y);
+  if((STATE.pos.x-g.position.x)*ox+(STATE.pos.z-g.position.z)*oz>=0) return false;
+  const c=worldToCell(STATE.pos.x+ox*CELL,STATE.pos.z+oz*CELL);
+  return isWall(c.cx,c.cy);
+}
 export function updateFocus(){
   focusedItem=null;
   let best=2.7;
@@ -112,7 +121,8 @@ export function updateFocus(){
     if(it.taken&&it.kind!=="exit"&&it.kind!=="terminal"&&it.kind!=="deadElev") continue;
     const p=it.mesh.position, dx=p.x-STATE.pos.x, dz=p.z-STATE.pos.z;
     const dist=Math.hypot(dx,dz);
-    if(dist<best && (dist>0? (dx*fx+dz*fz)/dist : 0)>0.45){ best=dist; focusedItem=it; }
+    if(dist<best && (dist>0? (dx*fx+dz*fz)/dist : 0)>0.45 &&
+       !(it.kind==="exit"&&walledOff(it.mesh))){ best=dist; focusedItem=it; }
   }
   if(focusedItem){
     const lbl = typeof focusedItem.label==="function"? focusedItem.label() : focusedItem.label;
