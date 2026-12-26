@@ -1304,7 +1304,7 @@ export const texBeige = makeCanvas(256,256,(g,w,h)=>{
       g.fillStyle=gr;g.fillRect(x+ox-r,y+oy-r,r*2,r*2);
     }
   }
-  addGrain(g,w,h,18);
+  addGrain(g,w,h,[18,18,18]);
   for(let i=0;i<1500;i++){              // the grain's own pits
     g.fillStyle=`rgba(${i&1?"92,84,64":"226,220,204"},${0.05+Math.random()*0.10})`;
     g.fillRect(Math.random()*w,Math.random()*h,1+Math.random()*1.4,1);

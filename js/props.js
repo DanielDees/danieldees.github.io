@@ -1858,9 +1858,10 @@ export function makeElevator(p,facing,opts={}){
   up.rotation.x=Math.PI/2; up.position.set(HALL.x,hallY(HALL.upC),0.040); g.add(up);
   /* each button sits in a thin lit ring that answers with it */
   for(const[cy,mat]of[[HALL.dnC,btnMat],[HALL.upC,up.material]]){
-    const ring=new THREE.Mesh(new THREE.RingGeometry(0.0302,0.0335,24),mat);
+    const ring=new THREE.Mesh(lampUV(new THREE.RingGeometry(0.0302,0.0335,24),[0.125,1/6,0.125,1/6]),mat);   // the lens's bright centre, all round
     ring.position.set(HALL.x,hallY(cy),0.0352); g.add(ring);
   }
+  flushBuckets(g);                          // the EXIT housing, bucketed after the last flush
   g.position.copy(p); g.rotation.y=facing;
   g.userData.animated=true;                 // doors slide, buttons/sign light during the ride cutscene
   return g;
