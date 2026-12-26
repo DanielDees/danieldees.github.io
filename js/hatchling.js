@@ -12,7 +12,7 @@ import { scene, markShared } from "./scene.js";
 import { CAVE, cellAt3, hatchBlocked, worldToCell3, cellToWorld3, surfaceNoiseGain,
          floorYAt, caveCollide } from "./cave.js";
 import { inBeam } from "./lantern.js";
-import { AU, panTo, sfxHatchTap, startLatchScreech } from "./audio.js";
+import { panTo, sfxHatchTap, startHatchScreech } from "./audio.js";
 import { makeCanvas, texFor } from "./textures.js";
 import * as HER from "./spider.js";
 
@@ -349,20 +349,6 @@ function watchYou(dt){
   you.spd=Math.hypot(you.vx,you.vz);
   you.still=you.spd<0.5? you.still+dt : 0;
 }
-/* its loop comes from where it is, not from the middle of your head: the
-   screech is built onto a pan and a gain of its own in place of the bus */
-function startScream(h){
-  if(!AU.ctx) return startLatchScreech();
-  const C=AU.ctx, bus=AU.sfx, g=C.createGain(), p=C.createStereoPanner? C.createStereoPanner():null;
-  let s;
-  AU.sfx=g; try{ s=startLatchScreech(); } finally { AU.sfx=bus; }
-  if(p){ g.connect(p); p.connect(bus); } else g.connect(bus);
-  return { stop:s.stop, set(d){
-    const t=C.currentTime;
-    g.gain.setTargetAtTime(1/(1+Math.max(0,d-0.8)*0.35),t,0.06);
-    if(p) p.pan.setTargetAtTime(panTo(h.pos.x,h.pos.z)*clamp(d/1.2,0,0.8),t,0.06);
-  } };
-}
 function letGo(h,state){
   h.state=state; h.catchCD=CATCH_CD;
   if(h.screech){ h.screech.stop(); h.screech=null; }
@@ -652,7 +638,7 @@ export function updateHatchlings(dt){
           h.state="trail"; h.burnT=0; h.lostT=0; h.seekT=0;
           h.vx=dx/(d||1)*spd; h.vz=dz/(d||1)*spd; h.bear=Math.atan2(-dx,-dz);
           h.side=wrapA(h.bear-STATE.yaw-Math.PI)<0? -1:1;
-          h.screech=startScream(h);
+          h.screech=startHatchScreech();
         }
         break;
       }
@@ -662,7 +648,8 @@ export function updateHatchlings(dt){
         moved=hatchTrail(h,dt,lampOn); movedSpd=moved/(dt||1);
         spider.lastKnown=STATE.pos.clone();
         const gap=Math.hypot(px-h.pos.x,pz-h.pos.z,STATE.y-floorYAt(h.pos.x,h.pos.z));
-        if(h.screech.set) h.screech.set(gap);
+        /* right at your feet it is all round you; the pan opens as it drops back */
+        h.screech.set(gap,panTo(h.pos.x,h.pos.z)*clamp(gap/1.2,0,0.8));
         h.burnT=lampOn? h.burnT+dt : Math.max(0,h.burnT-dt*0.5);
         h.lostT=gap>LOSE_D? h.lostT+dt : 0;
         /* the screech cutting out IS the confirmation that you are rid of it */

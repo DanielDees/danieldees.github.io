@@ -1258,13 +1258,17 @@ export function sfxHatchTap(vol,pan=0){
    Deleted, not silenced: five 5.2kHz ticks inside 200ms is a rattle, and
    repeating it for as long as a hatchling stood in the lantern made the
    level sound like a bag of beads. The brood has two voices now, the taps
-   and the latch screech, and its reaction to light is purely visual.) */
-/* latched and screaming for its parent — a loop; stop() when it's off */
-export function startLatchScreech(){
-  if(!AU.ctx) return {stop(){}};
+   and the screech, and its reaction to light is purely visual.) */
+/* at your heels and screaming for its parent: a loop placed where the animal
+   is. set(dist,pan) every frame; stop() when it's off */
+export function startHatchScreech(){
+  if(!AU.ctx) return {stop(){},set(){}};
   const C=AU.ctx, t=C.currentTime;
   const out=C.createGain(); out.gain.setValueAtTime(0.0001,t);
-  out.gain.linearRampToValueAtTime(1,t+0.15); out.connect(AU.sfx);
+  out.gain.linearRampToValueAtTime(1,t+0.15);
+  const place=C.createGain(), pan=C.createStereoPanner? C.createStereoPanner():null;
+  out.connect(place);
+  if(pan){ place.connect(pan); pan.connect(AU.sfx); } else place.connect(AU.sfx);
   const nodes=[];
   [[2300,0.05],[1750,0.045],[1180,0.03]].forEach(([f,v])=>{
     const o=C.createOscillator();o.type="sawtooth";o.frequency.value=f;
@@ -1288,6 +1292,10 @@ export function startLatchScreech(){
     const tt=C.currentTime;
     out.gain.setTargetAtTime(0.0001,tt,0.08);
     nodes.forEach(n=>{try{n.stop(tt+0.5);}catch(e){}});
+  }, set(d,p){
+    const tt=C.currentTime;
+    place.gain.setTargetAtTime(1/(1+Math.max(0,d-0.8)*0.35),tt,0.06);
+    if(pan) pan.pan.setTargetAtTime(p,tt,0.06);
   }};
 }
 /* the fissure's updraft: cold air moving up old stone; returns a stop handle */
