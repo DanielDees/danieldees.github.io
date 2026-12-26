@@ -36,6 +36,8 @@ import { sweepGeo, clothFold } from "./viewmodel.js";
 import { SilkLines, SILK_LINE_MAT, orbWeb, tangleWeb, cloudPts } from "./weblines.js";
 import { LANT } from "./lantern.js";
 import { renderObjectives, toast } from "./ui.js";
+import { WATER_RINGS } from "./cavefx.js";
+import { LOW_BAKE } from "./bake.js";
 import { AU, sfxRockfall, sfxIgnite, startClutchFire, panTo } from "./audio.js";
 
 texFor(2);                         // every map this file declares belongs to THE NEST (see makeCanvas)
@@ -70,7 +72,7 @@ export const CAVE={
   corpse:null, entrance:null,
   approachC:null, bridgeC:[],  // the fissure doorstep + bridge cells (rockfall protects these)
   streamCells:[], dripT:2.5,
-  waterMat:null, causticMat:null,   // the stream's two drifting layers (surface / bed)
+  waterMat:null,                    // the stream's surface
   stones:null,                 // the loose-stone sector meshes (distance-culled each frame)
   shakeT:0,
 };
@@ -613,124 +615,123 @@ const HALO_TEX=makeCanvas(64,64,(g,w,h)=>{
   g.fillStyle=gr; g.fillRect(0,0,w,h);
 });
 /* ================= the stream =================
-   The old water was one flat quad per cell at a fixed y, 0–1 UVs, and a 128²
-   skin of ten full-width sine curves. Three independent ways of reading as a
-   sheet of blue plastic laid down the tunnel:
-
-     · it HOVERED. The bed under a stream cell is locked flat at −0.25 and
-       the plane sat at −0.06, so the water ended against the rock in a hard
-       straight line 0.19m up in the air, on the 4m grid, with a visible
-       polygon edge. Water in a channel has a shoreline; this had a hem.
-     · every cell showed the same 0–1 tile, and the streaks don't wrap, so
-       there was a seam every 4m in both axes at 32 px/m.
-     · a dead-flat plane under a point light has exactly ONE broad highlight.
-       Water has a thousand small ones, and that is most of what tells you it
-       is a liquid rather than a painted floor.
-
-   What replaces it is a LENS whose surface comes down to meet the rock at
-   the channel edge, a separate caustic net lying on the bed beneath it, and
-   the two drifting at different rates and headings — the parallax between
-   them is where the depth comes from. */
+   ONE surface at the water line, and everything under it is the real bed.
+   Each water vertex stands on a vertex of the floor mesh and carries that
+   floor's depth, so the depth is exact at every pixel; the shader reads back
+   what is already drawn behind the water, bends it, dyes it by the depth it
+   is seen through and lays the caustic net on it. The net and the dye MULTIPLY
+   the lit bed, so water nothing shines on is black. On top of that lies the
+   mirror: the reflected ray is walked across the cave's own plan to the rock
+   it hits, and that rock is read off the same frame. */
 const WATER_Y=-0.06;
-/* draw fn wrapped, but only for shapes that actually straddle an edge */
-const wwrap=(x,y,r,w,h,fn)=>{
-  for(const ox of (x-r<0? [0,w] : x+r>w? [0,-w] : [0]))
-    for(const oy of (y-r<0? [0,h] : y+r>h? [0,-h] : [0])) fn(ox,oy);
-};
-/* the caustic net cast on the BED. A real caustic is a web of bright lines
-   enclosing darker cells, with the light piling up where the web crosses —
-   so that is what this is: wobbled loops at three scales whose crossings sum
-   into bright nodes. Nothing in it is a long smooth curve and everything is
-   drawn wrapped, which is the lesson texCaveRock's header spells out and the
-   sine-streak version never learned. Left DARK on average: this is water
-   over stone, and it should dim the bed everywhere the light isn't focused. */
-const texCaustic=makeCanvas(256,256,(g,w,h)=>{
-  g.fillStyle="#04141a"; g.fillRect(0,0,w,h);
-  for(const[n,rMin,rSpan,lw,a]of[[24,26,34,2.4,0.10],[44,12,20,1.7,0.13],[66,5,10,1.2,0.15]]){
-    for(let i=0;i<n;i++){
-      const x=Math.random()*w, y=Math.random()*h, r=rMin+Math.random()*rSpan;
-      const sq=0.55+Math.random()*0.8, rot=Math.random()*Math.PI;
-      const p1=Math.random()*7, p2=Math.random()*7;
-      const h1=0.20+Math.random()*0.30, h2=0.10+Math.random()*0.22;
-      wwrap(x,y,r*1.6,w,h,(ox,oy)=>{
-        g.strokeStyle=`rgba(150,224,236,${a})`; g.lineWidth=lw;
-        g.beginPath();
-        for(let k=0;k<=28;k++){
-          const th=k/28*Math.PI*2;
-          const rr=r*(1+h1*Math.sin(th*2+p1)+h2*Math.sin(th*3+p2));
-          const ex=Math.cos(th)*rr, ey=Math.sin(th)*rr*sq;
-          const px=x+ox+ex*Math.cos(rot)-ey*Math.sin(rot);
-          const py=y+oy+ex*Math.sin(rot)+ey*Math.cos(rot);
-          k?g.lineTo(px,py):g.moveTo(px,py);
-        }
-        g.stroke();
-      });
+/* what is on screen when the first water of a frame is drawn */
+let BACK=null, backFrame=-1;
+const _bs=new THREE.Vector2(), _b0=new THREE.Vector2(), _fr=new THREE.Frustum(), _v=new THREE.Vector3();
+let wetCells=[];
+const WATER_U={uWN:{value:null}, uWT:{value:0}, uBack:{value:null}, uGrid:{value:null},
+  uPV:{value:new THREE.Matrix4()}, uRes:{value:new THREE.Vector2(1,1)}, uRing:{value:WATER_RINGS}};
+function grabBack(r,sc,cam){
+  WATER_U.uPV.value.multiplyMatrices(cam.projectionMatrix,cam.matrixWorldInverse);
+  if(LOW_BAKE||backFrame===r.info.render.frame) return;
+  backFrame=r.info.render.frame;
+  /* a piece of water spans half the cave: read back only if some of it is on screen this side of the fog */
+  _fr.setFromProjectionMatrix(WATER_U.uPV.value);
+  const far=(sc.fog&&sc.fog.far||1e4)+3.3;
+  if(!wetCells.some(s=>_fr.intersectsSphere(s)&&-_v.copy(s.center).applyMatrix4(cam.matrixWorldInverse).z<far)) return;
+  r.getDrawingBufferSize(_bs);
+  if(!BACK||BACK.image.width!==_bs.x||BACK.image.height!==_bs.y){
+    if(BACK) BACK.dispose();
+    BACK=markShared(new THREE.DataTexture(null,_bs.x,_bs.y,THREE.RGBFormat));
+    BACK.minFilter=BACK.magFilter=THREE.LinearFilter; BACK.needsUpdate=true;
+    WATER_U.uBack.value=BACK; WATER_U.uRes.value.copy(_bs);
+  }
+  r.copyFramebufferToTexture(_b0,BACK);
+}
+const WATER_PARS=`
+uniform sampler2D uWN, uBack, uGrid; uniform float uWT; uniform mat4 uPV; uniform vec2 uRes;
+uniform vec4 uRing[${WATER_RINGS.length}];         // where a drop or a foot went in: x, z, age, strength
+varying vec3 vWP, vWA;                             // vWA: depth, then the current
+vec3 wN, wT; float wCov, wWet, wF;
+/* the caustic net: the darker of two drifting copies */
+#define NET min(texture2D(uWN,q/1.9+vec2(uWT*0.021,uWT*0.013)).a,texture2D(uWN,q/1.43-vec2(uWT*0.026,-uWT*0.009)+0.4).a)
+vec3 mirror(vec3 P,vec3 R){
+  /* cell by cell to the first rock or the vault, then to where that is on screen */
+  vec2 g=P.xz/${CELL}.0+${(CW/2).toFixed(1)}, c=floor(g), st=sign(R.xz), inv=1.0/max(abs(R.xz),vec2(1e-4));
+  vec2 td=inv*${CELL}.0, tm=(st*(c-g)+max(st,0.0))*td;
+  float t=0.0;
+  for(int i=0;i<12;i++){
+    float tn=min(tm.x,tm.y), top=texture2D(uGrid,(c+0.5)/${CW}.0).r*32.0;
+    if(P.y+R.y*tn>top){ t=(top-P.y)/R.y; break; }
+    t=tn;
+    if(tm.x<tm.y){ tm.x+=td.x; c.x+=st.x; } else { tm.y+=td.y; c.y+=st.y; }
+    if(texture2D(uGrid,(c+0.5)/${CW}.0).r<0.01) break;
+  }
+  vec4 q=uPV*vec4(P+R*t,1.0);
+  vec2 u=q.xy/max(q.w,0.01)*0.5+0.5, e=smoothstep(vec2(0.0),vec2(0.14),u)*smoothstep(vec2(0.0),vec2(0.14),1.0-u);
+  return mix(vec3(0.004,0.009,0.011),texture2D(uBack,u).rgb,e.x*e.y*step(0.01,q.w));
+}
+`;
+function waterCompile(sh){
+  Object.assign(sh.uniforms,WATER_U);
+  sh.vertexShader=sh.vertexShader
+    .replace("#include <common>","#include <common>\nattribute vec3 aW; varying vec3 vWP, vWA;")
+    .replace("#include <project_vertex>","#include <project_vertex>\n  vWP=(modelMatrix*vec4(transformed,1.0)).xyz; vWA=aW;");
+  sh.fragmentShader=sh.fragmentShader
+    .replace("#include <common>","#include <common>\n"+WATER_PARS)
+    .replace("#include <map_fragment>",`{
+    vec2 p=vWP.xz, fl=vWA.yz;
+    /* the current carries the ripples: two copies half a cycle apart, each
+       faded out while it is dragged back to its start */
+    float c0=fract(uWT*0.22), c1=fract(uWT*0.22+0.5), k=abs(1.0-2.0*c0);
+    vec4 a=mix(texture2D(uWN,p/1.7-fl*(c0-0.5)*1.5),texture2D(uWN,p/1.7+0.37-fl*(c1-0.5)*1.5),k);
+    vec4 b=texture2D(uWN,p/0.71-vec2(uWT*0.17,uWT*0.03));
+    float broad=smoothstep(0.4,0.6,texture2D(uWN,p/7.0+0.2).r), slick=texture2D(uWN,p/13.0-vec2(uWT*0.006,0.0)).r;
+    vec2 n=(a.xy*2.0-1.0)*0.75+(b.xy*2.0-1.0)*0.45;
+    n*=0.45+1.1*smoothstep(0.42,0.6,slick);          // slicks and riffles
+    for(int i=0;i<${WATER_RINGS.length};i++){
+      vec4 r=uRing[i]; if(r.w<=0.0) continue;
+      vec2 d=p-r.xy; float l=length(d)+1e-3, x=l-0.05-r.z*0.42;
+      n+=d/l*sin(x*62.0)*exp(-x*x*110.0)*r.w*1.5/(1.0+l*2.2);
     }
-  }
-  for(let i=0;i<150;i++){            // the focused cusps themselves
-    const x=Math.random()*w, y=Math.random()*h, r=1.6+Math.random()*4.4;
-    const a=0.14+Math.random()*0.2;
-    wwrap(x,y,r,w,h,(ox,oy)=>{
-      const gr=g.createRadialGradient(x+ox,y+oy,0,x+ox,y+oy,r);
-      gr.addColorStop(0,`rgba(198,241,250,${a})`); gr.addColorStop(1,"rgba(198,241,250,0)");
-      g.fillStyle=gr; g.beginPath(); g.arc(x+ox,y+oy,r,0,7); g.fill();
-    });
-  }
-  for(let i=0;i<20;i++){             // silt shadow, so the bed is never one tone
-    const x=Math.random()*w, y=Math.random()*h, r=30+Math.random()*70;
-    const a=0.10+Math.random()*0.12;
-    wwrap(x,y,r,w,h,(ox,oy)=>{
-      const gr=g.createRadialGradient(x+ox,y+oy,r*0.1,x+ox,y+oy,r);
-      gr.addColorStop(0,`rgba(2,10,14,${a})`); gr.addColorStop(1,"rgba(2,10,14,0)");
-      g.fillStyle=gr; g.beginPath(); g.arc(x+ox,y+oy,r,0,7); g.fill();
-    });
-  }
-});
-/* the surface skin: what the lantern glints off. Kept LIGHT and near-neutral
-   — the water's colour is carried by the per-vertex depth tint, not by this —
-   and every mark on it is SHORT and kinked. Long smooth streaks are exactly
-   what turned the old map into worms crawling downstream. */
-const texWaterSurf=makeCanvas(256,256,(g,w,h)=>{
-  g.fillStyle="#c2d2d5"; g.fillRect(0,0,w,h);
-  for(let i=0;i<24;i++){             // the slow shear of a current
-    const x=Math.random()*w, y=Math.random()*h, r=34+Math.random()*76;
-    const lite=Math.random()<0.5, a=0.06+Math.random()*0.09;
-    wwrap(x,y,r,w,h,(ox,oy)=>{
-      const gr=g.createRadialGradient(x+ox,y+oy,r*0.1,x+ox,y+oy,r);
-      gr.addColorStop(0,lite?`rgba(232,246,248,${a})`:`rgba(112,136,142,${a})`);
-      gr.addColorStop(1,"rgba(0,0,0,0)");
-      g.fillStyle=gr; g.beginPath(); g.arc(x+ox,y+oy,r,0,7); g.fill();
-    });
-  }
-  for(let fam=0;fam<3;fam++){        // ripple striations, a couple of headings
-    const base=Math.random()*Math.PI;
-    for(let i=0;i<130;i++){
-      const x=Math.random()*w, y=Math.random()*h;
-      const len=6+Math.random()*22, segs=2+Math.floor(Math.random()*2);
-      const lite=Math.random()<0.55, a=0.08+Math.random()*0.14;
-      let aa=base+(Math.random()-0.5)*0.6;
-      wwrap(x,y,len,w,h,(ox,oy)=>{
-        g.strokeStyle=lite?`rgba(240,251,252,${a})`:`rgba(96,120,128,${a})`;
-        g.lineWidth=0.8+Math.random()*1.5;
-        g.beginPath(); g.moveTo(x+ox,y+oy);
-        let cx=x+ox, cy=y+oy, an=aa;
-        for(let s=0;s<segs;s++){
-          an+=(Math.random()-0.5)*0.7;
-          cx+=Math.cos(an)*len/segs; cy+=Math.sin(an)*len/segs;
-          g.lineTo(cx,cy);
-        }
-        g.stroke();
-      });
-    }
-  }
-  for(let i=0;i<1100;i++){           // glitter: the specular chips
-    const v=Math.random()<0.6;
-    g.fillStyle=v?`rgba(255,255,255,${0.10+Math.random()*0.18})`
-                 :`rgba(84,106,114,${0.08+Math.random()*0.14})`;
-    g.fillRect(Math.random()*w,Math.random()*h,1+Math.random()*2,1+Math.random()*2);
-  }
-});
-markShared(HALO_TEX,texCaustic,texWaterSurf);
+    /* the shore wanders off the floor mesh's own straight contour */
+    float dep=max(vWA.x,0.0), e=dep-0.008-0.042*broad;
+    wCov=smoothstep(0.0,0.02,e);
+    wWet=smoothstep(0.0,0.03,dep)*(1.0-wCov);
+    wN=normalize(vec3(n.x,1.0,n.y));
+    vec3 I=normalize(vWP-cameraPosition);
+    float c=clamp(-dot(I,wN),0.0,1.0);
+    wF=(0.05+0.95*pow(1.0-c,3.0))*wCov;
+    wT=exp(-max(e,0.0)/(0.35+0.65*abs(I.y))*vec3(8.0,5.6,4.7));
+    diffuseColor.rgb*=(1.0-wT.g)*wCov;
+#ifdef WATER_PLAIN
+    vec2 q=p+wN.xz*0.25;
+    diffuseColor.rgb+=NET*wT*vec3(0.42,0.45,0.38)*smoothstep(0.02,0.10,vWA.x)*wCov;
+#endif
+  }`)
+    .replace("#include <normal_fragment_maps>","normal=normalize(mat3(viewMatrix)*wN);")
+    .replace("#include <specularmap_fragment>","float specularStrength=max(wCov,wWet*0.35);")
+    .replace("#include <fog_fragment>",`{
+    vec3 lit=gl_FragColor.rgb;
+  #ifdef USE_FOG
+    lit*=1.0-smoothstep(fogNear,fogFar,fogDepth);
+  #endif
+#ifdef WATER_PLAIN
+    gl_FragColor=vec4(lit+vec3(0.004,0.009,0.011)*wF,max(1.0-wT.g*(1.0-wF),wWet*0.4));
+#else
+    vec2 u=gl_FragCoord.xy/uRes;
+    vec2 off=wN.xz*min(vWA.x*2.2,0.3)/max(fogDepth,0.6)*wCov;
+    vec3 bed=texture2D(uBack,u+vec2(off.x*viewMatrix[0][0]+off.y*viewMatrix[2][0],off.x*viewMatrix[0][1]+off.y*viewMatrix[2][1])).rgb;
+    vec2 q=vWP.xz+wN.xz*0.25;
+    bed*=1.0+wCov*(NET*2.4-0.3)*smoothstep(0.02,0.10,vWA.x)*exp(-fogDepth*0.09);
+    bed*=mix(vec3(1.0),wT,wCov)*(1.0-0.45*wWet);
+    gl_FragColor=vec4(mix(bed,wF>0.004? mirror(vWP,reflect(normalize(vWP-cameraPosition),normalize(vec3(wN.x*0.5,1.0,wN.z*0.5)))) : vec3(0.0),wF)+lit,1.0);
+  #ifdef USE_FOG
+    if(fogDepth>fogFar) gl_FragColor.rgb=fogColor;   // nothing was read back for it
+  #endif
+#endif
+  }`);
+}
+markShared(HALO_TEX);
 const boneMat=new THREE.MeshPhongMaterial({map:texBone, bumpMap:texBone, bumpScale:0.006,
   color:0x7c7464, specular:0x2a2822, shininess:14});
 const clothMat=new THREE.MeshPhongMaterial({map:texCloth, bumpMap:texCloth, bumpScale:0.0012,
@@ -2061,113 +2062,86 @@ export function buildCave(){
   const pit=pAcc.mesh(pitMat); smoothShade(pit.geometry,0.2); addSectors(pit);
   /* the walls and the vault are one skin, welded vertex for vertex */
   const walls=wAcc.mesh(rockMat); smoothShade(walls.geometry); addSectors(walls);
-  /* ---- the stream's water: a lens, not a sheet (see texCaustic above) ---- */
+  /* ---- the stream's water (see waterCompile above) ----
+     The surface is the water LINE and nothing else, laid across the channel
+     and the banks round it: where the bank rises through it the floor mesh,
+     drawn first, cuts it to the pixel. Deciding here which quads are wet puts
+     steps along the shore, and lifting the edge onto the rock leaves a film
+     that flares beside every colony. */
   {
-    const S=6;                                  // sub-quads per cell each way
-    /* The surface is simply the water LINE, rippling — there is no shore case
-       in it at all. Both layers are emitted across the whole footprint and
-       the DEPTH BUFFER cuts them, each by its own arrangement with the rock:
-       the surface passes under the rising bank, and the bed layer is clamped
-       to stay below the surface so past the shoreline it sinks beneath the
-       floor mesh. Either way the boundary is the exact contour where water
-       meets rock, to the pixel. Every version of this that tried to decide
-       per sub-quad which ones to emit put 0.67m stair-steps along the shore. */
-    const ripple=(xx,zz)=>0.016*Math.sin(xx*1.9+zz*0.7)
-                         +0.011*Math.sin(xx*0.8-zz*2.3+1.7)
-                         +0.006*Math.sin(xx*4.3+zz*3.1+0.6);
-    /* The surface is the water line and NOTHING else — it is not clamped up
-       onto the rock past the shoreline. Where the bank rises through it the
-       plane simply passes underneath, and the floor mesh (opaque, drawn
-       first, writing depth) clips it exactly along the intersection contour.
-       That is pixel-exact and free, where lifting the vertices onto the rock
-       instead left a thin glossy film lying on the bank — invisible in colour
-       but flaring a huge pale specular next to any fungus colony, in
-       hard-edged patches the shape of the sub-quad grid. */
-    const wy=(xx,zz)=>WATER_Y+ripple(xx,zz);
-    const depthAt=(xx,zz)=>wy(xx,zz)-floorYAt(xx,zz);
-    /* normals by finite difference of the surface — the ripple's own gradient,
-       which is what breaks the one broad highlight a flat plane gives into
-       the many small glints that read as water */
-    const wn=(xx,zz)=>{ const d=0.07;
-      const gx=(wy(xx+d,zz)-wy(xx-d,zz))/(2*d), gz=(wy(xx,zz+d)-wy(xx,zz-d))/(2*d);
-      const l=Math.hypot(gx,1,gz)||1; return [-gx/l,1/l,-gz/l]; };
-    /* the depth tint, carried on the vertices. There is no alpha to fade in
-       r128's Phong, so the fade is done in COLOUR: at zero depth the water
-       is the wet rock's own tone, and the shoreline disappears instead of
-       ending in a bright cold rim against warm stone. */
-    const DEEP=[0.21,0.35,0.42], SHORE=[0.20,0.18,0.15];     // the shore matches the wet silt
-    const wc=(xx,zz)=>{ const k=clamp(depthAt(xx,zz)/0.15,0,1);
-      return [lerp(SHORE[0],DEEP[0],k),lerp(SHORE[1],DEEP[1],k),lerp(SHORE[2],DEEP[2],k)]; };
-    const sAcc=new QuadAcc(), kAcc=new QuadAcc();
-    const UVs=3, UVc=4.5;                       // different scales: they must not beat
-    for(let y=0;y<CH;y++)for(let x=0;x<CW;x++){
-      /* the water's footprint: the channel, plus the banks it laps onto */
-      if(grid3[y][x]!==3 && !isBankCell(x,y)) continue;
-      const p=cellToWorld3(x,y);
-      for(let j=0;j<S;j++)for(let i=0;i<S;i++){
-        const x0=p.x-E+i*CELL/S, x1=x0+CELL/S;
-        const z0=p.z-E+j*CELL/S, z1=z0+CELL/S;
-        const sq=(xx,zz)=>[xx,wy(xx,zz),zz];
-        const su=(xx,zz)=>[xx/UVs,zz/UVs];
-        sAcc.triNC(sq(x0,z1),sq(x1,z1),sq(x1,z0), wn(x0,z1),wn(x1,z1),wn(x1,z0),
-          [su(x0,z1),su(x1,z1),su(x1,z0)], [wc(x0,z1),wc(x1,z1),wc(x1,z0)]);
-        sAcc.triNC(sq(x0,z1),sq(x1,z0),sq(x0,z0), wn(x0,z1),wn(x1,z0),wn(x0,z0),
-          [su(x0,z1),su(x1,z0),su(x0,z0)], [wc(x0,z1),wc(x1,z0),wc(x0,z0)]);
-        /* the caustic net rides the BED, a hair above the floor mesh — but
-           never above the SURFACE, and that one clamp is what cuts it at the
-           shore: past the waterline `wy` is the lower of the two, so the layer
-           drops beneath the floor and the floor occludes it. Gating it on
-           whole submerged sub-quads instead is what put the steps in. */
-        const bq=(xx,zz)=>[xx,Math.min(floorYAt(xx,zz)+0.012,wy(xx,zz)-0.004),zz];
-        const bu=(xx,zz)=>[xx/UVc,zz/UVc];
-        kAcc.tri(bq(x0,z1),bq(x1,z1),bq(x1,z0),[bu(x0,z1),bu(x1,z1),bu(x1,z0)]);
-        kAcc.tri(bq(x0,z1),bq(x1,z0),bq(x0,z0),[bu(x0,z1),bu(x1,z0),bu(x0,z0)]);
+    /* which way it runs: down the steps from its western end */
+    const dist=new Map(), sk=(x,y)=>y*CW+x, NB=[[1,0],[-1,0],[0,1],[0,-1]];
+    const wet=[]; for(let x=0;x<CW;x++)for(let y=0;y<CH;y++) if(grid3[y][x]===3) wet.push([x,y]);
+    for(const w0 of wet){
+      if(dist.has(sk(...w0))) continue;
+      dist.set(sk(...w0),0);
+      for(let q=[w0],i=0;i<q.length;i++) for(const[dx,dy]of NB){
+        const x=q[i][0]+dx, y=q[i][1]+dy;
+        if(codeAt(x,y)===3&&!dist.has(sk(x,y))){ dist.set(sk(x,y),dist.get(sk(...q[i]))+1); q.push([x,y]); }
       }
     }
-    /* Lit, not additive: caustics are focused LIGHT, so they belong on a
-       material that goes dark when nothing is shining on the water. An
-       emissive net would have lit the stream up from across the cave. */
-    const causticMat=new THREE.MeshPhongMaterial({map:texCaustic, color:0x8aafb6,
-      specular:0x10202a, shininess:18, transparent:true, opacity:0.86,
-      depthWrite:false});
-    /* the body tint knocked back to 0x8a949a on top of the vertex depth
-       colour: at full brightness the two layers together read as a lit
-       swimming pool, and this is meant to be the flat black water. Dimming
-       the CAUSTICS instead just put the flat sheet back — the depth has to
-       come from light in dark water, not from a dim bed. */
-    /* two layers of fine ripples drift past each other on top of the lens's
-       own swell, so the lantern breaks on the water into a scatter of glints
-       — at the old broad specular it came down as one white disc */
-    const waterMat=new THREE.MeshPhongMaterial({map:texWaterSurf, vertexColors:true,
-      color:0x8a949a, specular:0x6f96a0, shininess:220,
-      transparent:true, opacity:0.62, emissive:0x03090c,
-      /* biased toward the camera: along the shoreline the plane runs nearly
-         tangent to the bank, and without this the two z-fight into a band of
-         shimmer instead of the water simply winning up to its own edge */
-      polygonOffset:true, polygonOffsetFactor:-1, polygonOffsetUnits:-1});
-    waterMat.userData.U={uWN:{value:rippleNormals()}, uWT:{value:0}};
-    waterMat.onBeforeCompile=function(sh){
-      Object.assign(sh.uniforms,this.userData.U);
-      sh.vertexShader=sh.vertexShader
-        .replace("#include <common>","#include <common>\nvarying vec2 vWXZ;")
-        .replace("#include <project_vertex>","#include <project_vertex>\n  vWXZ=(modelMatrix*vec4(transformed,1.0)).xz;");
-      sh.fragmentShader=sh.fragmentShader
-        .replace("#include <common>","#include <common>\nuniform sampler2D uWN; uniform float uWT; varying vec2 vWXZ;")
-        .replace("#include <normal_fragment_maps>",`{
-    vec3 a=texture2D(uWN,vWXZ/1.5+vec2(uWT*0.045,uWT*0.012)).xyz*2.0-1.0;
-    vec3 b=texture2D(uWN,vWXZ/0.9+vec2(-uWT*0.018,uWT*0.031)).xyz*2.0-1.0;
-    vec3 nw=normalize(vec3(a.x+b.x*0.8,1.0,a.y+b.y*0.8));
-    normal=normalize(mat3(viewMatrix)*nw+normal*0.6);
-  }`);
+    const cellFlow=(x,y)=>{
+      const d=dist.get(sk(x,y)); if(d===undefined) return null;
+      let fx=0,fz=0;
+      for(const[dx,dy]of NB){ const e=dist.get(sk(x+dx,y+dy)); if(e!==undefined){ fx+=dx*(e-d); fz+=dy*(e-d); } }
+      const l=Math.hypot(fx,fz)||1; return [fx/l,fz/l];
     };
-    CAVE.waterMat=waterMat; CAVE.causticMat=causticMat;
-    const bed=kAcc.mesh(causticMat);
-    bed.renderOrder=-1;                         // under the surface, which keeps depthWrite
-    bed.userData.animated=true;
-    scene.add(bed);
-    const water=sAcc.mesh(waterMat);
-    water.userData.animated=true;               // its matrix never moves; its maps do
-    scene.add(water);
+    /* smooth between cells, and slack over the banks */
+    const flowAt=(X,Z)=>{
+      const gx=X/CELL+CW/2, gz=Z/CELL+CH/2; let x=0,z=0,w=0;
+      for(let j=Math.floor(gz-1.5);j<=gz+0.5;j++)for(let i=Math.floor(gx-1.5);i<=gx+0.5;i++){
+        const f=cellFlow(i,j); if(!f) continue;
+        const k=Math.max(0,1.3-Math.hypot(i+0.5-gx,j+0.5-gz)); x+=f[0]*k; z+=f[1]*k; w+=k;
+      }
+      return w>0? [x/Math.max(w,0.9),z/Math.max(w,0.9)] : [0,0];
+    };
+    const pos=[], nor=[], aw=[], idx=[]; wetCells=[];
+    for(let y=0;y<CH;y++)for(let x=0;x<CW;x++){
+      if(grid3[y][x]!==3 && !isBankCell(x,y)) continue;
+      const p=cellToWorld3(x,y), o=pos.length/3;
+      wetCells.push(new THREE.Sphere(new THREE.Vector3(p.x,WATER_Y,p.z),3.3));
+      for(let j=0;j<=3;j++)for(let i=0;i<=3;i++){          // the floor mesh's own 3×3, corner pulls and all
+        const x0=p.x-E+i*CELL/3, z0=p.z-E+j*CELL/3, P=cornerPull(x0,z0,0);
+        const X=P? x0+P[0]:x0, Z=P? z0+P[1]:z0, f=flowAt(X,Z);
+        pos.push(X,WATER_Y,Z); nor.push(0,1,0); aw.push(WATER_Y-floorYAt(X,Z),f[0],f[1]);
+      }
+      for(let j=0;j<3;j++)for(let i=0;i<3;i++){
+        const a=o+j*4+i, b=a+1, c=a+4, d=a+5; idx.push(c,d,b, c,b,a);
+      }
+    }
+    /* the plan the mirror walks: a cell's vault height, 0 for rock */
+    const plan=new Uint8Array(CW*CH*3);
+    for(let y=0;y<CH;y++)for(let x=0;x<CW;x++) if(grid3[y][x]!==1){ const p=cellToWorld3(x,y); plan[(y*CW+x)*3]=clamp(ceilYAt(p.x,p.z)*8,8,255); }
+    if(WATER_U.uGrid.value) WATER_U.uGrid.value.dispose();
+    const GT=WATER_U.uGrid.value=markShared(new THREE.DataTexture(plan,CW,CH,THREE.RGBFormat));
+    GT.unpackAlignment=1; GT.needsUpdate=true;
+    WATER_U.uWN.value=rippleNormals();
+    const waterMat=new THREE.MeshPhongMaterial({color:0x10191a, specular:0x566a6b, shininess:260,
+      transparent:true,
+      /* toward the camera: along the shore the two planes are nearly tangent */
+      polygonOffset:true, polygonOffsetFactor:-1, polygonOffsetUnits:-1});
+    waterMat.defines={};
+    if(LOW_BAKE){                                   // no read-back: the bed shows through by blending
+      waterMat.defines.WATER_PLAIN="";
+      waterMat.blending=THREE.CustomBlending; waterMat.blendSrc=THREE.OneFactor; waterMat.blendDst=THREE.OneMinusSrcAlphaFactor;
+    }
+    waterMat.onBeforeCompile=waterCompile;
+    CAVE.waterMat=waterMat;
+    const geo=new THREE.BufferGeometry();
+    geo.setAttribute("position",new THREE.Float32BufferAttribute(pos,3));
+    geo.setAttribute("normal",new THREE.Float32BufferAttribute(nor,3));
+    geo.setAttribute("aW",new THREE.Float32BufferAttribute(aw,3));
+    geo.setIndex(idx);
+    /* in two halves, so that no water in sight mostly means no read-back either */
+    for(const half of[idx.filter((v,i)=>pos[idx[i-i%6]*3]<0),idx.filter((v,i)=>pos[idx[i-i%6]*3]>=0)]){
+      const g=new THREE.BufferGeometry(), box=new THREE.Box3(), v=new THREE.Vector3();
+      for(const k in geo.attributes) g.setAttribute(k,geo.attributes[k]);
+      g.setIndex(half);
+      for(const i of half) box.expandByPoint(v.fromArray(pos,i*3));
+      g.boundingSphere=box.getBoundingSphere(new THREE.Sphere());
+      const m=new THREE.Mesh(g,waterMat);
+      m.renderOrder=-1; m.onBeforeRender=grabBack; scene.add(m);
+    }
   }
   /* ---- the chasm breathes: mist rising out of it (cavefx.js) ---- */
   {
@@ -3111,59 +3085,103 @@ export function buildCave(){
     const stair={a0:Math.PI/2, dir:1, rc:R-0.58, rise:RISE, steps:STEPS, n:N};
     const g=new THREE.Group(); g.visible=false;
     const TOP=18;
+    /* pale stone where the daylight reaches it (a shade below zero lifts it), dusk at the foot */
+    const day=y=>{ const k=clamp((y-5)/12.5,0,1); return lerp(0.2,-0.3,k*k); };
     /* the bore is the cave's own rock, seen from inside and knocked out of
-       round — a smooth grey pipe with a picture of rock on it was the last
-       thing the level showed you */
+       round. Above the last ledge it draws in to a ragged hole off to one
+       side: what is up there is the open, not a lid */
+    const LIP={x:-0.42, z:0.30};
     {
-      const geo=new THREE.CylinderGeometry(R+0.05,R+0.3,TOP+2,44,18,true), P=geo.attributes.position;
+      const geo=new THREE.CylinderGeometry(R+0.05,R+0.3,TOP+2,40,26,true), P=geo.attributes.position, U=plainUV(geo).attributes.uv;
       for(let i=0;i<P.count;i++){
-        const x=P.getX(i), y=P.getY(i), z=P.getZ(i), a=Math.atan2(z,x);
-        const k=1+0.07*Math.sin(a*3+y*0.7)+0.05*Math.sin(a*5-y*1.3+1.1)+0.03*Math.sin(a*9+y*2.1);
-        P.setXYZ(i,x*k,y,z*k);
+        const x=P.getX(i), y=P.getY(i), z=P.getZ(i), a=Math.atan2(z,x), h=y+TOP/2-1;
+        let k=1+0.07*Math.sin(a*3+y*0.7)+0.05*Math.sin(a*5-y*1.3+1.1)+0.03*Math.sin(a*9+y*2.1);
+        const w=clamp((h-10.4)/1.6,0,1); k+=0.75*w*w*(3-2*w);   // it widens past where you climb to: the last shot drifts out over the stair
+        const c=clamp((h-13.6)/4.4,0,1), n=c*c*(3-2*c);
+        k=lerp(k,0.46+0.12*Math.sin(a*2+0.8)+0.07*Math.sin(a*3+2.4)+0.05*Math.sin(a*5+h*1.3)+0.05*(hash(Math.round(a*6.4)*3.1+Math.round(h*2)*1.7)-0.5),n);
+        P.setXYZ(i,x*k+LIP.x*n,y,z*k+LIP.z*n);
+        U.setXY(i,day(h)-0.7*n,0);
       }
       geo.computeVertexNormals();
-      const bore=new THREE.Mesh(plainUV(geo),rockInMat);
-      bore.position.set(pc.x,TOP/2-1,pc.z); g.add(bore);
+      const bore=new THREE.Mesh(geo,rockInMat);
+      bore.position.set(pc.x,TOP/2-1,pc.z); bore.renderOrder=-1; g.add(bore);   // ledges, then the bore, then the cave it hides
     }
-    /* the treads are slabs of that rock set into the wall on the spiral —
-       the ledges a chimney like this is climbed by. Their tops sit on the
-       heights caveGroundY walks (0.02 + i·rise/steps). */
+    /* the ledges: broken shelves of the bore's own rock, thick where they leave
+       the wall and thin at the lip. Each spans exactly the sector caveGroundY
+       calls its step, at that step's height (0.02 + i·rise/steps) */
     {
-      const S=rubbleShapes(), steps=[];
+      const acc=new QuadAcc(), SA=Math.PI*2/STEPS, NA=4, NR=4;
       for(let i=0;i<N;i++){
-        const th=stair.a0+i*(Math.PI*2/STEPS), ty=0.02+i*(RISE/STEPS);
-        const m=new THREE.Mesh(S[i%S.length]);
-        m.scale.set(0.72,0.19,0.44);
-        m.position.set(pc.x+Math.cos(th)*(stair.rc+0.1), ty-0.13, pc.z+Math.sin(th)*(stair.rc+0.1));
-        m.rotation.set(rand(-0.05,0.05),-th+rand(-0.08,0.08),rand(-0.04,0.04));
-        steps.push(m);
+        const j0=rand(-0.05,0.05), j1=rand(-0.08,0.08), j2=rand(-0.04,0.04);
+        const ty=0.02+i*(RISE/STEPS), rOut=ty<5? 2.3 : 2.7+1.4*clamp((ty-9.6)/1.6,0,1), top=[], bot=[];
+        for(let u=0;u<=NA;u++){
+          const e=Math.abs(u/NA*2-1), n=hash(i*7.31+u*2.17), a=stair.a0+(i+u/NA)*SA+(u===NA? 0.05:0)+(u===0? 0.03*n:0);
+          const rIn=0.94+0.20*n+0.14*e*e+j0*1.6;
+          top[u]=[]; bot[u]=[];
+          for(let v=0;v<=NR;v++){
+            const t=v/NR, r=lerp(rIn,rOut,t), m=hash(i*3.77+u*5.13+v*9.41)-0.5;
+            const x=pc.x+Math.cos(a)*r, z=pc.z+Math.sin(a)*r;
+            top[u][v]=[x,ty-(v===0? 0.035+0.02*n : 0.012*Math.abs(m)*2),z];
+            const rb=r+(v===0? 0.07+0.05*n : 0);
+            bot[u][v]=[pc.x+Math.cos(a+m*0.05)*rb,ty-0.13-j2-(0.40+j1)*Math.pow(t,1.4)*(1-0.35*e)-0.09*(m+0.5),pc.z+Math.sin(a+m*0.05)*rb];
+          }
+        }
+        const d=day(ty), T=[d,0.12], L=[d+0.12,0], S=[Math.min(0.55,d+0.42),0];
+        const q=(A,B,C,D,w,k0,k1)=>{ acc.triF(A,B,C,[k0,k0,k1],w); acc.triF(A,C,D,[k0,k1,k1],w); };
+        for(let u=0;u<NA;u++){
+          const am=stair.a0+(i+(u+0.5)/NA)*SA;
+          for(let v=0;v<NR;v++){
+            q(top[u][v],top[u+1][v],top[u+1][v+1],top[u][v+1],[0,1,0],T,T);
+            q(bot[u][v],bot[u+1][v],bot[u+1][v+1],bot[u][v+1],[-Math.cos(am)*0.4,-1,-Math.sin(am)*0.4],S,S);
+          }
+          q(top[u][0],top[u+1][0],bot[u+1][0],bot[u][0],[-Math.cos(am),0,-Math.sin(am)],T,L);
+        }
+        for(const[u,s]of[[0,-1],[NA,1]]){
+          const a=stair.a0+(i+u/NA)*SA, w=[-Math.sin(a)*s,0,Math.cos(a)*s];
+          for(let v=0;v<NR;v++) q(top[u][v],top[u][v+1],bot[u][v+1],bot[u][v],w,T,S);
+        }
       }
-      g.add(mergeStatic(steps,rockMat));
+      const m=acc.mesh(rockMat); smoothShade(m.geometry,0.72); m.renderOrder=-2; g.add(m);
     }
-    /* pale daylight-that-can't-be, pouring down the bore: a glow at the top,
-       a shaft of it, and dust turning in it (cavefx.js) */
-    const sky=new THREE.Mesh(new THREE.CircleGeometry(R+0.1,28),
-      new THREE.MeshBasicMaterial({color:0x9fb6be}));
-    sky.rotation.x=Math.PI/2; sky.position.set(pc.x,TOP+0.9,pc.z); g.add(sky);
+    /* daylight, or something like it: a pale hole, its glare in the damp air,
+       a leaning shaft that has no edge to see, and where that shaft lands */
+    const sky=new THREE.Mesh(new THREE.CircleGeometry(R+0.1,20),
+      new THREE.MeshBasicMaterial({color:0xd3e4ea}));
+    sky.rotation.x=Math.PI/2; sky.position.set(pc.x,TOP-0.1,pc.z); g.add(sky);
     const hazes=[];
-    [[15,0.22],[17,0.5]].forEach(([y,op])=>{
-      const m=new THREE.MeshBasicMaterial({color:0xb9c9ce, transparent:true, opacity:op,
-        depthWrite:false, side:THREE.DoubleSide});
-      const d=new THREE.Mesh(new THREE.CircleGeometry(R+0.02,28),m);
-      d.rotation.x=-Math.PI/2; d.position.set(pc.x,y,pc.z);
-      hazes.push({mat:m,baseOp:op}); g.add(d);
-    });
     {
-      const grad=makeCanvas(4,256,(c,w,h)=>{ const gr=c.createLinearGradient(0,0,0,h);
-        gr.addColorStop(0,"rgba(255,255,255,1)"); gr.addColorStop(0.35,"rgba(255,255,255,0.45)");
-        gr.addColorStop(1,"rgba(255,255,255,0)"); c.fillStyle=gr; c.fillRect(0,0,w,h); });
-      const m=new THREE.MeshBasicMaterial({map:grad, color:0xa9c3cc, transparent:true, opacity:0.16,
-        blending:THREE.AdditiveBlending, depthWrite:false, side:THREE.DoubleSide});
-      const shaft=new THREE.Mesh(new THREE.CylinderGeometry(R*0.55,R*0.85,TOP+0.5,24,1,true),m);
-      shaft.position.set(pc.x,TOP/2+0.6,pc.z); g.add(shaft);
-      hazes.push({mat:m,baseOp:0.16});
+      const m=new THREE.SpriteMaterial({map:HALO_TEX, color:0xb4cad2, transparent:true, opacity:0,
+        blending:THREE.AdditiveBlending, depthWrite:false});
+      const s=new THREE.Sprite(m); s.position.set(pc.x+LIP.x*0.7,TOP-2.6,pc.z+LIP.z*0.7); s.scale.setScalar(4.2);
+      g.add(s); hazes.push({mat:m,baseOp:0.45});
+      const f=new THREE.MeshBasicMaterial({map:HALO_TEX, color:0x9fbac4, transparent:true, opacity:0,
+        blending:THREE.AdditiveBlending, depthWrite:false});
+      const pool=new THREE.Mesh(new THREE.PlaneGeometry(2.8,2.6),f);
+      pool.rotation.x=-Math.PI/2; pool.position.set(pc.x+0.45,floorYAt(pc.x,pc.z)+0.03,pc.z-0.35);   // clear of the first ledges
+      g.add(pool); hazes.push({mat:f,baseOp:0.32});
     }
-    initShaftMotes(pc.x,pc.z,R*0.8,TOP);
+    {
+      const geo=new THREE.CylinderGeometry(0.5,1.05,1,28,10,true), P=geo.attributes.position;
+      for(let i=0;i<P.count;i++){
+        const t=P.getY(i)+0.5;                       // 0 on the floor, 1 at the hole
+        P.setXYZ(i,P.getX(i)+lerp(0.45,LIP.x,t),t*(TOP-0.3),P.getZ(i)+lerp(-0.35,LIP.z,t));
+      }
+      /* brightest through the middle and gone at its outline: a cylinder at
+         one opacity shows you the cylinder */
+      const m=new THREE.ShaderMaterial({uniforms:{uO:{value:0}, uC:{value:new THREE.Color(0xa9c3cc)}},
+        vertexShader:"varying vec3 vN; varying vec3 vP; varying vec2 vU; void main(){ vN=normalMatrix*normal; vec4 p=modelViewMatrix*vec4(position,1.0); vP=p.xyz; vU=uv; gl_Position=projectionMatrix*p; }",
+        fragmentShader:`uniform float uO; uniform vec3 uC; varying vec3 vN; varying vec3 vP; varying vec2 vU;
+void main(){
+  float f=abs(dot(normalize(vN),normalize(vP)));
+  float ray=0.72+0.28*sin(vU.x*37.7+1.0)*sin(vU.x*62.83+2.0);
+  float a=f*f*ray*(0.42+0.58*vU.y*vU.y)*smoothstep(0.0,0.06,vU.y)*smoothstep(0.4,2.0,-vP.z);
+  gl_FragColor=vec4(uC,a*uO);
+}`,
+        transparent:true, blending:THREE.AdditiveBlending, depthWrite:false, side:THREE.DoubleSide});
+      const shaft=new THREE.Mesh(geo,m); shaft.position.set(pc.x,0.02,pc.z); g.add(shaft);
+      hazes.push({mat:m,baseOp:0.62});
+    }
+    initShaftMotes(pc.x,pc.z,R*0.62,TOP-2);
     scene.add(g);
     /* its lights live in the scene from build, dark — the reveal must never
        change the light count (the v2.6 shader-recompile lesson) */
@@ -3621,22 +3639,12 @@ export function updateCave(dt){
     fis.revealT=Math.min(6,(fis.revealT||0)+dt);
     const k=clamp(fis.revealT/4,0,1);
     for(const rec of fis.lights) rec.l.intensity=rec.I*k*(0.92+0.08*Math.sin(tN*0.6));
-    for(const hz of fis.hazes) hz.mat.opacity=hz.baseOp*k*(1+0.08*Math.sin(tN*0.5));
+    for(const hz of fis.hazes){
+      const o=hz.baseOp*k*(1+0.08*Math.sin(tN*0.5));
+      if(hz.mat.uniforms) hz.mat.uniforms.uO.value=o; else hz.mat.opacity=o;
+    }
   }
-  /* water: the surface slides one way, the caustic net on the bed slides
-     slower and off-heading. Neither of them alone reads as depth — the
-     PARALLAX between the two is the whole effect. */
-  if(CAVE.waterMat){
-    CAVE.waterMat.opacity=0.60+0.045*Math.sin(tN*0.7);
-    CAVE.waterMat.userData.U.uWT.value=tN;
-    const m=CAVE.waterMat.map;
-    if(m){ m.offset.x=(tN*0.030)%1; m.offset.y=(tN*0.019)%1; }
-  }
-  if(CAVE.causticMat){
-    CAVE.causticMat.opacity=0.83+0.05*Math.sin(tN*0.51+1.2);
-    const m=CAVE.causticMat.map;
-    if(m){ m.offset.x=(tN*0.013)%1; m.offset.y=(tN*0.0072)%1; }
-  }
+  WATER_U.uWT.value=tN%4096;
   /* the stream's voice, by distance */
   if(AU.cave&&AU.cave.streamGain&&AU.ctx){
     let best=1e9;

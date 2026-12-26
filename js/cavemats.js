@@ -335,14 +335,19 @@ function normalOf(H,size,tile,relief){
   return bakeTexture(size,NORMAL_BODY,{uniforms:{uH:H, uNrm:new THREE.Vector2(relief/tile,1/size)}, drop:H.bakeRT&&H});
 }
 
-/* ripples for the stream: capillary wavelets over a slower swell, tiling in
-   1.5m; the water shader drifts two copies of it past each other */
+/* ripples for the stream: capillary wavelets over a slower swell. The normal
+   rides in rgb; alpha carries the caustic net, bright lines round dark cells
+   piling up where they cross — the shader keeps the darker of two copies of
+   it, which is what makes the net swim */
 const RIPPLE_GLSL=`
 vec4 OUT(vec2 uv,float m){
   float h=fbm4(uv*6.0,vec2(6.0))*0.5+fbm3(uv*14.0+3.1,vec2(14.0))*0.35;
   vec3 c=cell(uv*10.0,vec2(10.0));
   h+=0.18*smoothstep(0.0,0.6,c.x);
-  return vec4(h,1.0,0.0,1.0);
+  vec2 w=vec2(fbm3(uv*4.0+7.3,vec2(4.0)),fbm3(uv*4.0+1.9,vec2(4.0)));
+  vec3 k=cell(uv*6.0+w*1.3,vec2(6.0));
+  float net=exp(-(k.y-k.x)*7.0)*(0.65+0.7*smoothstep(0.35,0.9,k.x));
+  return vec4(h,clamp(net,0.0,1.0),0.0,1.0);
 }`;
 let RIPPLE=null;
 export function rippleNormals(){

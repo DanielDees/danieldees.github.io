@@ -3,7 +3,7 @@
    see. Now every hanging formation is catalogued as it is built (its tip),
    the drip scheduler picks one near you, and the sound belongs to a drop:
    a bead of water swells on the tip, lets go, falls as a glinting streak,
-   and lands — a ripple ring spreading on the floor or the stream, a few
+   and lands — rings spreading over the stream, a wet flash on stone, a few
    droplets kicked up — and the plink plays from where it landed, panned and
    attenuated, when it lands.
 
@@ -27,6 +27,26 @@ const ringMat=new THREE.MeshBasicMaterial({color:0x9fc0c8, transparent:true, opa
   blending:THREE.AdditiveBlending, depthWrite:false, side:THREE.DoubleSide});
 markShared(beadMat,fallMat);
 const BEAD=markShared(new THREE.SphereGeometry(1,8,6));
+
+/* where the stream's surface was last broken — x, z, age, strength — read
+   straight by the water's shader (cave.js) */
+export const WATER_RINGS=[0,1,2,3,4,5].map(()=>new THREE.Vector4(0,0,0,0));
+const RING_LIFE=2.6;
+let ringI=0;
+export function breakWater(x,z,k){
+  const r=WATER_RINGS[ringI++%WATER_RINGS.length]; r.set(x,z,0,k); r.k=k;
+}
+const WADE={x:0,z:0,side:1};
+function updateRings(dt){
+  for(const r of WATER_RINGS) if(r.w>0){ r.z+=dt; r.w=r.z<RING_LIFE? r.k*Math.pow(1-r.z/RING_LIFE,1.6) : 0; }
+  /* a wading foot breaks it too, left and right of the way you are going */
+  const x=STATE.pos.x, z=STATE.pos.z, dx=x-WADE.x, dz=z-WADE.z, d=Math.hypot(dx,dz);
+  if(d<0.62) return;
+  WADE.x=x; WADE.z=z;
+  if(d>3||!W.waterAt||!W.waterAt(x,z)||STATE.y>0.3) return;
+  WADE.side*=-1;
+  breakWater(x+dx/d*0.4-dz/d*0.16*WADE.side,z+dz/d*0.4+dx/d*0.16*WADE.side,0.8);
+}
 
 const W={tips:[], drops:null, dropArr:[], rings:[], floorAt:null, waterAt:null};
 const _o=new THREE.Object3D();
@@ -72,7 +92,7 @@ export function initDrips(tips,floorAt,waterAt){
   for(let i=0;i<N_DROP;i++){ W.dropArr.push({on:false}); park(i); }
   W.drops.instanceMatrix.needsUpdate=true;
   scene.add(W.drops);
-  /* ripple rings, parked invisible (a hidden mesh costs no draw) */
+  /* the flash of a drop on stone, parked invisible (a hidden mesh costs no draw) */
   W.rings=[];
   const rg=new THREE.RingGeometry(0.8,1,28);
   rg.rotateX(-Math.PI/2);
@@ -102,10 +122,11 @@ export function releaseDrip(){
   return true;
 }
 function splash(d){
-  const ring=W.rings.find(r=>!r.on);
+  if(d.water) breakWater(d.x,d.z,0.75);
+  const ring=!d.water&&W.rings.find(r=>!r.on);
   if(ring){
-    ring.on=true; ring.t=0; ring.water=d.water;
-    ring.m.position.set(d.x,d.ground+(d.water?0.012:0.006),d.z);
+    ring.on=true; ring.t=0;
+    ring.m.position.set(d.x,d.ground+0.006,d.z);
     ring.m.visible=true;
   }
   for(let k=0;k<(d.water?4:3);k++){
@@ -122,6 +143,7 @@ function splash(d){
 }
 export function updateDrips(dt){
   if(!W.drops) return;
+  updateRings(dt);
   let dirty=false;
   W.dropArr.forEach((d,i)=>{
     if(!d.on) return;
@@ -144,11 +166,11 @@ export function updateDrips(dt){
   for(const r of W.rings){
     if(!r.on) continue;
     r.t+=dt;
-    const k=r.t/(r.water? 1.3:0.7);
+    const k=r.t/0.3;                              // on stone it is a wet flash, not a ripple
     if(k>=1){ r.on=false; r.m.visible=false; continue; }
-    const s=0.03+k*(r.water? 0.42:0.22);
+    const s=0.02+k*0.09;
     r.m.scale.set(s,1,s);
-    r.m.material.opacity=Math.pow(1-k,1.5)*(r.water? 0.55:0.4);
+    r.m.material.opacity=Math.pow(1-k,1.5)*0.5;
   }
 }
 
