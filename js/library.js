@@ -17,7 +17,7 @@ import { rand, clamp, lerp, srand, hash } from "./utils.js";
 import { CELL } from "./map.js";
 import { STATE } from "./state.js";
 import { scene, camera, renderer, lights, hemi, amb, makeLightRecord, markShared, mergeStatic, freezeStaticScene, batchStatic, tubeTex } from "./scene.js";
-import { makeCanvas, texFor, texLibWall, texLibCarpet, texLibCarpetBump, texLibCeil, texShelfWood, texDeskWood,
+import { makeCanvas, texFor, texLibWall, texLibCarpet, texLibCeil, texShelfWood, texDeskWood,
          texCaveRock, texGalv, texBeige, makeKeyboardTexture, KB_LAYOUT, makeFloppyTexture,
          makeCrackTexture, makeEndTextTexture, makePosterTexture, makeArtTexture,
          makeWrapTexture, texStretchFilm, FILM_BANDS, texTape, texCartPaint, texMannequin,
@@ -27,6 +27,7 @@ import { makeCanvas, texFor, texLibWall, texLibCarpet, texLibCarpetBump, texLibC
          texCork, texGhost, texClockFace, makePlaqueAtlas, texExitSign, texStaffSign,
          texWetFloor, makeCatalogTexture, CATALOG_COLS, CATALOG_ROWS, texPaperSheets, PAPER_UV,
          texShaftMasonry, texShaftMasonryBump, texSpoil, texSlabSection } from "./textures.js";
+import { texLibTrough } from "./textures.js";
 import { makeElevator, ELEV, addInteractable } from "./props.js";
 import { makeDustSystem, makeDebris } from "./particles.js";
 import { sfxLightsOut, escalateLibraryAmbience, sfxComputerBoot, sfxComputerStatic } from "./audio.js";
@@ -356,11 +357,17 @@ function genLibrary(){
    A rotated CLONE fixes it for nothing: the same image, u and v swapped,
    so horizontal members get grain that runs the way they were cut. */
 const grainH=t=>{ const c=t.clone(); c.center.set(0.5,0.5); c.rotation=Math.PI/2; c.needsUpdate=true; return c; };
-const texShelfWoodH=grainH(texShelfWood), texDeskWoodH=grainH(texDeskWood);
-const shelfMat=new THREE.MeshPhongMaterial({map:texShelfWood, specular:0x16100a, shininess:8});
-const deskMat =new THREE.MeshPhongMaterial({map:texDeskWood,  specular:0x1c1408, shininess:12});
-const shelfMatH=new THREE.MeshPhongMaterial({map:texShelfWoodH, specular:0x16100a, shininess:8});
-const deskMatH =new THREE.MeshPhongMaterial({map:texDeskWoodH,  specular:0x1c1408, shininess:12});
+const texDeskWoodH=grainH(texDeskWood);
+/* satin varnish over open grain: the wood is its own relief, so a lamp's
+   highlight breaks up along the figure instead of lying on it as one disc */
+const woodMat=(t,color,specular,shininess)=>new THREE.MeshPhongMaterial({map:t, bumpMap:t, bumpScale:0.0022, color, specular, shininess});
+const shelfMat=woodMat(texShelfWood,0xffffff,0x2a2118,22);
+/* faces turned from the light: a deeper stain, and no highlight to break up */
+const shelfMatIn=new THREE.MeshPhongMaterial({map:texShelfWood, color:0xa0917f, specular:0x120e0a, shininess:10});
+const deskMat =woodMat(texDeskWood,0xffffff,0x2b2116,24);
+const deskMatH=woodMat(texDeskWoodH,0xffffff,0x2b2116,24);
+const ANI_LIB=Math.min(4,renderer.capabilities.getMaxAnisotropy());
+for(const t of[texLibCarpet,texLibWall,texShelfWood,texDeskWood,texDeskWoodH]) t.anisotropy=ANI_LIB;
 /* every wooden member is a box with world-scaled UVs — one grain density
    across the whole building, whatever the member's size */
 const woodBox=(w,h,d,x,y,z,m)=>{
@@ -383,6 +390,120 @@ function taperBox(w,h,d,k,axis){
   }
   g.computeVertexNormals();
   return g;
+}
+/* ---- joinery ----
+   Every fixed wooden thing in the building is drawn quad by quad into one of
+   these rather than stacked out of boxes: a moulding is a PROFILE run along a
+   length, which is what puts a rounded nosing and a shadow line on a board
+   for fewer triangles than boxes suggesting them would take, and only the
+   faces somebody can see are made. The grain is laid by the face itself: v
+   runs along `grain` (0 x · 1 y · 2 z) at one density everywhere, and `seed`
+   slides each member to its own stretch of the timber, so no two boards in a
+   top are cut from the same place. */
+class Joiner{
+  constructor(tile=0.9){ this.p=[]; this.n=[]; this.t=[]; this.i=[]; this.tile=tile; this.m=null; this.k=0; }
+  /* four corners, counter-clockwise from the front; `ns` gives each its own normal */
+  quad(a,b,c,d,grain,seed=0,ns=null){
+    const ux=b[0]-a[0],uy=b[1]-a[1],uz=b[2]-a[2], vx=d[0]-a[0],vy=d[1]-a[1],vz=d[2]-a[2];
+    let nx=uy*vz-uz*vy, ny=uz*vx-ux*vz, nz=ux*vy-uy*vx; const l=Math.hypot(nx,ny,nz)||1; nx/=l; ny/=l; nz/=l;
+    const n=[nx,ny,nz], g=Math.abs(n[grain])>0.9? (grain+1)%3 : grain, e=[0,0,0]; e[g]=1;
+    /* across the grain: n × e */
+    const w=[ny*e[2]-nz*e[1], nz*e[0]-nx*e[2], nx*e[1]-ny*e[0]], T=this.tile, ou=hash(seed*1.7+0.3), ov=hash(seed*3.1+0.7);
+    const o=this.p.length/3, Q=[a,b,c,d];
+    for(let k=0;k<4;k++){
+      const q=Q[k]; let N=ns?ns[k]:n;
+      this.t.push((q[0]*w[0]+q[1]*w[1]+q[2]*w[2])/T+ou, q[g]/T+ov);
+      if(this.m){ _jv.set(q[0],q[1],q[2]).applyMatrix4(this.m); this.p.push(_jv.x,_jv.y,_jv.z);
+                  _jv.set(N[0],N[1],N[2]).transformDirection(this.m); this.n.push(_jv.x,_jv.y,_jv.z); }
+      else { this.p.push(q[0],q[1],q[2]); this.n.push(N[0],N[1],N[2]); }
+    }
+    this.i.push(o,o+1,o+2,o,o+2,o+3);
+  }
+  /* a box, less the faces named in `skip` ("+y-y…") */
+  box(w,h,d,x,y,z,grain,seed=0,skip=""){
+    const X0=x-w/2,X1=x+w/2,Y0=y-h/2,Y1=y+h/2,Z0=z-d/2,Z1=z+d/2, f=(s,...q)=>{ if(!skip.includes(s)) this.quad(...q,grain,seed); };
+    f("+z",[X0,Y0,Z1],[X1,Y0,Z1],[X1,Y1,Z1],[X0,Y1,Z1]);
+    f("-z",[X1,Y0,Z0],[X0,Y0,Z0],[X0,Y1,Z0],[X1,Y1,Z0]);
+    f("+x",[X1,Y0,Z1],[X1,Y0,Z0],[X1,Y1,Z0],[X1,Y1,Z1]);
+    f("-x",[X0,Y0,Z0],[X0,Y0,Z1],[X0,Y1,Z1],[X0,Y1,Z0]);
+    f("+y",[X0,Y1,Z1],[X1,Y1,Z1],[X1,Y1,Z0],[X0,Y1,Z0]);
+    f("-y",[X0,Y0,Z0],[X1,Y0,Z0],[X1,Y0,Z1],[X0,Y0,Z1]);
+  }
+  /* a profile [[out,y]…], read bottom to top, run round a hx×hz rectangle and
+     mitred at the corners (read top to bottom it faces inward). `o`: cx, cz,
+     sides (of "nsew"; n is −z), ch (a chamfered corner), up (grain vertical, as any tall face is anyway), seed */
+  ring(hx,hz,prof,o={}){
+    const cx=o.cx||0, cz=o.cz||0, sides=o.sides||"nsew", ch=o.ch||0, N=profNormals(prof);
+    for(let k=0;k<prof.length-1;k++){
+      const [f0,y0]=prof[k],[f1,y1]=prof[k+1], A=N[k][0], B=N[k][1];
+      const x0=hx+f0,x1=hx+f1,z0=hz+f0,z1=hz+f1, up=o.up||y1-y0>0.4, sd=(o.seed||0)+(up?0:k*0.37);
+      const side=(sx,sz)=>{                                     // outward direction of this side
+        const along=sz? 0 : 2, h0=sz? x0-ch : z0-ch, h1=sz? x1-ch : z1-ch, d0=sz? z0 : x0, d1=sz? z1 : x1;
+        const P=(t,d,y)=> sz? [cx+t*sz,y,cz+d*sz] : [cx+d*sx,y,cz-t*sx];
+        const M=q=> sz? [0,q[1],q[0]*sz] : [q[0]*sx,q[1],0];
+        this.quad(P(-h0,d0,y0),P(h0,d0,y0),P(h1,d1,y1),P(-h1,d1,y1),up?1:along,sd,[M(A),M(A),M(B),M(B)]);
+      };
+      if(sides.includes("s")) side(0,1);
+      if(sides.includes("n")) side(0,-1);
+      if(sides.includes("e")) side(1,0);
+      if(sides.includes("w")) side(-1,0);
+      if(ch) for(const[sx,sz]of[[1,1],[1,-1],[-1,-1],[-1,1]]){
+        const p=(x,z,a,y)=>a? [cx+sx*x,y,cz+sz*(z-ch)] : [cx+sx*(x-ch),y,cz+sz*z], f=sx*sz>0;
+        this.quad(p(x0,z0,f?0:1,y0),p(x0,z0,f?1:0,y0),p(x1,z1,f?1:0,y1),p(x1,z1,f?0:1,y1),1,sd);
+      }
+    }
+  }
+  /* the same profile run straight along x from a to b, its back at z=0 */
+  strip(a,b,prof,seed=0,ends=""){
+    const N=profNormals(prof);
+    for(let k=0;k<prof.length-1;k++){
+      const [z0,y0]=prof[k],[z1,y1]=prof[k+1], A=[0,N[k][0][1],N[k][0][0]], B=[0,N[k][1][1],N[k][1][0]];
+      this.quad([a,y0,z0],[b,y0,z0],[b,y1,z1],[a,y1,z1],0,seed+k*0.37,[A,A,B,B]);
+      if(ends.includes("b")) this.quad([b,y0,z0],[b,y0,0],[b,y1,0],[b,y1,z1],1,seed);
+      if(ends.includes("a")) this.quad([a,y0,0],[a,y0,z0],[a,y1,z1],[a,y1,0],1,seed);
+    }
+  }
+  /* a framed panel in a wall-like plane: `lev` steps [inset, height] inward
+     from a w×h opening centred on O, `face` maps (u,v,height) to the group.
+     The last step closes with the field unless `open` */
+  panel(w,h,lev,face,seed=0,open=false,up=1){
+    const c=k=>{ const [q,z]=lev[k], x=w/2-q, y=h/2-q; return [face(-x,-y,z),face(x,-y,z),face(x,y,z),face(-x,y,z)]; };
+    const ax=(a,b)=>{ let g=0,m=-1; for(let k=0;k<3;k++){ const d=Math.abs(a[k]-b[k]); if(d>m){ m=d; g=k; } } return g; };
+    let A=c(0);
+    for(let k=0;k<lev.length-1;k++){
+      const B=c(k+1);
+      for(let j=0;j<4;j++){ const n=(j+1)%4; this.quad(A[j],A[n],B[n],B[j],ax(A[j],A[n]),seed+j*0.61); }
+      A=B;
+    }
+    if(!open) this.quad(A[0],A[1],A[2],A[3],up,seed+2.3);
+  }
+  /* a round bar between two points, open-ended, smooth */
+  rod(a,b,r,sides,r1=r){
+    const d=_jv.set(b[0]-a[0],b[1]-a[1],b[2]-a[2]).normalize().toArray(), g=Math.abs(d[1])>0.9? 1 : Math.abs(d[0])>=Math.abs(d[2])? 0 : 2;
+    const h=g===1? [1,0,0] : [0,1,0];
+    const e=[d[1]*h[2]-d[2]*h[1], d[2]*h[0]-d[0]*h[2], d[0]*h[1]-d[1]*h[0]], el=Math.hypot(...e); e[0]/=el; e[1]/=el; e[2]/=el;
+    const f=[d[1]*e[2]-d[2]*e[1], d[2]*e[0]-d[0]*e[2], d[0]*e[1]-d[1]*e[0]];
+    const N=k=>{ const t=k/sides*Math.PI*2, c=Math.cos(t), s=Math.sin(t); return [e[0]*c+f[0]*s, e[1]*c+f[1]*s, e[2]*c+f[2]*s]; };
+    const P=(o,n,q)=>[o[0]+n[0]*q,o[1]+n[1]*q,o[2]+n[2]*q];
+    for(let k=0;k<sides;k++){ const n0=N(k), n1=N(k+1); this.quad(P(a,n0,r),P(a,n1,r),P(b,n1,r1),P(b,n0,r1),g,k*0.2,[n0,n1,n1,n0]); }
+  }
+  mesh(mat){
+    const g=new THREE.BufferGeometry();
+    g.setAttribute("position",new THREE.Float32BufferAttribute(this.p,3));
+    g.setAttribute("normal",new THREE.Float32BufferAttribute(this.n,3));
+    g.setAttribute("uv",new THREE.Float32BufferAttribute(this.t,2));
+    g.setIndex(this.i);
+    return new THREE.Mesh(g,mat);
+  }
+}
+const _jv=new THREE.Vector3();
+/* per segment, the normal [out,y] at each of its two ends: averaged across a
+   shallow joint so a curve shades round, left hard at an arris */
+function profNormals(prof){
+  const S=[];
+  for(let k=0;k<prof.length-1;k++){ const a=prof[k+1][1]-prof[k][1], b=prof[k][0]-prof[k+1][0], l=Math.hypot(a,b)||1; S.push([a/l,b/l]); }
+  const mix=(p,q)=>{ if(!p||!q||p[0]*q[0]+p[1]*q[1]<0.55) return null; const x=p[0]+q[0], y=p[1]+q[1], l=Math.hypot(x,y); return [x/l,y/l]; };
+  return S.map((s,k)=>[mix(S[k-1],s)||s, mix(s,S[k+1])||s]);
 }
 const darkMetalMat=new THREE.MeshPhongMaterial({color:0x474b50, specular:0x303336, shininess:36});
 const beigePlastic=new THREE.MeshPhongMaterial({map:texBeige, specular:0x2a2822, shininess:18});
@@ -910,44 +1031,61 @@ function placeAccent(g,sx,yTop,sz){
   }
 }
 
-function makeShelfRun(run){
-  /* one continuous double-sided open stack: uprights at every cell seam,
-     boards spanning the whole run — and, as of v2.1.0, properly stocked:
-     row after row of spines with gaps, strays and library clutter between.
-     v3.1: it is joinery now rather than five slabs. A plinth it stands on,
-     a crown rail across the top, a lipped front edge on every board (that
-     shadow line under the lip is most of what tells your eye a shelf is a
-     shelf), and a brass card holder on each end. The whole carcass merges
-     to THREE draws — grain-along, grain-up, and the brass — where the five
-     bare slabs alone used to cost ten. */
-  const g=new THREE.Group();
-  const len=run.cells.length*CELL, H=SHELF_H, D=SHELF_D;
-  const along=[], upright=[], brass=[];
-  for(const by of BOARD_Y){
-    along.push(woodBox(len,0.055,D, 0,by,0));
-    /* the front lip, both faces — proud of the board and a touch deeper */
-    for(const s of[-1,1]) along.push(woodBox(len,0.075,0.022, 0,by-0.006,s*(D/2-0.011)));
+/* the stack's mouldings, as [proud of the board's edge, y]. Nothing here may
+   pass +0.02: that is the face of the collision slab */
+const NOSING=[[-0.03,-0.0275],[-0.03,-0.050],[-0.006,-0.044],[0.004,-0.030],[0.006,-0.004],[0,0.018],[-0.012,0.0275]];
+const PLINTH=[[0.020,0],[0.020,0.078],[0.016,0.092],[0.007,0.100],[0.004,0.112],[-0.012,0.1275]];
+const CORNICE=[[-0.020,1.772],[0.002,1.772],[0.002,1.800],[-0.006,1.806],[-0.006,1.846],[0.001,1.856],[0.013,1.872],[0.020,1.880],[0.020,1.902],[0.012,1.910]];
+function shelfCarcass(run,backed){
+  /* a double-sided open stack: a plinth and a cornice mitred right round it,
+     boards with a rounded nosing, a chamfered stile standing over the board
+     ends at every cell seam, and a framed end with two raised panels. The
+     faces that look into the dark (undersides, back, partitions) wear the
+     deeper stain, which is what gives the bays depth under one lamp. */
+  const g=new THREE.Group(), n=run.cells.length, len=n*CELL, H=SHELF_H, D=SHELF_D, J=new Joiner(), I=new Joiner();
+  const hx=len/2, hz=D/2, sd=run.cells[0].x*7.3+run.cells[0].y*3.1;
+  BOARD_Y.forEach((by,lv)=>{
+    const top=lv===4;
+    if(!top) for(const s of[-1,1]) for(let i=0;i<n;i++){           // each bay's boards are its own timber
+      const x0=-hx+i*CELL, x1=x0+CELL, a=s>0?0:-hz, b=s>0?hz:0;
+      J.quad([x0,by+0.0275,b-(s>0?0.012:0)],[x1,by+0.0275,b-(s>0?0.012:0)],[x1,by+0.0275,a+(s<0?0.012:0)],[x0,by+0.0275,a+(s<0?0.012:0)],0,sd+lv*1.3+i*2.1+s);
+    }
+    if(lv>0) I.quad([-hx,by-0.0275,-hz],[hx,by-0.0275,-hz],[hx,by-0.0275,hz],[-hx,by-0.0275,hz],0,sd+lv);
+    if(lv>0&&!top) J.ring(hx,hz,NOSING.map(([o,y])=>[o,by+y]),{sides:"ns",seed:sd+lv*2.7});
+  });
+  /* the seams: a partition across the stack, and the stile over its edge */
+  for(let i=0;i<=n;i++){
+    const x=-hx+i*CELL, w=0.045, z=hz+0.013, c=0.010, y0=0.11, y1=1.79;
+    if(i>0) I.quad([x-0.02,y0,-hz],[x-0.02,y0,hz],[x-0.02,y1,hz],[x-0.02,y1,-hz],1,sd+i);
+    if(i<n) I.quad([x+0.02,y0,hz],[x+0.02,y0,-hz],[x+0.02,y1,-hz],[x+0.02,y1,hz],1,sd+i+0.5);
+    for(const s of[-1,1]){
+      const P=(u,y,q)=>[x+u*s,y,q*s], S=(u0,q0,u1,q1,k)=>J.quad(P(u0,y0,q0),P(u1,y0,q1),P(u1,y1,q1),P(u0,y1,q0),1,sd+i*1.9+s+k);
+      S(-w,hz-0.03,-w,z-c,0); S(-w,z-c,-w+c,z,0); S(-w+c,z,w-c,z,0); S(w-c,z,w,z-c,0); S(w,z-c,w,hz-0.03,0);
+    }
   }
-  for(let i=0;i<=run.cells.length;i++)
-    upright.push(woodBox(0.09,H,D, -len/2+i*CELL,H/2,0));
-  if(Math.random()<0.75)                       // a thin centre back panel, most runs
-    along.push(woodBox(len,H-0.2,0.04, 0,H/2,0));
-  /* plinth and crown are held flush with the collision slab (SHELF_D/2 +
-     0.02) — anything proud of that is something you can walk your face
-     through */
-  along.push(woodBox(len+0.05,0.10,D+0.04, 0,0.05,0));        // plinth
-  along.push(woodBox(len+0.06,0.07,D+0.04, 0,H+0.035,0));     // crown rail
+  if(backed) for(const s of[-1,1]) I.quad([-hx*s,0.1,0.02*s],[hx*s,0.1,0.02*s],[hx*s,H-0.03,0.02*s],[-hx*s,H-0.03,0.02*s],0,sd+s);
+  J.ring(hx+0.012,hz,PLINTH,{seed:sd}); J.ring(hx+0.028,hz,CORNICE,{seed:sd+4});
+  J.quad([-hx-0.04,1.910,hz+0.012],[hx+0.04,1.910,hz+0.012],[hx+0.04,1.910,-hz-0.012],[-hx-0.04,1.910,-hz-0.012],0,sd+5);
+  /* the ends: rails and stiles round two raised panels */
+  for(const s of[-1,1]){
+    const X=hx+0.045, F=(u,v,q)=>[s*(X-0.026+q),v,-s*u], y0=0.11, y1=1.79, st=0.10, W=hz+0.003, M=1.06, R=0.045;
+    const flat=(u0,u1,v0,v1,gr,k)=>J.quad(F(u0,v0,0.026),F(u1,v0,0.026),F(u1,v1,0.026),F(u0,v1,0.026),gr,sd+k+s);
+    flat(-W,-W+st,y0,y1,1,0.2); flat(W-st,W,y0,y1,1,0.4);
+    for(const[a,b]of[[y0,0.25],[M-R,M+R],[1.70,y1]]) flat(-W+st,W-st,a,b,2,a);
+    for(const[a,b]of[[0.25,M-R],[M+R,1.70]])
+      J.panel(2*(W-st),b-a,[[0,0.026],[0.012,0.010],[0.024,0.006],[0.075,0.020]],(u,v,q)=>F(u,v+(a+b)/2,q),sd+a*5+s);
+  }
+  g.add(J.mesh(shelfMat),I.mesh(shelfMatIn));
   /* the card holders: what shelf this is, if anyone still filed by it */
-  for(const s of[-1,1])for(const f of[-1,1]){
-    const p=new THREE.Mesh(new THREE.BoxGeometry(0.075,0.05,0.006));
-    p.position.set(s*(len/2-0.045),1.34,f*(D/2+0.004));
-    brass.push(p);
-  }
-  for(const arr of[[along,shelfMatH],[upright,shelfMat],[brass,accentBrass]]){
-    if(!arr[0].length) continue;
-    g.add(mergeStatic(arr[0],arr[1]));
-    for(const m of arr[0]) m.geometry.dispose();
-  }
+  const B=new Joiner();
+  for(const s of[-1,1])for(const f of[-1,1]) B.box(0.062,0.05,0.006, s*len/2,1.34,f*(D/2+0.015),0,0,f>0?"-z":"+z");
+  g.add(B.mesh(accentBrass));
+  return g;
+}
+function makeShelfRun(run){
+  /* the carcass (shelfCarcass), stocked: rows of spines with gaps, strays
+     and library clutter between. Most runs carry a centre back panel. */
+  const g=shelfCarcass(run,Math.random()<0.75), len=run.cells.length*CELL, H=SHELF_H, D=SHELF_D;
   /* ---- the books ----
      Thinned out, not stripped: every board keeps 0–20 volumes (≈8 on
      average) in small arrangements — lone survivors, short rows, a leaner,
@@ -1076,12 +1214,19 @@ function makeShelfRun(run){
     if(!claim(occ,x-0.18,x+0.18)) continue;
     placeAccent(g,x,yTop,s*0.20+rand(-0.03,0.03));
   }
-  /* temporal decay: a collapsed board leaning inside the frame */
+  /* temporal decay: a board off its cleats, one end down on the plinth, in
+     a bottom bay the books left bare (disks never lie that low) */
   if(Math.random()<0.30){
-    const fall=new THREE.Mesh(new THREE.BoxGeometry(CELL*0.9,0.05,D*0.9),shelfMat);
-    fall.position.set(rand(-len/2+2,len/2-2),0.5,0);
-    fall.rotation.z=0.36+Math.random()*0.2; fall.rotation.y=(Math.random()-0.5)*0.2;
-    g.add(fall);
+    const want=rand(-len/2+2,len/2-2), tilt=0.075+Math.random()*0.02, yaw=(Math.random()-0.5)*0.03, B=CELL*0.86;
+    const bare=run.cells.map((c,i)=>-len/2+(i+0.5)*CELL)
+      .filter(x=>[1,-1].every(s=>!occAt(s,0).some(([a,b])=>a<x+B/2&&b>x-B/2)))
+      .sort((a,b)=>Math.abs(a-want)-Math.abs(b-want));
+    if(bare.length){
+      const J=new Joiner(); J.box(B,0.05,D*0.42, 0,0,D*0.26,0,want);
+      const fall=J.mesh(shelfMat);
+      fall.position.set(bare[0],BOARD_TOP(0)+0.03+B/2*Math.sin(tilt),0);
+      fall.rotation.set(0,yaw,tilt); g.add(fall);
+    }
   }
   /* world placement: centre of the run */
   const a=run.cells[0], b=run.cells[run.cells.length-1];
@@ -1091,87 +1236,89 @@ function makeShelfRun(run){
   return g;
 }
 /* a heavy reading table: just tall enough, easily wide and long enough to
-   crouch under. Now built like one — a plank top with real board seams and
-   a bullnose edge band, a deep apron all four sides carrying a bead, and
-   square legs that taper to a chamfered foot.
+   crouch under: a boarded top in a rounded border, a deep apron carrying a
+   bead, and chamfered legs that taper to a spade foot.
    NOTHING GOES UNDER IT. The obvious next move is stretchers between the
    legs, and it is wrong: a table cell is passable to a crouched player and
    the collision island is a plain 3.1m square, so a bar down at shin height
    is a bar you crawl straight through while hiding under the only cover in
    the room. The apron carries the visual weight instead. */
 const TABLE_W=3.6, TABLE_D=3.0, TABLE_Y=1.3;
+const TABLE_EDGE=[[-0.09,1.255],[0.012,1.255],[0.027,1.267],[0.032,1.288],[0.027,1.314],[0.012,1.332],[-0.004,1.3375],[-0.075,1.3375]];
+const TABLE_APRON=[[-0.03,1.041],[0,1.041],[0.009,1.050],[0.009,1.062],[0,1.071],[0,1.26]];
+const TABLE_LEG=[[-0.024,0],[-0.016,0.022],[-0.016,0.10],[-0.030,0.118],[-0.002,1.005],[0.004,1.012],[0.004,1.028],[0,1.036],[0,1.255]];
 function makeTable(){
-  const g=new THREE.Group();
-  const flat=[], upright=[];
-  /* the top, as five boards with the seams showing */
-  const nb=5, bw=TABLE_D/nb;
-  for(let i=0;i<nb;i++)
-    flat.push(woodBox(TABLE_W,0.075,bw-0.008, 0,TABLE_Y,-TABLE_D/2+bw*(i+0.5)));
-  /* bullnose band around the whole edge, proud of the boards */
-  flat.push(woodBox(TABLE_W+0.05,0.095,0.055, 0,TABLE_Y-0.004, TABLE_D/2+0.005));
-  flat.push(woodBox(TABLE_W+0.05,0.095,0.055, 0,TABLE_Y-0.004,-TABLE_D/2-0.005));
-  for(const s of[-1,1]){
-    flat.push(woodBox(0.055,0.095,TABLE_D+0.05, s*(TABLE_W/2+0.005),TABLE_Y-0.004,0));
-    /* the apron, and the bead that catches the light along its bottom edge */
-    flat.push(woodBox(0.055,0.19,TABLE_D-0.30, s*(TABLE_W/2-0.09),TABLE_Y-0.15,0));
-    flat.push(woodBox(0.075,0.028,TABLE_D-0.30, s*(TABLE_W/2-0.09),TABLE_Y-0.245,0));
-    flat.push(woodBox(TABLE_W-0.34,0.19,0.055, 0,TABLE_Y-0.15,s*(TABLE_D/2-0.09)));
-    flat.push(woodBox(TABLE_W-0.34,0.028,0.075, 0,TABLE_Y-0.245,s*(TABLE_D/2-0.09)));
+  const g=new THREE.Group(), J=new Joiner(), I=new Joiner(), hx=TABLE_W/2, hz=TABLE_D/2;
+  /* five boards inside a mitred, rounded border, a V between each pair */
+  const nb=5, x=hx-0.075, z=hz-0.075, bw=2*z/nb, y=TABLE_Y+0.0375, v=0.004;
+  for(let i=0;i<nb;i++){
+    const z0=-z+bw*i, z1=z0+bw;
+    J.quad([-x,y,z1-v],[x,y,z1-v],[x,y,z0+v],[-x,y,z0+v],0,i*3.7+1);
+    if(i<nb-1){ I.quad([-x,y-0.007,z1],[x,y-0.007,z1],[x,y,z1-v],[-x,y,z1-v],0,i); I.quad([-x,y,z1+v],[x,y,z1+v],[x,y-0.007,z1],[-x,y-0.007,z1],0,i); }
   }
-  for(const[sx,sz]of[[-1,-1],[1,-1],[-1,1],[1,1]]){
-    const lx=sx*(TABLE_W/2-0.18), lz=sz*(TABLE_D/2-0.18);
-    upright.push(woodBox(0.14,0.30,0.14, lx,TABLE_Y-0.20,lz));        // the block at the apron
-    const leg=new THREE.Mesh(taperBox(0.125,0.94,0.125,0.68));        // tapering to the floor
-    leg.position.set(lx,0.05+0.47,lz); upright.push(leg);
-    upright.push(woodBox(0.135,0.05,0.135, lx,0.025,lz));             // and a foot pad
-  }
-  for(const arr of[[flat,deskMatH],[upright,deskMat]]){
-    g.add(mergeStatic(arr[0],arr[1]));
-    for(const m of arr[0]) m.geometry.dispose();
-  }
+  J.ring(hx,hz,TABLE_EDGE,{seed:2});
+  J.ring(hx-0.128,hz-0.128,TABLE_APRON,{seed:5});
+  /* what you look up at from under it: the boards' backs, two battens, the
+     apron's inner face */
+  I.quad([-hx,1.262,-hz],[hx,1.262,-hz],[hx,1.262,hz],[-hx,1.262,hz],0,9);
+  for(const s of[-1,1]) I.box(0.09,0.05,TABLE_D-0.32, s*0.62,1.237,0,2,s,"+y+z-z");
+  I.ring(hx-0.158,hz-0.158,[[0,1.262],[0,1.041]],{seed:7});
+  for(const[sx,sz]of[[-1,-1],[1,-1],[-1,1],[1,1]])
+    J.ring(0.07,0.07,TABLE_LEG,{cx:sx*(hx-0.18),cz:sz*(hz-0.18),ch:0.013,up:1,seed:sx*2+sz});
+  g.add(J.mesh(deskMat),I.mesh(shelfMatIn));
   return g;
 }
 function makeChair(wrapped){
-  const g=new THREE.Group();
-  const flat=[], upright=[];
-  flat.push(woodBox(0.46,0.045,0.44, 0,0.47,0));                      // seat
-  flat.push(woodBox(0.48,0.022,0.46, 0,0.446,0));                     // and its underframe
-  /* three slats between two stiles — the stiles stand on the back legs */
-  for(const s of[-1,1]) upright.push(woodBox(0.05,0.56,0.05, s*0.205,0.75,-0.19));
-  for(const[by,bh]of[[0.66,0.10],[0.85,0.13],[1.00,0.06]])
-    flat.push(woodBox(0.36,bh,0.028, 0,by,-0.19));
-  for(const[sx,sz]of[[-1,-1],[1,-1],[-1,1],[1,1]]){
-    const leg=new THREE.Mesh(taperBox(0.05,0.45,0.05,0.7));
-    leg.position.set(sx*0.19,0.225,sz*0.18); upright.push(leg);
+  const g=new THREE.Group(), J=new Joiner();
+  /* the seat: a rounded edge on every side, dished a finger's depth */
+  J.ring(0.225,0.215,[[-0.03,0.446],[0,0.450],[0.006,0.464],[0.003,0.482],[-0.012,0.4925],[-0.035,0.491],[-0.10,0.482]],{seed:1});
+  J.quad([-0.125,0.482,0.115],[0.125,0.482,0.115],[0.125,0.482,-0.115],[-0.125,0.482,-0.115],2,3);
+  J.ring(0.198,0.192,[[-0.02,0.392],[0,0.392],[0,0.448]],{seed:4});
+  /* legs taper to the floor; the back pair carries on up as the stiles */
+  const leg=(sx,z,h,seed)=>J.ring(0.021,0.021,h,{cx:sx*0.19,cz:z,up:1,seed});
+  for(const s of[-1,1]){
+    leg(s,0.178,[[-0.008,0],[0.002,0.36],[0.002,0.448]],s);
+    leg(s,-0.19,[[-0.008,0],[0.002,0.40],[0.002,0.60],[-0.004,1.0]],s*3);
+    J.box(0.022,0.028,0.33, s*0.19,0.17,-0.006,2,s*5,"+z-z");
   }
-  /* stretchers between the front and back legs — a chair is not cover, so
-     these are free, and they are most of what stops it reading as a stool */
-  for(const s of[-1,1]) flat.push(woodBox(0.028,0.028,0.34, s*0.19,0.15,0));
-  flat.push(woodBox(0.36,0.026,0.026, 0,0.13,0.18));
-  for(const arr of[[flat,deskMatH],[upright,deskMat]]){
-    g.add(mergeStatic(arr[0],arr[1]));
-    for(const m of arr[0]) m.geometry.dispose();
+  J.box(0.36,0.026,0.022, 0,0.17,-0.03,0,6,"+x-x");
+  /* two bowed slats and a deeper crest, sprung back between the stiles */
+  for(const[y0,y1,seed]of[[0.60,0.675,1],[0.76,0.835,2],[0.92,1.03,3]]){
+    const crest=y1>1, W=crest? 0.222 : 0.18, bow=t=>-0.19-0.028*(1-t*t), t2=0.010;
+    for(let k=0;k<4;k++){
+      const a=-1+k*0.5, b=a+0.5, za=bow(a), zb=bow(b), xa=a*W, xb=b*W, ya=y1-(crest? 0.022*a*a : 0), yb=y1-(crest? 0.022*b*b : 0);
+      const na=-0.056*a/W, nb=-0.056*b/W, N=(q,s)=>{ const l=Math.hypot(q,1); return [q/l*s,0,s/l]; };
+      J.quad([xa,y0,za+t2],[xb,y0,zb+t2],[xb,yb,zb+t2],[xa,ya,za+t2],0,seed,[N(na,1),N(nb,1),N(nb,1),N(na,1)]);
+      J.quad([xb,y0,zb-t2],[xa,y0,za-t2],[xa,ya,za-t2],[xb,yb,zb-t2],0,seed+0.5,[N(nb,-1),N(na,-1),N(na,-1),N(nb,-1)]);
+      J.quad([xa,ya,za+t2],[xb,yb,zb+t2],[xb,yb,zb-t2],[xa,ya,za-t2],0,seed);
+    }
+    if(crest) for(const s of[-1,1]) J.box(0.002,0.088,0.02, s*W,0.964,-0.19,1,s,s>0?"-x+y-y":"+x+y-y");
   }
+  g.add(J.mesh(deskMat));
   if(wrapped) g.add(makeChairWrap());
   return g;
 }
-/* a library ladder: tapered stiles, round rungs let into them, brass hooks
-   over the top of the stack and rubber shoes at the foot. It was two
-   planks and five more planks across them. */
+/* a library ladder: tapered stiles, flat treads housed into them that sit
+   level once it leans, brass hooks over the top of the stack and rubber
+   shoes at the foot */
+const HOOK_GEO=new THREE.TorusGeometry(0.05,0.010,5,7,Math.PI);
 function makeLadder(){
-  const g=new THREE.Group(), H=LADDER_H; g.userData.prop="ladder";
+  const g=new THREE.Group(), H=LADDER_H, J=new Joiner(); g.userData.prop="ladder";
   for(const sx of[-0.27,0.27]){
-    const r=new THREE.Mesh(taperBox(0.05,H,0.085,0.82),deskMat); r.position.set(sx,H/2,0); g.add(r);
+    J.ring(0.025,0.0425,[[-0.005,0.03],[0,H*0.6],[0,H-0.012],[-0.010,H]],{cx:sx,ch:0.007,up:1,seed:sx*9});
+    J.quad([sx-0.015,H,0.0325],[sx+0.015,H,0.0325],[sx+0.015,H,-0.0325],[sx-0.015,H,-0.0325],2,1);
     const shoe=new THREE.Mesh(new THREE.BoxGeometry(0.066,0.05,0.1),cartRubberMat);
     shoe.position.set(sx,0.025,0); g.add(shoe);
-    /* the hook is a half-torus arcing from the stile's top out over the crown */
-    const hk=new THREE.Mesh(new THREE.TorusGeometry(0.05,0.011,6,10,Math.PI),accentBrass);
+    const hk=new THREE.Mesh(HOOK_GEO,accentBrass);
     hk.rotation.y=-Math.PI/2; hk.position.set(sx,H-0.02,0.05); g.add(hk);
   }
+  const T=[[-0.034,-0.013],[0.040,-0.013],[0.048,-0.005],[0.048,0.005],[0.040,0.013],[-0.040,0.013],[-0.040,-0.013]];
   for(let i=0;i<6;i++){
-    const rung=new THREE.Mesh(new THREE.CylinderGeometry(0.017,0.017,0.54,8),deskMatH);
-    rung.rotation.z=Math.PI/2; rung.position.y=0.24+i*0.31; g.add(rung);
+    J.m=new THREE.Matrix4().makeRotationX(-LADDER_LEAN).setPosition(0,0.24+i*0.31,0);
+    J.strip(-0.246,0.246,T,i*1.7);
   }
+  J.m=null;
+  g.add(J.mesh(deskMat));
   /* leant against the stack. YXZ so the lean happens AFTER the yaw — in
      the default XYZ order the tilt lands in world space and every ladder
      leans toward world −z whichever way it faces */
@@ -1179,29 +1326,26 @@ function makeLadder(){
   g.rotation.x=LADDER_LEAN;
   return g;
 }
-/* the reading stands. Three boxes on a stick before — a plinth, a turned
-   column and a slanted desk with a real ledge to stop the book sliding off
-   it now, which is the detail that makes a lectern read as a lectern. */
+/* the reading stands: a moulded foot, a turned column, and a slanted desk
+   with the ledge along its low edge that stops the book sliding off */
+const COLUMN_GEO=(()=>{
+  const p=[[0.074,0.112],[0.086,0.122],[0.086,0.146],[0.062,0.160],[0.056,0.176],[0.068,0.200],[0.070,0.230],[0.056,0.300],[0.047,0.56],
+           [0.043,0.90],[0.052,0.915],[0.052,0.932],[0.043,0.945],[0.046,1.00],[0.074,1.06],[0.088,1.09]];
+  const g=new THREE.LatheGeometry(p.map(q=>new THREE.Vector2(q[0],q[1])),12), uv=g.attributes.uv, P=g.attributes.position;
+  for(let i=0;i<uv.count;i++) uv.setXY(i,uv.getX(i)*0.45,P.getY(i)/0.9);
+  return g;
+})();
 function makeLectern(){
-  const g=new THREE.Group();
-  const dark=[], light=[];
-  light.push(woodBox(0.50,0.05,0.50, 0,0.025,0));                 // the plinth,
-  light.push(woodBox(0.42,0.05,0.42, 0,0.068,0));                 // stepped
-  light.push(woodBox(0.16,0.06,0.16, 0,0.118,0));
-  const col=new THREE.Mesh(new THREE.CylinderGeometry(0.055,0.075,0.94,10));
-  col.position.y=0.62; light.push(col);
-  for(const[cy,r0,r1,ch]of[[0.17,0.09,0.075,0.045],[1.06,0.075,0.10,0.05]]){   // collars
-    const c=new THREE.Mesh(new THREE.CylinderGeometry(r1,r0,ch,10));
-    c.position.y=cy; light.push(c);
-  }
-  const top=woodBox(0.62,0.04,0.48, 0,1.16,0);
-  top.rotation.x=-0.25; dark.push(top);
-  const ledge=woodBox(0.62,0.045,0.035, 0,1.10,0.222);            // the book stop
-  ledge.rotation.x=-0.25; dark.push(ledge);
-  for(const[arr,mat]of[[light,shelfMat],[dark,deskMatH]]){
-    g.add(mergeStatic(arr,mat));
-    for(const m of arr) m.geometry.dispose();
-  }
+  const g=new THREE.Group(), J=new Joiner();
+  J.ring(0.25,0.25,[[0,0],[0,0.034],[-0.006,0.044],[-0.028,0.052],[-0.036,0.066],[-0.036,0.082],[-0.060,0.094],[-0.170,0.112],[-0.25,0.112]],{seed:1});
+  g.add(new THREE.Mesh(COLUMN_GEO,deskMat));
+  J.m=new THREE.Matrix4().makeRotationX(-0.25).setPosition(0,1.16,0);
+  J.ring(0.31,0.24,[[-0.05,-0.034],[-0.012,-0.034],[-0.008,-0.022],[0,-0.014],[0,0.012],[-0.008,0.020]],{seed:3});
+  J.quad([-0.302,0.020,0.232],[0.302,0.020,0.232],[0.302,0.020,-0.232],[-0.302,0.020,-0.232],0,4);
+  J.quad([-0.26,-0.034,-0.19],[0.26,-0.034,-0.19],[0.26,-0.034,0.19],[-0.26,-0.034,0.19],0,5);
+  J.box(0.60,0.030,0.022, 0,0.034,-0.216,0,6,"-y");
+  J.m=null;
+  g.add(J.mesh(deskMat));
   /* some still hold what their reader walked away from */
   if(OPEN_BOOK&&Math.random()<0.4){
     const ob=OPEN_BOOK.clone();
@@ -2194,30 +2338,30 @@ function makeDesk(cx0,cy0){
   const g=new THREE.Group();
   const p=cellToWorld2(cx0,cy0);
   g.position.set(p.x,0,p.z);
-  /* An eleven-metre slab with one 4m tile smeared over it was the largest
-     untextured surface in the building. It is panelled now: a recessed
-     field between stiles on the public face, a counter with a nosing and a
-     raised transaction ledge, and a plinth it stands on. */
-  const len=3*CELL-1.2, front=[], up=[];
-  up.push(woodBox(len,1.12,1.7, 0,0.56,0));                       // the carcass
-  const nP=7, pw=(len-0.2)/nP;
-  for(let i=0;i<nP;i++){                                          // stiles between panels
-    const x=-len/2+0.1+pw*i;
-    up.push(woodBox(0.10,1.04,0.05, x,0.60,0.868));
-  }
-  up.push(woodBox(0.10,1.04,0.05, len/2-0.1,0.60,0.868));
-  front.push(woodBox(len,0.07,0.055, 0,1.09,0.868));              // top and bottom rails
-  front.push(woodBox(len,0.09,0.055, 0,0.145,0.868));
-  front.push(woodBox(len+0.30,0.07,1.95, 0,1.155,0));             // the counter
-  front.push(woodBox(len+0.34,0.035,1.99, 0,1.108,0));            // its nosing
-  front.push(woodBox(len-1.0,0.09,0.40, 0,1.235,-0.62));          // the transaction ledge
-  for(const arr of[[front,deskMatH],[up,deskMat]]){
-    g.add(mergeStatic(arr[0],arr[1]));
-    for(const m of arr[0]) m.geometry.dispose();
-  }
-  const kick=new THREE.Mesh(scaleBoxUV(new THREE.BoxGeometry(len,0.16,1.74),len,0.16,1.74,0.9),
-    new THREE.MeshPhongMaterial({map:texShelfWood, color:0x6a5238, specular:0x000000, shininess:2}));
-  kick.position.y=0.08; g.add(kick);
+  /* the circulation counter: panelled on all four sides over a deep plinth,
+     a pilaster strip between panels, a moulded edge under the working top,
+     and the raised transaction ledge */
+  const len=3*CELL-1.2, J=new Joiner(), hx=len/2, hz=0.868, y0=0.19, y1=1.075;
+  J.ring(hx,hz,[[0.022,0],[0.022,0.13],[0.016,0.15],[0.004,0.162],[0,0.19]],{seed:1});
+  J.ring(hx,hz,[[0,1.03],[0.006,1.034],[0.006,1.05],[0.016,1.062],[0.040,1.074],[0.052,1.092],[0.107,1.092],[0.122,1.100],[0.127,1.118],[0.127,1.150],
+    [0.121,1.172],[0.107,1.186],[0.095,1.19],[0,1.19]],{seed:2});
+  for(let i=0;i<4;i++){ const w=2*hz/4, z=-hz+w*(i+1); J.quad([-hx,1.19,z],[hx,1.19,z],[hx,1.19,z-w],[-hx,1.19,z-w],0,i*2.9+3); }
+  const front=(L,nP,face,seed)=>{
+    const st=0.10, pw=(L-st)/nP, flat=(a,b,c,d,gr,k)=>J.quad(face(a,c,0),face(b,c,0),face(b,d,0),face(a,d,0),gr,seed+k), base=0.255, top=0.985;
+    for(let i=0;i<=nP;i++){
+      const u=-L/2+pw*i;
+      flat(u,u+st,y0,y1,1,i*1.3);
+      if(i===nP) break;
+      flat(u+st,u+pw,y0,base,0,i+0.2); flat(u+st,u+pw,top,y1,0,i+0.6);
+      J.panel(pw-st,top-base,[[0,0],[0.010,0.008],[0.022,0.004],[0.034,-0.020],[0.052,-0.020],[0.125,-0.004]],
+        (a,b,q)=>face(u+st+(pw-st)/2+a,(base+top)/2+b,q),seed+i*2.3);
+    }
+  };
+  front(len,7,(u,v,q)=>[u,v,hz+q],1); front(len,7,(u,v,q)=>[-u,v,-hz-q],21);
+  front(2*hz,1,(u,v,q)=>[hx+q,v,-u],41); front(2*hz,1,(u,v,q)=>[-hx-q,v,u],51);
+  J.ring((len-1.0)/2,0.20,[[0,1.19],[0,1.250],[0.008,1.256],[0.010,1.268],[0.004,1.279],[-0.006,1.28]],{cz:-0.62,seed:6});
+  J.quad([-hx+0.506,1.28,-0.426],[hx-0.506,1.28,-0.426],[hx-0.506,1.28,-0.814],[-hx+0.506,1.28,-0.814],0,7);
+  g.add(J.mesh(deskMat));
   /* the terminal, facing the south approach (toward the elevator) */
   const pc=makeVintagePC(1);
   pc.position.set(0,1.19,0.1); g.add(pc);
@@ -2285,78 +2429,71 @@ function makeDesk(cx0,cy0){
 /* ---- a hanging twin-tube strip light, chained down from the high dark ----
    It used to be a flat slab with two sticks under it: from directly below —
    which is how you see a hundred of them — a lit rectangle with no depth,
-   and from the side a floating plank. It is a REFLECTOR now: a pressed
-   spine with two wings splayed down and out to throw the tubes' light, end
-   caps closing the trough, sockets over the glass ends, and a guard cage
-   slung underneath. All of that is galvanized sheet, so it merges to ONE
-   mesh; only the backplate and the tubes stay separate, because lights.js
-   repaints their materials every frame. Three draws a fixture — half of
-   what the flat slab cost, with five times the hardware on it.
-
-   The wings are placed by their EDGES, not by eye: a plate's local +z under
-   a rotation θ about x points at (y=−sinθ, z=cosθ), so hinging one at the
-   spine's z edge and running it out along that direction lands the outer
-   edge exactly where the trough should open. */
+   and from the side a floating plank. It is one pressed SECTION: a wiring
+   channel, two wings splayed down and out, a rolled lip; plates close the
+   ends, lampholders take the glass, a wire guard hangs off the lips and two
+   stems carry it up into the dark. All of that is galvanized sheet and one
+   mesh. The inside of the trough is the backplate, wings and all, so the lit
+   fixture has a shape; it and the tubes stay separate because lights.js
+   repaints their materials every frame. */
 const tubeGeo2=new THREE.CylinderGeometry(0.036,0.036,2.0,8,1,true); tubeGeo2.rotateZ(Math.PI/2);
 const housingMat2=new THREE.MeshPhongMaterial({map:texGalv,color:0x7c8078,emissive:0x070706,
   specular:0x3a3c36,shininess:40});
-const FIX_LEN=2.2, WING_A=0.5, WING_W=0.115;
-/* the turned hardware, built once for the whole building */
-const SOCK_GEO=new THREE.CylinderGeometry(0.052,0.052,0.07,8); SOCK_GEO.rotateZ(Math.PI/2);
-const GUARD_GEO=new THREE.CylinderGeometry(0.009,0.009,FIX_LEN-0.06,4); GUARD_GEO.rotateZ(Math.PI/2);
-const RIB_GEO=new THREE.CylinderGeometry(0.009,0.009,0.40,4); RIB_GEO.rotateX(Math.PI/2);
-const CORD_GEO=new THREE.CylinderGeometry(0.013,0.013,1,5);
-const EYE_GEO=new THREE.TorusGeometry(0.032,0.008,4,10);
-const SHELL_GEOS=new Set([SOCK_GEO,GUARD_GEO,RIB_GEO,CORD_GEO,EYE_GEO]);
-/* every shell member: [w,h,d, x,y,z, rotX] with y measured from the hang line */
-const boxAt=(w,h,d,x,y,z,rx,m)=>{
-  const b=new THREE.Mesh(scaleBoxUV(new THREE.BoxGeometry(w,h,d),w,h,d,m||0.5));
-  b.position.set(x,y,z); if(rx) b.rotation.x=rx;
-  return b;
-};
+const FIX_LEN=2.2;
+/* the pressed section, [z, height over the hang line], from one lip up over
+   the wiring channel to the middle; the other half mirrors it */
+const FIX_OUT=[[0.262,0.020],[0.266,0.036],[0.172,0.112],[0.086,0.118],[0.074,0.168],[0,0.172]];
+const FIX_IN =[[0.250,0.026],[0.162,0.100],[0,0.100]];
+/* the lit inside of the trough, one mesh for every strip: v runs from lip to lip */
+const TROUGH_GEO=(()=>{
+  const p=[...FIX_IN.map(([z,y])=>[z,y]),...FIX_IN.slice(0,-1).reverse().map(([z,y])=>[-z,y])], pos=[], uv=[], idx=[], h=FIX_LEN/2-0.006;
+  p.forEach(([z,y])=>{ for(const s of[-1,1]){ pos.push(s*h,y,z); uv.push(s<0?0:1,0.5-z/0.5); } });
+  for(let k=0;k<p.length-1;k++){ const a=k*2; idx.push(a,a+2,a+3, a,a+3,a+1); }
+  const g=new THREE.BufferGeometry();
+  g.setAttribute("position",new THREE.Float32BufferAttribute(pos,3)); g.setAttribute("uv",new THREE.Float32BufferAttribute(uv,2)); g.setIndex(idx);
+  return g;
+})();
 function fixtureShell(FY){
-  const parts=[];
-  parts.push(boxAt(FIX_LEN,0.06,0.30, 0,FY+0.125,0));                       // reflector spine
-  for(const s of[-1,1]){                                                     // the two wings
-    const cz=s*(0.15+WING_W/2*Math.cos(WING_A)), cy=FY+0.095-WING_W/2*Math.sin(WING_A);
-    parts.push(boxAt(FIX_LEN,0.016,WING_W, 0,cy,cz, s*WING_A));
-    parts.push(boxAt(0.05,0.24,0.46, s*(FIX_LEN/2+0.02),FY+0.055,0));        // end cap
-  }
-  /* sockets: the lampholders the glass plugs into, one per tube end */
-  for(const sx of[-1,1])for(const tz of[-0.09,0.09]){
-    const m=new THREE.Mesh(SOCK_GEO); m.position.set(sx*1.015,FY-0.02,tz); parts.push(m);
+  const J=new Joiner(0.5), h=FIX_LEN/2;
+  const sec=[...FIX_OUT.map(([z,y])=>[z,FY+y]),...FIX_OUT.slice(0,-1).reverse().map(([z,y])=>[-z,FY+y])];
+  J.strip(-h,h,sec);
+  for(const s of[-1,1]){
+    J.quad(...(s>0? [[-h,FY+0.020,0.262],[-h,FY+0.026,0.250],[h,FY+0.026,0.250],[h,FY+0.020,0.262]] : [[-h,FY+0.026,-0.250],[-h,FY+0.020,-0.262],[h,FY+0.020,-0.262],[h,FY+0.026,-0.250]]),0);
+    /* the end plate closes the trough and turns a flange down past the tubes */
+    const X=s*h, out=[[-0.270,-0.095],[0.270,-0.095],[0.270,0.040],[0.176,0.120],[-0.176,0.120],[-0.270,0.040]];
+    for(const f of[1,-1]){
+      const q=k=>{ const [z,y]=out[k]; return [X+s*(f>0?0.012:-0.004),FY+y,-s*f*z]; };
+      J.quad(q(0),q(1),q(2),q(5),2); J.quad(q(5),q(2),q(3),q(4),2);
+    }
+    J.box(0.016,0.008,0.54, X+s*0.004,FY-0.099,0,2,0,"+z-z");
+    /* lampholders: the glass seats in these */
+    for(const tz of[-0.09,0.09]){
+      const a=[X-s*0.004,FY-0.02,tz], b=[X-s*0.13,FY-0.02,tz];
+      if(s>0) { J.rod(b,a,0.050,6); J.rod([b[0]-0.006,b[1],b[2]],b,0.037,6,0.050); } else { J.rod(a,b,0.050,6); J.rod(b,[b[0]+0.006,b[1],b[2]],0.050,6,0.037); }
+    }
+    /* the drop: a stem to the ceiling, seated in a cup on the channel */
+    const x=s*0.95, y=FY+0.172;
+    J.rod([x,y,0],[x,y+0.05,0],0.040,6,0.018);
+    J.rod([x,y+0.05,0],[x,LIB_WALL_H,0],0.012,5);
+    J.rod([x,LIB_WALL_H-0.09,0],[x,LIB_WALL_H,0],0.02,4,0.075);
   }
   /* the guard: four rods the length of the trough on three cross ribs */
-  for(const rz of[-0.16,-0.055,0.055,0.16]){
-    const m=new THREE.Mesh(GUARD_GEO); m.position.set(0,FY-0.115,rz); parts.push(m);
+  for(const z of[-0.16,-0.055,0.055,0.16]) J.rod([-h,FY-0.085,z],[h,FY-0.085,z],0.0075,4);
+  for(const x of[-0.72,0,0.72]){
+    const Y=FY-0.071;
+    J.rod([x,Y,-0.215],[x,Y,0.215],0.0075,4);
+    for(const s of[-1,1]) J.rod(...(s>0? [[x,Y,0.215],[x,FY+0.028,0.256]] : [[x,Y,-0.215],[x,FY+0.028,-0.256]]),0.0075,4);
   }
-  for(const rx of[-0.72,0,0.72]){
-    const m=new THREE.Mesh(RIB_GEO); m.position.set(rx,FY-0.113,0); parts.push(m);
-  }
-  /* the drop: a rod to the ceiling off each end, with an eye at the fixture
-     and a fixing plate where it meets the dark */
-  const cordLen=LIB_WALL_H-(FY+0.16);
-  for(const sx of[-0.95,0.95]){
-    const c=new THREE.Mesh(CORD_GEO);
-    c.scale.y=cordLen; c.position.set(sx,FY+0.16+cordLen/2,0); parts.push(c);
-    const e=new THREE.Mesh(EYE_GEO); e.position.set(sx,FY+0.17,0); parts.push(e);
-    parts.push(boxAt(0.14,0.02,0.14, sx,LIB_WALL_H-0.01,0));
-  }
-  const shell=mergeStatic(parts,housingMat2);
-  /* only the boxes were built for this fixture; the turned parts are
-     module-level and shared by every strip in the building */
-  const own=new Set(); for(const p of parts) if(!SHELL_GEOS.has(p.geometry)) own.add(p.geometry);
-  for(const gg of own) gg.dispose();
-  return shell;
+  return J.mesh(housingMat2);
 }
 function makeFixture(wx,wz,alongZ,fy=3.78){     // base layer hung +20% higher (3.15→3.78) to widen each pool against the new dropoff
   const g=new THREE.Group();
-  const glowMat=new THREE.MeshBasicMaterial({color:0x111008});
+  const glowMat=new THREE.MeshBasicMaterial({map:texLibTrough, color:0x111008});
   const tubeMat=new THREE.MeshBasicMaterial({map:tubeTex, color:0x111008});
-  const FY=fy;                                     // hung this high; the cord reaches up from here to the ceiling
+  const FY=fy;                                     // hung this high; the stems reach up from here to the ceiling
   g.add(fixtureShell(FY));
-  const plate=new THREE.Mesh(new THREE.PlaneGeometry(2.14,0.29),glowMat);
-  plate.rotation.x=Math.PI/2; plate.position.y=FY+0.088; g.add(plate);
+  const plate=new THREE.Mesh(TROUGH_GEO,glowMat);
+  plate.position.y=FY; g.add(plate);
   {
     const t=[];
     for(const tz of[-0.09,0.09]){
@@ -2750,8 +2887,7 @@ const pilS=k=>-WALL_IN+k*BAY_W;
 const WALLS=[{id:"A",ry:0,cx:0,cz:-WALL_IN},{id:"B",ry:-Math.PI/2,cx:WALL_IN,cz:0},
              {id:"C",ry:Math.PI,cx:0,cz:WALL_IN},{id:"D",ry:Math.PI/2,cx:-WALL_IN,cz:0}];
 const wallPt=(W,s,d)=>({x:W.cx+Math.cos(W.ry)*s+Math.sin(W.ry)*d, z:W.cz-Math.sin(W.ry)*s+Math.cos(W.ry)*d});
-const wainPanelMat=new THREE.MeshPhongMaterial({map:texDeskWood, color:0x8c7c66, specular:0x16100a, shininess:10});
-const skirtMat=new THREE.MeshPhongMaterial({map:texDeskWoodH, color:0x6e5e4c, specular:0x16100a, shininess:10});
+const wainPanelMat=new THREE.MeshPhongMaterial({map:texDeskWood, color:0xb09a80, specular:0x261d12, shininess:22});
 const wireMat=new THREE.MeshPhongMaterial({color:0x5a5448, specular:0x6a6456, shininess:50});
 const ghostMat=new THREE.MeshPhongMaterial({map:texGhost, transparent:true, depthWrite:false,
   specular:0x000000, shininess:1, polygonOffset:true, polygonOffsetFactor:-2, polygonOffsetUnits:-2});
@@ -2791,20 +2927,28 @@ function makeWallClock(){
 }
 /* a panelled pair of doors in an oak architrave. Locked. */
 function makeLockedDoor(exit){
-  const g=new THREE.Group();
-  const DW=2.0, DH=2.44;
-  for(const s of[-1,1]) wallBox(g,deskMat,0.15,DH+0.08,0.06, s*(DW/2+0.075),(DH+0.08)/2,0.03);
-  wallBox(g,deskMatH,DW+0.42,0.17,0.07, 0,DH+0.16,0.035);
+  const g=new THREE.Group(), J=new Joiner();
+  const DW=2.0, DH=2.44, F=0.0525, wall=(cx,cy)=>(u,v,q)=>[cx+u,cy+v,q];
+  /* the architrave is one moulding mitred round the opening; its foot runs on
+     under the floor, which hides the fourth side */
+  J.panel(DW+0.36,DH+0.16+0.4,[[0,0],[0,0.046],[0.010,0.058],[0.034,0.058],[0.048,0.044],[0.122,0.038],[0.138,0.030],[0.160,0.026],[0.175,0]],wall(0,(DH+0.16-0.4)/2),1,true);
+  J.ring((DW+0.38)/2,0.04,[[-0.01,DH+0.150],[0,DH+0.158],[0,DH+0.186],[0.010,DH+0.200],[0.030,DH+0.222],[0.036,DH+0.234],[0.036,DH+0.252],[0,DH+0.256],[-0.04,DH+0.256]],{cz:0.04,sides:"sew",seed:3});
   wallBox(g,darkWoodMat,DW,DH,0.02, 0,DH/2,0.01);
   for(const s of[-1,1]){
-    const lx=s*(DW/4+0.005);
-    wallBox(g,deskMat,DW/2-0.02,DH-0.02,0.045, lx,DH/2,0.03);
-    for(const[py,ph]of[[0.62,0.78],[1.7,0.9]]) wallBox(g,deskMatH,DW/2-0.26,ph,0.012, lx,py,0.058);
+    const x0=0.012, x1=DW/2-0.006, st=0.13, lx=s*(x0+x1)/2, w=x1-x0-2*st, sd=s*7;
+    const flat=(a,b,c,d,gr,k)=>{ const p=s>0?[a,b]:[-b,-a]; J.quad([p[0],c,F],[p[1],c,F],[p[1],d,F],[p[0],d,F],gr,sd+k); };
+    flat(x0,x0+st,0.012,DH-0.01,1,1); flat(x1-st,x1,0.012,DH-0.01,1,2);
+    for(const[a,b]of[[0.012,0.27],[0.98,1.24],[2.20,DH-0.01]]) flat(x0+st,x1-st,a,b,0,a);
+    J.quad([s>0?x0:-x0,0.012,s>0?0.02:F],[s>0?x0:-x0,0.012,s>0?F:0.02],[s>0?x0:-x0,DH-0.01,s>0?F:0.02],[s>0?x0:-x0,DH-0.01,s>0?0.02:F],1,sd);
+    J.panel(w,0.71,[[0,F],[0.008,F+0.008],[0.022,F+0.004],[0.034,0.030],[0.050,0.030],[0.110,0.046]],wall(lx,0.625),sd+3);
+    J.panel(w,0.96,[[0,F],[0.008,F+0.008],[0.022,F+0.004],[0.034,0.030],[0.050,0.030],[0.110,0.046]],wall(lx,1.72),sd+4);
+    J.panel(0.28,0.52,[[0,0.046],[0.004,0.068],[0.016,0.074],[0.028,0.070],[0.032,0.060]],wall(lx,1.72),sd+5,true);
     const win=new THREE.Mesh(new THREE.PlaneGeometry(0.22,0.46),doorGlassMat);
     win.position.set(lx,1.72,0.0655); g.add(win);
-    wallBox(g,accentBrass,0.09,0.32,0.006, s*0.12,1.1,0.056);
-    wallBox(g,accentBrass,DW/2-0.12,0.2,0.004, lx,0.13,0.054);
+    wallBox(g,accentBrass,0.075,0.32,0.006, s*0.078,1.1,0.056);
+    wallBox(g,accentBrass,DW/2-0.12,0.2,0.004, lx,0.135,0.054);
   }
+  g.add(J.mesh(deskMat));
   wallBox(g,accentBrass,DW+0.1,0.02,0.14, 0,0.01,0.07);
   if(exit){
     wallBox(g,darkMetalMat,0.66,0.26,0.1, 0,DH+0.52,0.05);
@@ -2856,15 +3000,20 @@ function buildWallArchitecture(libWallMat,cut){
   for(const W of WALLS){
     const g=new THREE.Group(); g.position.set(W.cx,0,W.cz); g.rotation.y=W.ry; scene.add(g);
     W.group=g;
+    const oak=new Joiner(), dark=new Joiner(), field=new Joiner(), plaster=new Joiner(4);
     const cuts=cut[W.id]||[];
     const inCut=s=>cuts.some(([a,b])=>s>a&&s<b);
     /* the pilasters */
     for(let k=1;k<BAYS;k++,li++){
       const s=pilS(k);
       if(inCut(s)) continue;
-      wallBox(g,deskMat,PIL_W+0.14,WAIN_H+0.06,PIL_D+0.1, s,(WAIN_H+0.06)/2,(PIL_D+0.1)/2);
-      wallBox(g,deskMatH,PIL_W+0.2,0.06,PIL_D+0.16, s,WAIN_H+0.08,(PIL_D+0.16)/2);
-      wallBox(g,libWallMat,PIL_W,shaftH,PIL_D, s,WAIN_H+0.1+shaftH/2,PIL_D/2,4);
+      const hw=(PIL_W+0.14)/2, pz=(PIL_D+0.1)/2, sd=li*1.7;
+      oak.ring(hw,pz,PEDESTAL,{cx:s,cz:pz,sides:"sew",seed:sd});
+      oak.quad([s-hw,WAIN_H+0.11,2*pz],[s+hw,WAIN_H+0.11,2*pz],[s+hw,WAIN_H+0.11,0],[s-hw,WAIN_H+0.11,0],0,sd);
+      oak.panel(PIL_W-0.10,WAIN_H-0.44,[[0,0],[0.007,0.013],[0.020,0.013],[0.032,0.002]],(u,v,q)=>[s+u,0.60+v,2*pz+q],sd);
+      /* the shaft, its arrises taken off */
+      { const x=PIL_W/2, z=PIL_D, c=0.045, a=WAIN_H+0.1, b=a+shaftH, S=(x0,z0,x1,z1)=>plaster.quad([s+x0,a,z0],[s+x1,a,z1],[s+x1,b,z1],[s+x0,b,z0],1,sd);
+        S(-x,0,-x,z-c); S(-x,z-c,-x+c,z); S(-x+c,z,x-c,z); S(x-c,z,x,z-c); S(x,z-c,x,0); }
       wallBox(g,libWallMat,PIL_W+0.2,0.5,PIL_D+0.12, s,LIB_WALL_H-1.35,(PIL_D+0.12)/2,4);
       wallBox(g,libWallMat,PIL_W+0.36,0.16,PIL_D+0.22, s,LIB_WALL_H-1.02,(PIL_D+0.22)/2,4);
       const pq=new THREE.PlaneGeometry(0.34,0.21);
@@ -2884,30 +3033,32 @@ function buildWallArchitecture(libWallMat,cut){
       /* split the stretch around any cut */
       let spans=[[a,b]];
       for(const[c0,c1]of cuts) spans=spans.flatMap(([p,q])=> c1<=p||c0>=q? [[p,q]] : [[p,Math.min(q,c0)],[Math.max(p,c1),q]].filter(([u,v])=>v-u>0.2));
-      for(const[p,q]of spans) wainscot(g,p,q);
+      for(const[p,q]of spans) wainscot(oak,dark,field,p,q,(p>a?"a":"")+(q<b?"b":""),p);
       /* the rail only has to clear the elevator, not a doorway */
       let rails=[[a,b]];
       for(const[c0,c1]of cuts.filter(c=>c.rail)) rails=rails.flatMap(([p,q])=> c1<=p||c0>=q? [[p,q]] : [[p,Math.min(q,c0)],[Math.max(p,c1),q]].filter(([u,v])=>v-u>0.2));
-      for(const[p,q]of rails){
-        const L=q-p, m=(p+q)/2;
-        wallBox(g,skirtMat,L,0.05,0.036, m,RAIL_Y,0.018);
-        wallBox(g,deskMatH,L,0.016,0.024, m,RAIL_Y-0.033,0.012);
-      }
+      for(const[p,q]of rails) dark.strip(p,q,PICRAIL,p*1.3,(p>a?"a":"")+(q<b?"b":""));
     }
+    g.add(oak.mesh(deskMat),dark.mesh(shelfMat),field.mesh(wainPanelMat),plaster.mesh(libWallMat));
   }
 }
-function wainscot(g,a,b){
-  const L=b-a, m=(a+b)/2;
-  wallBox(g,wainPanelMat,L,WAIN_H-0.2,0.016, m,0.2+(WAIN_H-0.2)/2,0.008);
-  wallBox(g,skirtMat,L,0.2,0.045, m,0.1,0.0225);
-  wallBox(g,deskMatH,L,0.022,0.055, m,0.205,0.0275);
-  wallBox(g,deskMatH,L,0.07,0.032, m,0.255,0.016);
-  wallBox(g,deskMatH,L,0.09,0.032, m,WAIN_H-0.085,0.016);
-  wallBox(g,deskMatH,L,0.05,0.07, m,WAIN_H-0.015,0.035);
-  wallBox(g,deskMatH,L,0.02,0.05, m,WAIN_H-0.05,0.025);
-  const n=Math.max(1,Math.round(L/1.15)), pw=L/n;
-  for(let i=0;i<=n;i++) wallBox(g,deskMat,0.075,WAIN_H-0.39,0.032, a+i*pw,0.29+(WAIN_H-0.39)/2,0.016);
-  for(let i=0;i<n;i++) wallBox(g,deskMat,pw-0.16,WAIN_H-0.47,0.012, a+(i+0.5)*pw,0.29+(WAIN_H-0.39)/2,0.022);
+/* [out from the wall, y], bottom to top */
+const PEDESTAL=[[0.030,0],[0.030,0.150],[0.024,0.166],[0.010,0.178],[0.006,0.196],[0,0.204],[0,1.062],[0.008,1.070],[0.008,1.088],[0.016,1.104],[0.028,1.120],[0.030,1.130],[0.030,1.158],[0.022,1.172],[0,1.23]];
+const SKIRTING=[[0.045,0],[0.045,0.158],[0.041,0.172],[0.034,0.180],[0.038,0.190],[0.036,0.204],[0.026,0.214]];
+const DADO=[[0.026,0.985],[0.034,0.992],[0.034,1.006],[0.040,1.022],[0.056,1.040],[0.064,1.052],[0.070,1.066],[0.070,1.088],[0.060,1.104],[0.044,1.110],[0,1.112]];
+/* the picture rail: a quirk over a cove, and the lip the hooks sit on */
+const PICRAIL=[[0,3.248],[0.012,3.252],[0.016,3.268],[0.030,3.286],[0.036,3.296],[0.036,3.314],[0.026,3.324],[0.018,3.318],[0,3.318]];
+function wainscot(oak,dark,field,a,b,ends,seed){
+  const L=b-a, Z=0.026, n=Math.max(1,Math.round(L/1.15)), pw=L/n, st=0.09;
+  dark.strip(a,b,SKIRTING,seed,ends); oak.strip(a,b,DADO,seed+1,ends);
+  const flat=(x0,x1,y0,y1,g,k)=>oak.quad([x0,y0,Z],[x1,y0,Z],[x1,y1,Z],[x0,y1,Z],g,seed+k);
+  flat(a,b,0.21,0.29,0,2); flat(a,b,0.915,0.985,0,3);
+  for(let i=0;i<=n;i++) flat(Math.max(a,a+i*pw-st/2),Math.min(b,a+i*pw+st/2),0.29,0.915,1,i*1.1);
+  /* raised and fielded, set in the frame with its edge in shadow */
+  for(let i=0;i<n;i++){
+    const l=a+i*pw+st/2, w=pw-st;
+    field.panel(w,0.625,[[0,Z],[0.013,0.007],[0.026,0.005],[0.078,0.019]],(u,v,q)=>[l+w/2+u,0.6025+v,q],seed+i*2.9);
+  }
 }
 /* PlaneGeometry is (u0,v1)(u1,v1)(u0,v0)(u1,v0) in vertex order */
 function setFaceUVPlane(geo,u0,v0,u1,v1){
@@ -3254,6 +3405,78 @@ function makeBookTruck(){
   return g;
 }
 
+/* ---- where things stand on the carpet ----
+   One sheet over the whole floor, black, whose alpha is the shade each thing
+   throws round its own foot plus the dirt that has been walked into the pile.
+   Without it every stack and table floated; and a mark that must not repeat
+   cannot go in the carpet's own tile. Unlit, so it costs a texture read a
+   pixel. It stays clear of the hidden shaft, which opens through it. */
+const SHADE_N=1024;
+function floorShade(hc,cx0,cy0,tables){
+  const N=SHADE_N, SZ=LW*CELL, px=SZ/N, A=new Float32Array(N*N).fill(1), at=v=>(v+SZ/2)/px;
+  const stamp=(x,z,hx,hz,fall,amt)=>{
+    const i0=Math.max(0,Math.floor(at(x-hx-fall))), i1=Math.min(N-1,Math.ceil(at(x+hx+fall))),
+          j0=Math.max(0,Math.floor(at(z-hz-fall))), j1=Math.min(N-1,Math.ceil(at(z+hz+fall)));
+    for(let j=j0;j<=j1;j++){
+      const dz=Math.max(0,Math.abs((j+0.5)*px-SZ/2-z)-hz);
+      for(let i=i0;i<=i1;i++){
+        const dx=Math.max(0,Math.abs((i+0.5)*px-SZ/2-x)-hx), d=Math.sqrt(dx*dx+dz*dz)/fall;
+        if(d<1) A[j*N+i]*=1-amt*(1-d)*(1-d);
+      }
+    }
+  };
+  for(const run of LIB.runs){
+    const a=cellToWorld2(run.cells[0].x,run.cells[0].y), n=run.cells.length, b=cellToWorld2(run.cells[n-1].x,run.cells[n-1].y);
+    const L=n*CELL/2, x=(a.x+b.x)/2, z=(a.z+b.z)/2, W=SHELF_D/2, al=run.axis===0;
+    stamp(x,z,al?L:W,al?W:L,0.32,0.62); stamp(x,z,al?L:W,al?W:L,1.3,0.34);
+  }
+  for(const {x,z,ry} of tables){
+    const f=Math.abs(Math.sin(ry))>0.5, hx=(f?TABLE_D:TABLE_W)/2, hz=(f?TABLE_W:TABLE_D)/2;
+    stamp(x,z,hx-0.75,hz-0.75,1.15,0.55);
+    for(const sx of[-1,1])for(const sz of[-1,1]) stamp(x+sx*(hx-0.18),z+sz*(hz-0.18),0.03,0.03,0.26,0.6);
+  }
+  const d=cellToWorld2(cx0,cy0), dl=(3*CELL-1.2)/2;
+  stamp(d.x,d.z,dl,0.88,0.34,0.62); stamp(d.x,d.z,dl,0.88,1.4,0.34);
+  for(const o of LIB.obstacles) stamp(o.x,o.z,o.r*0.35,o.r*0.35,o.r*1.15,0.5);
+  /* the wear, on a coarse grid read back bilinearly: broad, uneven, heaviest
+     on the way from the lift to the desk and along the fronts of the stacks */
+  const G=128, wear=new Float32Array((G+1)*(G+1)), h2=(x,y)=>hash(x*12.9898+y*78.233), sm=t=>t*t*(3-2*t);
+  const vn=(x,y)=>{ const i=Math.floor(x), j=Math.floor(y), u=sm(x-i), v=sm(y-j); return lerp(lerp(h2(i,j),h2(i+1,j),u),lerp(h2(i,j+1),h2(i+1,j+1),u),v); };
+  for(let j=0;j<=G;j++)for(let i=0;i<=G;i++){
+    const x=i/G*SZ-SZ/2, z=j/G*SZ-SZ/2;
+    const n=vn(i*0.11,j*0.11)*0.6+vn(i*0.37+9,j*0.37)*0.4, lane=Math.max(0,1-Math.abs(x-d.x)/2.4)*(z>d.z? 1 : 0);
+    wear[j*(G+1)+i]=clamp((n-0.44)*0.85+lane*0.10,0,0.34);
+  }
+  const out=new Uint8Array(N*N), W2=WALL_IN;
+  for(let j=0;j<N;j++){
+    const z=(j+0.5)*px-SZ/2, gy=(j+0.5)/N*G, y0=gy|0, fy=gy-y0;
+    for(let i=0;i<N;i++){
+      const x=(i+0.5)*px-SZ/2, gx=(i+0.5)/N*G, a=gx|0, fx=gx-a, o=y0*(G+1)+a;
+      const w=(wear[o]*(1-fx)+wear[o+1]*fx)*(1-fy)+(wear[o+G+1]*(1-fx)+wear[o+G+2]*fx)*fy;
+      const e=clamp(1-(W2-Math.max(Math.abs(x),Math.abs(z)))/0.8,0,1), r=Math.hypot(x-hc.x,z-hc.z), k=clamp((r-HOLE_R-0.25)/0.9,0,1);
+      out[j*N+i]=255*(1-A[j*N+i]*(1-w)*(1-0.5*e*e))*k;
+    }
+  }
+  const t=new THREE.DataTexture(out,N,N,THREE.AlphaFormat);
+  t.minFilter=THREE.LinearMipmapLinearFilter; t.magFilter=THREE.LinearFilter; t.generateMipmaps=true; t.anisotropy=2; t.needsUpdate=true;
+  /* only the squares with any shade in them are drawn, joined along each row */
+  const C=64, q=N/C, on=(a,b)=>{ for(let y=b*q;y<(b+1)*q;y++) for(let x=a*q;x<(a+1)*q;x++) if(out[y*N+x]>7) return true; return false; };
+  const pos=[], uv=[], nor=[], idx=[], P=k=>k/C*SZ-SZ/2;
+  for(let b=0;b<C;b++) for(let a=0;a<C;a++){
+    if(!on(a,b)) continue;
+    let e=a+1; while(e<C&&on(e,b)) e++;
+    const o=pos.length/3;
+    for(const[x,y]of[[a,b+1],[e,b+1],[e,b],[a,b]]){ pos.push(P(x),0,P(y)); uv.push(x/C,y/C); nor.push(0,1,0); }
+    idx.push(o,o+1,o+2,o,o+2,o+3); a=e;
+  }
+  const geo=new THREE.BufferGeometry();
+  geo.setAttribute("position",new THREE.Float32BufferAttribute(pos,3)); geo.setAttribute("normal",new THREE.Float32BufferAttribute(nor,3));
+  geo.setAttribute("uv",new THREE.Float32BufferAttribute(uv,2)); geo.setIndex(idx);
+  const m=new THREE.Mesh(geo,new THREE.MeshBasicMaterial({map:t, color:0x000000, transparent:true, depthWrite:false,
+    polygonOffset:true, polygonOffsetFactor:-1, polygonOffsetUnits:-1}));
+  m.position.y=0.004; m.renderOrder=-2;
+  scene.add(m);
+}
 /* ---------------- build ---------------- */
 export function buildLibrary(){
   ensureBooks();                       // the design pool, built on first visit
@@ -3272,12 +3495,11 @@ export function buildLibrary(){
      two cells behind the desk (the protected clearing keeps those cells open)
      — the librarian's way down. A carpet plug covers it seamlessly until the
      terminal ending digs it open (revealHole). */
-  texLibCarpet.repeat.set(LW,LH); texLibCarpetBump.repeat.set(LW,LH);
-  /* a whisper of specular: real broadloom is not matte, it just isn't shiny —
-     without it the pile's bump has nothing to catch and the floor stays the
-     flat plane it always was */
+  texLibCarpet.repeat.set(LW*2,LH*2);
+  /* a whisper of specular: broadloom is not matte, it just isn't shiny. No
+     bump: the loops' shading is in the map, and this floor is half the frame */
   const carpetMat=new THREE.MeshPhongMaterial({map:texLibCarpet,
-    bumpMap:texLibCarpetBump, bumpScale:0.022, specular:0x0a0c10, shininess:3});
+    specular:0x0a0c10, shininess:3});
   const holeC=cellToWorld2(cx0,cy0-2);
   {
     const shape=new THREE.Shape();
@@ -3361,14 +3583,14 @@ export function buildLibrary(){
   const clearOf=(x,z,r)=>Math.hypot(x-holeC.x,z-holeC.z)>=HOLE_R+r+0.7 &&
     LIB.obstacles.every(o=>Math.hypot(x-o.x,z-o.z)>=o.r+r+0.25);
   /* tables + chairs + the occasional vintage machine */
-  const pcTables=new Set();
+  const pcTables=new Set(), stood=[];
   while(pcTables.size<Math.min(8,tables.length)) pcTables.add(Math.floor(srand()*tables.length));
   let eggArmed=false;
   tables.forEach((tc,i)=>{
     const p=cellToWorld2(tc.x,tc.y);
     const tb=makeTable();
     tb.position.set(p.x,0,p.z); tb.rotation.y=Math.floor(srand()*2)*Math.PI/2;
-    scene.add(tb);
+    scene.add(tb); stood.push({x:p.x, z:p.z, ry:tb.rotation.y});
     const nCh=srand()<0.85? 1+Math.floor(srand()*3) : 0;
     for(let c=0;c<nCh;c++){
       const ang=srand()*Math.PI*2;
@@ -3493,6 +3715,7 @@ export function buildLibrary(){
       else spawnBook(scene,pickBook(),x,0.002,z,1,{flat:true,yaw:Math.random()*6.28});
     }
   }
+  floorShade(holeC,cx0,cy0,stood);
   dressWalls(0);
   /* every pane of picture glass in the room, merged: it is transparent, so
      batchStatic leaves it alone */
@@ -3624,6 +3847,10 @@ export function buildLibrary(){
      Regrouped by material the room draws in ~200-350. Splitting the batches
      by region to let far ones cull cost more calls than it saved triangles. */
   LIB.batch=batchStatic(scene);
+  /* the room's own shell is behind everything in it: drawn last, whatever
+     stands in front has already cost it those pixels */
+  scene.traverse(o=>{ if(o.isMesh&&(o.material===carpetMat||o.material===libWallMat||o.material===ceilMat)) o.renderOrder=2;
+    else if(o.isMesh&&o.material===shelfMatIn) o.renderOrder=1; });
   /* freeze every static object's matrix (shelves, furniture, dressing,
      fixtures, merged walls). The spider is added after this returns; the discs
      and the elevator are tagged animated, so the sweep skips them. */
@@ -3795,15 +4022,15 @@ export function startDeadPC(it){
 
 /* ---- shared-asset registration (module-level singletons reused across every
    library build; teardown must never dispose these) ---- */
-markShared(texLibWall,texLibCarpet,texLibCarpetBump,texLibCeil,texShelfWood,texDeskWood,texPages,texPagesAged,texBrushed,
+markShared(texLibWall,texLibCarpet,texLibCeil,texShelfWood,texDeskWood,texPages,texPagesAged,texBrushed,
            texCaveRock,   // the way down is cut in THE NEST's rock (cave.js marks it too — the Set dedupes)
            texGalv,housingMat2,tubeGeo2,
-           SOCK_GEO,GUARD_GEO,RIB_GEO,CORD_GEO,EYE_GEO);   // the strip lights' shared hardware
-markShared(shelfMat,deskMat,shelfMatH,deskMatH,texShelfWoodH,texDeskWoodH,texBeige,
+           TROUGH_GEO,texLibTrough,HOOK_GEO,COLUMN_GEO);
+markShared(shelfMat,shelfMatIn,deskMat,deskMatH,texDeskWoodH,texBeige,
            darkMetalMat,beigePlastic,beigePlasticDark,plasticWrap,shutterMat,discHubMat,
            bookendMat,accentWood,accentBrass,mannequinMat,mannequinDark,webMat);
 markShared(jarGlassMat,jarDregsMat,hourGlassMat,sandMat,candleMat,JAR_GEO,JAR_LID_GEO,JAR_DREGS_GEO);
-markShared(wainPanelMat,skirtMat,wireMat,ghostMat,corkMat,clockFaceMat,bakeliteMat,exitSignMat,
+markShared(wainPanelMat,wireMat,ghostMat,corkMat,clockFaceMat,bakeliteMat,exitSignMat,
            staffSignMat,darkWoodMat,doorGlassMat,...pinMats,
            texCork,texGhost,texClockFace,texExitSign,texStaffSign);
 markShared(deskShadeMat,closedCardMat,closedCardMat.map,MOUSE_GEO,BEZEL_GEO,filmBack,filmFront,texStretchFilm);

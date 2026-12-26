@@ -1139,26 +1139,30 @@ export const envMetal=(()=>{
 })();
 texFor(1);
 /* ================= THE END — the infinite library ================= */
+/* the building's own random stream: its surfaces come out the same on every
+   build and never disturb the shared one */
+const libRng=s=>()=>{ s=(s*1103515245+12345)&0x7fffffff; return s/0x7fffffff; };
 /* aged institutional plaster, TILEABLE: the walls are 8m boxes mixed with
    odd-sized elevator flanks, so the texture must map at a fixed world
    scale (scaleBoxUV below) and wrap seamlessly — no baked-in baseboard
    (that's real geometry now), no features that betray the tile seam. */
-export const texLibWall = makeCanvas(256,256,(g,w,h)=>{
+export const texLibWall = makeCanvas(512,512,(g,w,h)=>{
+  const r=libRng(71);
   g.fillStyle="#878173";g.fillRect(0,0,w,h);
-  for(let i=0;i<700;i++){               // plaster mottling, low contrast
-    const v=Math.random();
-    g.fillStyle=`rgba(${v<0.5?100:134},${v<0.5?94:128},${v<0.5?82:112},${0.04+Math.random()*0.06})`;
-    g.fillRect(Math.random()*w,Math.random()*h,Math.random()*5+2,Math.random()*10+3);
-  }
-  for(let i=0;i<8;i++){                 // faint grime bands that fade in AND out (seam-safe)
-    const x=Math.random()*w, ww=2+Math.random()*6, y0=Math.random()*h*0.5;
-    const gr=g.createLinearGradient(0,y0,0,y0+h*0.45);
-    const a=0.04+Math.random()*0.07;
-    gr.addColorStop(0,"rgba(60,56,46,0)");
-    gr.addColorStop(0.5,`rgba(60,56,46,${a})`);
-    gr.addColorStop(1,"rgba(60,56,46,0)");
-    g.fillStyle=gr;g.fillRect(x,y0,ww,h*0.45);
-  }
+  const soft=(x,y,rad,sx,sy,rot,rgb,a)=>{
+    for(const ox of[0,-w,w]) for(const oy of[0,-h,h]){
+      if(x+ox+rad*2<0||x+ox-rad*2>w||y+oy+rad*2<0||y+oy-rad*2>h) continue;
+      g.save(); g.translate(x+ox,y+oy); g.rotate(rot); g.scale(sx,sy);
+      const gr=g.createRadialGradient(0,0,0,0,0,rad); gr.addColorStop(0,`rgba(${rgb},${a})`); gr.addColorStop(1,`rgba(${rgb},0)`);
+      g.fillStyle=gr; g.fillRect(-rad,-rad,rad*2,rad*2); g.restore();
+    }
+  };
+  /* the float's passes: long shallow lenses of plaster lying every way */
+  for(let i=0;i<230;i++) soft(r()*w,r()*h,22+r()*46,1,0.16+r()*0.2,r()*Math.PI,r()<0.5?"98,92,80":"158,151,134",0.10+r()*0.12);
+  for(let i=0;i<26;i++) soft(r()*w,r()*h,50+r()*70,1,0.6+r()*0.4,r()*Math.PI,r()<0.5?"104,98,84":"146,140,124",0.10);
+  /* pinholes and grit left in the skim coat */
+  for(let i=0;i<240;i++) soft(r()*w,r()*h,1.2+r()*1.6,1,1,0,r()<0.6?"70,65,55":"170,163,146",0.12+r()*0.16);
+  addGrain(g,w,h,[9,9,8]);
 });
 /* rescale a BoxGeometry's per-face UVs so a RepeatWrapping texture maps at
    `m` meters per tile on every face, whatever the box dimensions — adjacent
@@ -1181,75 +1185,37 @@ export function scaleBoxUV(geo,w,h,d,m,skip){
   return geo;
 }
 /* ---- the thick grey-blue carpet that mutes every footstep ----
-   It tiles at 4m, so the pile itself is sub-pixel and drawing 26 000 dots
-   only ever averaged back out to the flat field it started from. What
-   actually READS at this scale is what a real commercial broadloom is
-   recognisable by: BERBER FLECKS — a scatter of contrasting fibre in rust
-   and ochre and bone, dense enough to break the field at your feet and
-   fine enough to blur into tone across the room — plus the loop rows, a
-   tone-on-tone lattice, and the wear the building has walked into it.
-   It carries a matching bump map (below), which is what finally lets a
-   point light rake across the pile instead of sliding over a flat plane. */
-const CARPET_PX=(g,w,h)=>{
-  g.fillStyle="#333c4a";g.fillRect(0,0,w,h);
-  /* the loop pile: rows of tufts, every other row offset half a gauge */
-  for(let y=0;y<h;y+=4){
-    const off=(y/4)%2? 2:0;
-    for(let x=0;x<w;x+=4){
-      const v=Math.random();
-      g.fillStyle=`rgba(${v<.5?26:78},${v<.5?32:90},${v<.5?44:110},${0.16+Math.random()*0.22})`;
-      g.fillRect(x+off,y,2.6,2.6);
+   A looped berber at 256 px/m over a 2m tile: every loop is a small dome
+   with a dark gap round it, each its own height and its own dye lot, one in
+   nine a contrasting yarn (rust, ochre, bone). The same canvas is the bump
+   map, so the light rakes the loops that are drawn. The rows are knocked off
+   true loop by loop — a lattice at any contrast is ceramic tile — and
+   NOTHING unique is in it: at a 2m repeat a single stain would march across
+   the room. The blotches and the walked-in dirt are floorShade's (library.js),
+   which covers the whole floor once. */
+export const texLibCarpet = makeCanvas(512,512,(g,w,h)=>{
+  const r=libRng(33), P=4, n=w/P, L=[];
+  const FLECK=[[176,140,88],[142,84,54],[190,182,160],[78,100,126],[108,76,64]];
+  for(let i=0;i<n*n;i++){
+    const f=r()<0.11, v=0.80+r()*0.34, k=f? 0.16+r()*0.26 : 0, F=FLECK[Math.floor(r()*FLECK.length)];
+    L.push([(r()-0.5)*1.9,(r()-0.5)*1.9,v,k,F]);
+  }
+  const im=g.createImageData(w,h), D=im.data, B=[60,70,86];
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+    /* the nearest loop of the nine round this pixel */
+    const cy=Math.floor(y/P); let bd=1e9, bl=null;
+    for(let j=-1;j<=1;j++){
+      const ry=cy+j, off=(ry&1)?P/2:0, cx=Math.floor((x-off)/P);
+      for(let i=-1;i<=1;i++){
+        const c=L[((ry+n)%n)*n+((cx+i+n)%n)], dx=x+0.5-((cx+i+0.5)*P+off+c[0]), dy=(y+0.5-((ry+0.5)*P+c[1]))*0.85, d=dx*dx+dy*dy;
+        if(d<bd){ bd=d; bl=c; }
+      }
     }
+    const s=(0.52+0.58*Math.max(0,1-bd/7.5))*bl[2], o=(y*w+x)*4;
+    for(let c=0;c<3;c++) D[o+c]=(B[c]*(1-bl[3])+bl[4][c]*bl[3])*s;
+    D[o+3]=255;
   }
-  /* berber flecks — the thing that says "carpet" from any distance */
-  const FLECK=["190,150,92","150,86,52","206,198,176","74,96,120","112,74,60"];
-  for(let i=0;i<2600;i++){
-    g.fillStyle=`rgba(${FLECK[Math.floor(Math.random()*FLECK.length)]},${0.10+Math.random()*0.30})`;
-    g.fillRect(Math.random()*w,Math.random()*h,1+Math.random()*2.4,1+Math.random()*2);
-  }
-  /* a tone-on-tone lattice woven into it at 64px = half a metre. Kept
-     FAINT on purpose: at any real contrast this stops reading as a weave
-     and starts reading as grout, and the floor turns to ceramic tile. */
-  g.strokeStyle="rgba(24,29,38,0.09)";g.lineWidth=2;
-  for(let k=0;k<=w;k+=64){
-    g.beginPath();g.moveTo(k,0);g.lineTo(k,h);g.stroke();
-    g.beginPath();g.moveTo(0,k);g.lineTo(w,k);g.stroke();
-  }
-  /* the last vacuum anyone ran, and what has been dragged over it since */
-  for(let i=0;i<7;i++){
-    const x=Math.random()*w, ww=26+Math.random()*54;
-    g.fillStyle=`rgba(${Math.random()<0.5?"20,25,34":"92,104,126"},0.05)`;
-    g.fillRect(x,0,ww,h);
-  }
-  for(let i=0;i<11;i++){                // pressure stains, dust shadows
-    const x=Math.random()*w,y=Math.random()*h,r=20+Math.random()*70;
-    g.save();g.translate(x,y);g.rotate(Math.random()*Math.PI);g.scale(1,0.5+Math.random()*0.8);
-    const gr=g.createRadialGradient(0,0,2,0,0,r);
-    gr.addColorStop(0,`rgba(14,16,22,${0.10+Math.random()*0.16})`);gr.addColorStop(1,"rgba(14,16,22,0)");
-    g.fillStyle=gr;g.fillRect(-r,-r,r*2,r*2);g.restore();
-  }
-};
-export const texLibCarpet = makeCanvas(512,512,CARPET_PX);
-/* the pile's relief: the same tuft grid in greyscale, with the worn lanes
-   pressed flat. Kept SHALLOW — carpet is soft, and a hard bump on a floor
-   plane this big reads as gravel. */
-export const texLibCarpetBump = makeCanvas(512,512,(g,w,h)=>{
-  g.fillStyle="#808080";g.fillRect(0,0,w,h);
-  for(let y=0;y<h;y+=4){
-    const off=(y/4)%2? 2:0;
-    for(let x=0;x<w;x+=4){
-      const v=140+Math.random()*90|0;
-      g.fillStyle=`rgb(${v},${v},${v})`;
-      g.fillRect(x+off,y,2.6,2.6);
-    }
-  }
-  g.fillStyle="rgba(48,48,48,0.20)";     // the lattice sits low in the weave
-  for(let k=0;k<=w;k+=64){ g.fillRect(k-1,0,2,h); g.fillRect(0,k-1,w,2); }
-  for(let i=0;i<9;i++){                  // walked flat
-    const x=Math.random()*w, ww=26+Math.random()*54;
-    g.fillStyle="rgba(96,96,96,0.30)";
-    g.fillRect(x,0,ww,h);
-  }
+  g.putImageData(im,0,0);
 });
 /* high dark ceiling: old planks, swallowed by the murk anyway */
 export const texLibCeil = makeCanvas(256,256,(g,w,h)=>{
@@ -1261,67 +1227,65 @@ export const texLibCeil = makeCanvas(256,256,(g,w,h)=>{
   }
 });
 /* worn dark walnut for the stacks; a warmer oak for tables & the desk.
-   Grain runs down the image (v). It was 420 straight dashes, which is what
-   made every board read as painted MDF: timber grain is continuous and it
-   WANDERS, so each line here is one stroke the full height of the canvas,
-   drifting on whole sine cycles so it meets itself across the v seam. No
-   knots — this tiles every 0.9m, and a knot would stamp itself down every
-   board in the building on that pitch. */
-function woodTex(base,dark,light){
+   Grain runs down the image (v). What says timber is GROWTH: broad seasons,
+   each fading up from pale spring wood to a hard dark edge and starting
+   again, wandering together the way rings cut on the slope do, with the open
+   pores strung along those edges. Evenly scattered lines are corduroy. Every
+   stroke runs the full height on whole sine cycles, so it meets itself across
+   the v seam. No knots — this tiles every 0.9m, and a knot would stamp itself
+   down every board in the building on that pitch. It is its own bump map. */
+function woodTex(base,dark,light,seed){
   return makeCanvas(512,512,(g,w,h)=>{
+    const r=libRng(seed);
     g.fillStyle=base;g.fillRect(0,0,w,h);
-    const wrapX=(x,fn)=>{ fn(x); if(x<60) fn(x+w); if(x>w-60) fn(x-w); };
-    /* board-to-board tone: planks cut from different trees */
-    for(let i=0;i<6;i++){
-      const x0=Math.random()*w, bw=50+Math.random()*140, a=0.04+Math.random()*0.07;
-      const col=Math.random()<0.5? dark:light;
-      wrapX(x0,x=>{
-        const gr=g.createLinearGradient(x-bw/2,0,x+bw/2,0);
-        gr.addColorStop(0,`rgba(${col},0)`); gr.addColorStop(0.5,`rgba(${col},${a})`); gr.addColorStop(1,`rgba(${col},0)`);
-        g.fillStyle=gr; g.fillRect(x-bw/2,0,bw,h);
-      });
+    const wrapX=(x,fn)=>{ fn(x); if(x<70) fn(x+w); if(x>w-70) fn(x-w); };
+    /* the drift is one field across the board, so neighbouring rings keep company */
+    const p1=r()*7,p2=r()*7,p3=r()*7;
+    const drift=(x,y)=>{ const u=x/w*Math.PI*2, v=y/h*Math.PI*2;
+      return 9*Math.sin(v+p1+Math.sin(u)*1.1)+4*Math.sin(v*2+p2+Math.cos(u+1)*1.4)+1.4*Math.sin(v*5+p3+u); };
+    const line=(x0,lw,style)=>{ g.strokeStyle=style; g.lineWidth=lw;
+      wrapX(x0,x=>{ g.beginPath(); for(let y=0;y<=h;y+=16){ const q=x+drift(x0,y); y? g.lineTo(q,y) : g.moveTo(q,y); } g.stroke(); }); };
+    /* the seasons */
+    const edges=[]; let x=0;
+    while(x<w-7){ const s=7+r()*r()*34; edges.push([x,Math.min(s,w-x)]); x+=s; }
+    for(const [x0,s] of edges){
+      const a=0.10+r()*0.15, m=Math.max(3,Math.round(s/2.2));
+      for(let k=0;k<m;k++){ const t=k/m; line(x0-s*t,s/m+0.8,`rgba(${dark},${a*Math.pow(1-t,2.2)})`); }
+      line(x0+1.4,1.2,`rgba(${light},${0.10+r()*0.12})`);
     }
-    /* the grain itself */
-    for(let i=0;i<300;i++){
-      const x0=Math.random()*w, amp=1+Math.random()*5, cyc=1+Math.floor(Math.random()*2),
-            ph=Math.random()*7, ph2=Math.random()*7;
-      const col=Math.random()<0.6? dark:light;
-      g.strokeStyle=`rgba(${col},${0.05+Math.random()*0.16})`;
-      g.lineWidth=0.6+Math.random()*1.8;
-      wrapX(x0,xx=>{
-        g.beginPath();
-        for(let y=0;y<=h;y+=8){
-          const x=xx+Math.sin(y/h*Math.PI*2*cyc+ph)*amp+Math.sin(y/h*Math.PI*2*(cyc+2)+ph2)*amp*0.35;
-          y? g.lineTo(x,y) : g.moveTo(x,y);
-        }
-        g.stroke();
-      });
-    }
-    /* pores, laid along the grain */
-    for(let i=0;i<3200;i++){
-      g.fillStyle=`rgba(${dark},${0.05+Math.random()*0.12})`;
-      g.fillRect(Math.random()*w,Math.random()*h,1,2+Math.random()*6);
+    for(let i=0;i<110;i++) line(r()*w,0.5+r()*0.9,`rgba(${r()<0.5?dark:light},${0.04+r()*0.08})`);
+    /* pores: short dark slots, most of them just behind a ring's edge */
+    for(let i=0;i<4200;i++){
+      const e=edges[Math.floor(r()*edges.length)], px=r()<0.65? e[0]-r()*r()*e[1]*0.7 : r()*w, y=r()*h, l=3+r()*13;
+      g.fillStyle=`rgba(${dark},${0.10+r()*0.20})`;
+      g.fillRect((px+drift(px,y)+w)%w,y,0.9,l);
     }
     /* handling: soft lighter wear and darker grime, no edges anywhere */
     for(let i=0;i<10;i++){
-      const x0=Math.random()*w, y0=Math.random()*h, r=30+Math.random()*90;
-      const col=Math.random()<0.5? "16,11,7" : light;
-      wrapX(x0,x=>{
-        const gr=g.createRadialGradient(x,y0,1,x,y0,r);
-        gr.addColorStop(0,`rgba(${col},${0.04+Math.random()*0.06})`); gr.addColorStop(1,`rgba(${col},0)`);
-        g.fillStyle=gr; g.fillRect(x-r,y0-r,r*2,r*2);
+      const x0=r()*w, y0=r()*h, q=30+r()*90, col=r()<0.5? "16,11,7" : light, a=0.04+r()*0.05;
+      wrapX(x0,xx=>{
+        const gr=g.createRadialGradient(xx,y0,1,xx,y0,q);
+        gr.addColorStop(0,`rgba(${col},${a})`); gr.addColorStop(1,`rgba(${col},0)`);
+        g.fillStyle=gr; g.fillRect(xx-q,y0-q,q*2,q*2);
       });
-    }
-    /* scratches across the grain, thin and pale */
-    for(let i=0;i<40;i++){
-      g.strokeStyle=`rgba(${light},${0.06+Math.random()*0.1})`; g.lineWidth=0.7;
-      const x=Math.random()*w, y=Math.random()*h, a=(Math.random()-0.5)*1.2+Math.PI/2, l=6+Math.random()*30;
-      g.beginPath(); g.moveTo(x,y); g.lineTo(x+Math.sin(a)*l,y+Math.cos(a)*l*0.3); g.stroke();
     }
   });
 }
-export const texShelfWood = woodTex("#43321f","26,17,9","96,74,46");
-export const texDeskWood  = woodTex("#5a452c","36,24,12","122,96,58");
+export const texShelfWood = woodTex("#493521","22,14,8","108,82,50",5);
+export const texDeskWood  = woodTex("#624a2d","36,23,11","140,110,66",17);
+/* the inside of a strip light, lip to lip up the image: brightest behind the
+   two tubes, falling away down the wings and into the ends. It multiplies a
+   colour lights.js drives, so it stays bright on average */
+export const texLibTrough = makeCanvas(64,64,(g,w,h)=>{
+  const im=g.createImageData(w,h), D=im.data;
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+    const z=(y+0.5)/h*0.5-0.25, u=(x+0.5)/w, q=t=>Math.exp(-Math.pow((z-t)/0.055,2));
+    const wing=Math.abs(z)>0.162? 0.66-(Math.abs(z)-0.162)*2.4 : 0.66, end=Math.min(1,0.42+Math.min(u,1-u)*7);
+    const v=255*Math.min(1,(wing+0.34*(q(-0.09)+q(0.09))))*end, o=(y*w+x)*4;
+    D[o]=v; D[o+1]=v*0.985; D[o+2]=v*0.95; D[o+3]=255;
+  }
+  g.putImageData(im,0,0);
+});
 /* ---- the machines ----
    Moulded beige ABS, thirty years yellowed. Flat colour was doing the whole
    job before, which is why every computer in the building read as a stack
