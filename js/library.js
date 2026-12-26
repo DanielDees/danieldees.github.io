@@ -507,6 +507,65 @@ function profNormals(prof){
   const mix=(p,q)=>{ if(!p||!q||p[0]*q[0]+p[1]*q[1]<0.55) return null; const x=p[0]+q[0], y=p[1]+q[1], l=Math.hypot(x,y); return [x/l,y/l]; };
   return S.map((s,k)=>[mix(S[k-1],s)||s, mix(s,S[k+1])||s]);
 }
+/* a rounded rectangle carried along z through `steps` [z, hx, hy, r, cy], read
+   from the back forward: a moulded plastic shell, arrises and all, in one
+   skin (read past the front and back in again it lines the opening). `n`
+   segments a corner; `cap` closes the first step from behind */
+function loftRR(J,steps,n,o={}){
+  const M=4*(n+1), ph=[], ox=o.x||0;
+  for(let c=0;c<4;c++) for(let k=0;k<=n;k++) ph.push([(c+k/n)*Math.PI/2,c]);
+  const sg=[[1,1],[-1,1],[-1,-1],[1,-1]], P=steps.map(([z,hx,hy,r,cy=0])=>ph.map(([a,c])=>
+    [ox+sg[c][0]*(hx-r)+Math.cos(a)*r, cy+sg[c][1]*(hy-r)+Math.sin(a)*r, z]));
+  const N=ph.map(([a])=>{ const c=Math.cos(a), s=Math.sin(a);
+    return profNormals(steps.map(([z,hx,hy,r,cy=0])=>[(hx-r)*Math.abs(c)+(hy-r)*Math.abs(s)+cy*s+r,z])).map(e=>e.map(q=>[c*q[0],s*q[0],q[1]])); });
+  for(let k=0;k<steps.length-1;k++) for(let j=0;j<M;j++){
+    const i=(j+1)%M, f=Math.abs(ph[j][0]-ph[i][0])<1e-6||j===M-1;
+    J.quad(P[k][j],P[k][i],P[k+1][i],P[k+1][j],2,(o.seed||0)+(f?j:0),[N[j][k][0],N[i][k][0],N[i][k][1],N[j][k][1]]);
+  }
+  if(o.cap) for(let i=0;i<M/2-1;i++) J.quad(P[0][i],P[0][M-1-i],P[0][M-2-i],P[0][i+1],0,o.seed||0);
+}
+/* turned work: a profile [[r,y]…], bottom to top, spun about y at `at`; sharp
+   where the profile is sharp, unlike a LatheGeometry. A radius of 0 closes it */
+function turn(J,prof,n,at=[0,0,0],sx=1,sz=1){
+  const N=profNormals(prof), P=(k,j)=>{ const a=j/n*Math.PI*2; return [at[0]+Math.cos(a)*prof[k][0]*sx, at[1]+prof[k][1], at[2]-Math.sin(a)*prof[k][0]*sz]; };
+  const D=(q,j)=>{ const a=j/n*Math.PI*2, x=Math.cos(a)*q[0]/sx, z=-Math.sin(a)*q[0]/sz, l=Math.hypot(x,q[1],z)||1; return [x/l,q[1]/l,z/l]; };
+  for(let k=0;k<prof.length-1;k++) for(let j=0;j<n;j++){
+    J.quad(P(k,j),P(k,j+1),P(k+1,j+1),P(k+1,j),1,k*0.3,[D(N[k][0],j),D(N[k][0],j+1),D(N[k][1],j+1),D(N[k][1],j)]);
+    const o=J.i.length;                              // a pole is a point: half the quad is nothing
+    if(!prof[k][0]) J.i.splice(o-6,3); else if(!prof[k+1][0]) J.i.length=o-3;
+  }
+}
+/* a flat front with rectangular openings [x0,x1,y0,y1] cut in it, facing +z */
+function pierced(J,x0,x1,y0,y1,z,holes,seed=0){
+  const xs=[...new Set([x0,x1,...holes.flatMap(h=>[h[0],h[1]])])].sort((a,b)=>a-b);
+  for(let i=0;i<xs.length-1;i++){
+    const a=xs[i], b=xs[i+1], cut=holes.filter(h=>h[0]<=a&&h[1]>=b).sort((p,q)=>p[2]-q[2]);
+    let y=y0;
+    for(const h of[...cut,[0,0,y1,y1]]){ if(h[2]>y) J.quad([a,y,z],[b,y,z],[b,h[2],z],[a,h[2],z],0,seed); y=h[3]; }
+  }
+}
+/* a closed-round skin from P(u,v), nv+1 rings of nu points, pinched
+   shut at v=0 and 1: normals are met
+   across the seam and at the poles, so a deformed shell never creases */
+function skinGeo(P,nu,nv,uv=(u,v)=>[u,v]){
+  const pos=[], tex=[], idx=[], R=nu+1;
+  for(let j=0;j<=nv;j++) for(let i=0;i<=nu;i++){ pos.push(...P((i%nu)/nu,j/nv,i%nu,j)); tex.push(...uv(i/nu,j/nv)); }
+  for(let j=0;j<nv;j++) for(let i=0;i<nu;i++){ const a=j*R+i; if(j) idx.push(a,a+1,a+R+1); if(j<nv-1) idx.push(a,a+R+1,a+R); }
+  const g=new THREE.BufferGeometry();
+  g.setAttribute("position",new THREE.Float32BufferAttribute(pos,3));
+  g.setAttribute("uv",new THREE.Float32BufferAttribute(tex,2));
+  g.setIndex(idx); g.computeVertexNormals();
+  const n=g.attributes.normal;
+  for(let j=0;j<=nv;j++){
+    const a=j*R, set=j%nv? [a,a+nu] : Array.from({length:R},(_,i)=>a+i), m=[0,0,0];
+    for(const k of set){ m[0]+=n.getX(k); m[1]+=n.getY(k); m[2]+=n.getZ(k); }
+    const l=Math.hypot(...m)||1; for(const k of set) n.setXYZ(k,m[0]/l,m[1]/l,m[2]/l);
+  }
+  return g;
+}
+/* the room is laid out from one random stream: a maker that needs fewer rolls
+   than its rolls once came to spends the rest, and nothing after it moves */
+const spend=n=>{ while(n-->0) Math.random(); };
 const darkMetalMat=new THREE.MeshPhongMaterial({color:0x474b50, specular:0x303336, shininess:36});
 const beigePlastic=new THREE.MeshPhongMaterial({map:texBeige, specular:0x2a2822, shininess:18});
 const beigePlasticDark=new THREE.MeshPhongMaterial({map:texBeige, color:0x6f6a5b,
@@ -540,77 +599,48 @@ const plasticWrap=new THREE.MeshPhongMaterial({map:texWrapFilm, color:0xdde6ea,
 const wrapTapeMat=new THREE.MeshPhongMaterial({map:texTape, color:0x8c8a80,
   specular:0x3a3830, shininess:18, transparent:true, opacity:0.62,
   depthWrite:false, side:THREE.DoubleSide});
-/* the bundle's surface, as a function of (u around, v base→gather). Both the
-   film and the tape bands sample this one shape, so a band can never float
-   off the sheet it is supposed to be holding shut. */
+/* the sheet, as a function of (u around, v floor→crown). It hangs off what is
+   under it: closed over the crown of the head, drawn in a straight bridge to
+   the shoulders, then falling to the floor in folds that deepen as they fall.
+   Both the film and the tape bands sample this one shape, so a band can never
+   float off the sheet it is holding shut. */
 function wrapShape(w,d,h){
-  const n=3.2;                                   // rounded-rectangle section
-  const slack=0.035+Math.random()*0.02;          // how far off the object it stands
-  const a=w/2+slack, b=d/2+slack;
-  /* Fold harmonics. k is an INTEGER on purpose — u wraps, and a fractional
-     wavelength puts a hard crease down the seam. The LOW orders carry most
-     of the amplitude and that is the whole point: what makes a bundle read
-     as crumpled is its SILHOUETTE, and the first pass spent its amplitude
-     on k=5 and 7, which is surface ripple you cannot see against the sky.
-     k=1 is the big asymmetric lobe — the side the sheet was pulled from. */
+  const slack=Math.random()*0.02;
+  /* k is an INTEGER on purpose: u wraps, and a fractional wavelength puts a
+     hard crease down the seam. The LOW orders carry the amplitude, because
+     what reads as crumpled is the silhouette */
   const harm=[];
-  for(const[k,a]of[[1,0.150],[2,0.165],[3,0.105],[5,0.045],[7,0.024]])
+  for(const[k,a]of[[2,0.050],[3,0.050],[5,0.055],[7,0.040],[9,0.022]])
     harm.push({k, amp:a*(0.65+Math.random()*0.7),
-               ph:Math.random()*7, vq:(Math.random()-0.5)*9});
-  /* the vq spread above is the other half of it: with a small drift every
-     ridge runs the full height of the bag and the thing comes out FLUTED,
-     like a column. At this spread a fold wanders most of the way round as
-     it rises, which is what a sheet gathered at one end actually does. */
+               ph:Math.random()*7, vq:(Math.random()-0.5)*2.6});
   const vph=Math.random()*7, vph2=Math.random()*7;
   const lean=(Math.random()-0.5)*0.05;           // nothing hangs plumb
-  /* envelope: tucked under at the foot, slack and uneven through the body,
-     pinched into the twist at the top — but never to a POINT, which is a
-     cone. It closes on a stub, and the knot sits on that. */
-  const env=v=>{
-    const lump=1+0.055*Math.sin(v*Math.PI*2.6+vph)+0.03*Math.sin(v*Math.PI*4.3+vph2);
-    if(v<0.10) return (0.62+0.38*(v/0.10))*lump;
-    if(v>0.80){ const k=(v-0.80)/0.20; return (1-0.80*(k*k*(3-2*k)))*lump; }
-    return lump;
-  };
+  /* [metres below the crown, radius] */
+  const RAD=[[0,0.02],[0.018,0.095],[0.06,0.138],[0.14,0.158],[0.24,0.168],[0.38,0.262],[0.46,0.280],[0.75,0.312],[1.05,0.318],[9,0.44]];
+  const rad=y=>{ let i=1; while(RAD[i][0]<y) i++; const [a,p]=RAD[i-1], [b,q]=RAD[i]; return lerp(p,q,(y-a)/(b-a)); };
+  const kx=0.5+w/(w+d), kz=0.5+d/(w+d);
   return (u,v,off)=>{
-    const th=u*Math.PI*2;
-    const e=env(v), taper=Math.min(1,e*1.6);     // folds die into the gather
+    const th=u*Math.PI*2, y=v*h, dn=h-y, fall=clamp((dn-0.30)/0.9,0.10,1);
     let f=0;
     for(const q of harm) f+=q.amp*Math.sin(th*q.k+q.ph+v*q.vq);
-    f=f*taper+0.022*Math.sin(v*Math.PI*5+th*2)*taper;
-    const s=(1+f)*e+(off||0);
-    const ct=Math.cos(th), st=Math.sin(th);
-    const r=Math.pow(Math.pow(Math.abs(ct/a),n)+Math.pow(Math.abs(st/b),n),-1/n);
-    return [ct*r*s+lean*h*v, v*h, st*r*s];
+    f=f*fall+0.030*Math.sin(v*17+th*2+vph)*(1-fall)+0.012*Math.sin(v*29+th*3+vph2);
+    const r=(rad(dn)+slack*fall)*(1+f)+(off||0);
+    return [Math.cos(th)*r*kx+lean*(1-v*v)*h, y+(v<0.001? 0.012+0.010*Math.sin(th*5+vph) : 0), Math.sin(th)*r*kz];
   };
 }
-/* the sheet: a (NU+1)×(NV+1) grid closed with a fan at each pole. It CLOSES
-   at both ends for the lathe reason — an open ring on a DoubleSide surface
-   is a rim you can see the inside of the bag through end-on. */
+/* COARSE on purpose: with flatShading the panel count IS the fold count, and
+   a fine grid gives facets too small to read as anything but a smooth shell */
 function wrapSheetGeo(P,h){
-  /* COARSE on purpose: with flatShading the panel count IS the fold count,
-     and a 32×20 grid gives facets too small to read as anything but a
-     smooth shell */
-  const NU=20, NV=14, pos=[], uv=[], idx=[];
-  const push=(p,u,v)=>{ pos.push(p[0],p[1],p[2]); uv.push(u,v); };
+  spend(2);
+  const NU=27, V=[0,0.09,0.20,0.32,0.45,0.57,0.67,0.745,0.80,0.855,0.905,0.95,0.982,1], NV=V.length-1, pos=[], uv=[], idx=[], R=NU+1;
   for(let j=0;j<=NV;j++)for(let i=0;i<=NU;i++){
-    const u=i/NU, v=j/NV;
-    push(P(u===1?0:u,v),u,v);
+    const u=i/NU, v=V[j], p=P((i%NU)/NU+(j&1? 0.5/NU : 0),v);  // every other ring turned half a panel: folds run off square
+    pos.push(...p); uv.push(u,v);
   }
-  const R=NU+1;
   for(let j=0;j<NV;j++)for(let i=0;i<NU;i++){
     const A=j*R+i, B=A+1, C=A+R, D=C+1;
-    idx.push(A,C,B, B,C,D);
+    if(j&1) idx.push(A,C,D, A,D,B); else idx.push(A,C,B, B,C,D);
   }
-  /* the foot: a fan closing onto the floor, just clear of it */
-  const foot=pos.length/3;
-  push([0,0.004,0],0.5,0);
-  for(let i=0;i<NU;i++) idx.push(foot,i,i+1);
-  /* the knot: the gather twisted up into a short stub, leaning off plumb */
-  const knot=pos.length/3;
-  push([(Math.random()-0.5)*0.05,h+0.055,(Math.random()-0.5)*0.05],0.5,1);
-  const last=NV*R;
-  for(let i=0;i<NU;i++) idx.push(knot,last+i+1,last+i);
   const g=new THREE.BufferGeometry();
   g.setAttribute("position",new THREE.Float32BufferAttribute(pos,3));
   g.setAttribute("uv",new THREE.Float32BufferAttribute(uv,2));
@@ -667,7 +697,7 @@ const filmBack=filmMat(THREE.BackSide), filmFront=filmMat(THREE.FrontSide);
    under it. The sections follow the chair built by makeChair. */
 function makeChairWrap(){
   const g=new THREE.Group();
-  const NU=40, NV=24, Y0=0.13, YS=0.5, YT=1.06, YF=1.1, N=5;
+  const NU=28, NV=14, Y0=0.13, YS=0.5, YT=1.06, YF=1.1, N=5;
   const ph=Math.random()*9, ph2=Math.random()*9;
   const sect=y=>{
     if(y<=YS) return {a:0.262, zf:0.245, zb:-0.24, t:0};
@@ -1008,10 +1038,20 @@ const hourGlassMat=new THREE.MeshPhongMaterial({color:0x9aa496, specular:0x6a746
   shininess:70, transparent:true, opacity:0.45, depthWrite:false});
 const sandMat=new THREE.MeshPhongMaterial({color:0x9a8358, specular:0x111111, shininess:4});
 const candleMat=new THREE.MeshPhongMaterial({color:0xd8d2c0, specular:0x222018, shininess:14});
-const JAR_GEO=new THREE.LatheGeometry([[0.001,0],[0.07,0],[0.078,0.012],[0.08,0.17],
-  [0.07,0.2],[0.052,0.215],[0.052,0.232]].map(([r,y])=>new THREE.Vector2(r,y)),14);
-const JAR_LID_GEO=new THREE.CylinderGeometry(0.058,0.058,0.026,14).translate(0,0.244,0);
-const JAR_DREGS_GEO=new THREE.CylinderGeometry(0.068,0.07,0.012,14);
+const JAR_GEO=new THREE.LatheGeometry([[0.001,0.004],[0.066,0],[0.077,0.008],[0.080,0.022],[0.080,0.158],
+  [0.074,0.183],[0.056,0.204],[0.050,0.214],[0.056,0.224],[0.056,0.231]].map(([r,y])=>new THREE.Vector2(r,y)),14);
+const JAR_LID_GEO=(()=>{ const J=new Joiner(); turn(J,[[0.060,0.226],[0.063,0.229],[0.063,0.243],[0.054,0.251],[0.011,0.257],[0.017,0.271],[0,0.284]],10); return J.mesh(null).geometry; })();
+const JAR_DREGS_GEO=(()=>{ const J=new Joiner(); turn(J,[[0.074,0.010],[0.074,0.026],[0.040,0.019],[0,0.021]],10); return J.mesh(null).geometry; })();
+const HOUR_GEO=(()=>{
+  const F=new Joiner(), S=new Joiner(); let i=0;
+  for(const y of[0,0.262]) turn(F,[[0.069,y],[0.076,y+0.008],[0.066,y+0.018],[0,y+0.018]],10);
+  turn(F,[[0,0.262],[0.069,0.262]],10);
+  for(let i=0;i<3;i++){ const a=i/3*Math.PI*2, at=[Math.cos(a)*0.060,0,Math.sin(a)*0.060]; turn(F,[[0.007,0.018],[0.009,0.075],[0.005,0.130],[0.009,0.205],[0.007,0.262]],4,at); }
+  turn(S,[[0.032,0.022],[0.041,0.040],[0.030,0.056],[0,0.078]],8);
+  const glass=new THREE.LatheGeometry([[0.020,0.019],[0.041,0.030],[0.046,0.055],[0.038,0.088],[0.018,0.118],[0.006,0.140],[0.018,0.162],[0.038,0.192],[0.046,0.225],[0.041,0.250],[0.020,0.261]].map(([r,y])=>new THREE.Vector2(r,y)),8);
+  return [F.mesh(null).geometry,S.mesh(null).geometry,glass];
+})();
+const STICK_GEO=(()=>{ const J=new Joiner(); turn(J,[[0.064,0],[0.064,0.010],[0.016,0.026],[0.010,0.044],[0.019,0.054],[0.009,0.066],[0.012,0.090],[0.034,0.100],[0.018,0.102]],10); return J.mesh(null).geometry; })();
 /* a non-book accent sitting in line with the books: archive boxes, dusty
    jars, hourglasses, candle stubs — library things, abandoned mid-task.
    (sx,yTop,sz) = spot on the board. */
@@ -1030,38 +1070,23 @@ function placeAccent(g,sx,yTop,sz){
     const lid=new THREE.Mesh(JAR_LID_GEO,accentBrass);
     lid.position.set(sx,yTop,sz); g.add(lid);
     const dregs=new THREE.Mesh(JAR_DREGS_GEO,jarDregsMat);
-    dregs.position.set(sx,yTop+0.006,sz); g.add(dregs);
+    dregs.position.set(sx,yTop,sz); g.add(dregs);
   } else if(r<0.78){
-    /* an hourglass, long since run out */
+    /* an hourglass, long since run out: all of the sand is in the bottom */
     const hg=new THREE.Group();
-    for(const cy of[0.01,0.27]){
-      const cap=new THREE.Mesh(new THREE.CylinderGeometry(0.075,0.075,0.02,10),accentWood);
-      cap.position.y=cy; hg.add(cap);
-    }
-    for(let i=0;i<3;i++){
-      const a=i/3*Math.PI*2;
-      const rod=new THREE.Mesh(new THREE.CylinderGeometry(0.008,0.008,0.26,5),accentWood);
-      rod.position.set(Math.cos(a)*0.062,0.14,Math.sin(a)*0.062); hg.add(rod);
-    }
-    for(const[cy,flip]of[[0.085,0],[0.195,Math.PI]]){
-      const cone=new THREE.Mesh(new THREE.ConeGeometry(0.055,0.105,10),hourGlassMat);
-      cone.position.y=cy; cone.rotation.x=flip; hg.add(cone);
-    }
-    /* the sand, all of it, in the bottom bulb */
-    const sand=new THREE.Mesh(new THREE.ConeGeometry(0.042,0.05,10),sandMat);
-    sand.position.y=0.057; hg.add(sand);
+    [accentWood,sandMat,hourGlassMat].forEach((m,i)=>hg.add(new THREE.Mesh(HOUR_GEO[i],m)));
     hg.position.set(sx,yTop,sz); hg.rotation.y=Math.random()*Math.PI*2;
     g.add(hg);
   } else {
     /* a candlestick, burnt to a stub or never lit at all */
     const cs=new THREE.Group();
-    const dish=new THREE.Mesh(new THREE.CylinderGeometry(0.055,0.07,0.018,10),accentBrass);
-    dish.position.y=0.009; cs.add(dish);
-    const stem=new THREE.Mesh(new THREE.CylinderGeometry(0.012,0.018,0.09,8),accentBrass);
-    stem.position.y=0.062; cs.add(stem);
-    const ch=0.04+Math.random()*0.11;
-    const candle=new THREE.Mesh(new THREE.CylinderGeometry(0.017,0.019,ch,8),candleMat);
-    candle.position.y=0.107+ch/2; candle.rotation.z=(Math.random()-0.5)*0.12; cs.add(candle);
+    cs.add(new THREE.Mesh(STICK_GEO,accentBrass));
+    const ch=0.04+Math.random()*0.11, lean=(Math.random()-0.5)*0.12, burnt=ch<0.11, J=new Joiner(), y=0.101;
+    /* one that has burned is dished round its wick, with a run down the side */
+    turn(J,burnt? [[0.020,y],[0.0165,y+0.012],[0.0165,y+ch-0.008],[0.0185,y+ch],[0.0125,y+ch+0.001],[0,y+ch-0.007]] : [[0.0165,y],[0.0165,y+ch-0.010],[0.011,y+ch],[0,y+ch+0.003]],9);
+    if(burnt) J.rod([0.0165,y+ch-0.002,0.003],[0.0175,y+ch*0.35,0.004],0.0035,5,0.005);
+    const candle=J.mesh(candleMat); candle.rotation.z=lean*0.6; candle.position.x=0.1*lean*0.6; cs.add(candle);
+    const wick=new Joiner(); wick.rod([0,y+ch-0.008,0],[0.002,y+ch+0.010,0.001],0.0012,3); const wm=wick.mesh(bakeliteMat); wm.rotation.z=candle.rotation.z; wm.position.x=candle.position.x; cs.add(wm);
     cs.position.set(sx,yTop,sz); cs.rotation.y=Math.random()*Math.PI*2;
     g.add(cs);
   }
@@ -1412,54 +1437,72 @@ const mannequinMat=new THREE.MeshPhongMaterial({map:texMannequin, color:0x9a958d
 const mannequinDark=new THREE.MeshPhongMaterial({map:texMannequin, color:0x5c564c,
   specular:0x141310, shininess:7});
 const mannequinIron=new THREE.MeshPhongMaterial({color:0x3b3a37, specular:0x2a2c2e, shininess:26});
-/* r at t up the body, as a fraction of the widest point. The SHOULDER is
-   the load-bearing part of this list: the first pass ran the radius down
-   smoothly from the chest to the neck, and a smooth taper to a point is a
-   chess piece. A form holds its width to t≈0.86 and then falls off a
-   cliff, and that cliff is the shoulder line. */
-const FORM_PROFILE=[[0.001,0.00],[0.62,0.004],[0.94,0.030],[1.00,0.085],[0.97,0.19],
-                    [0.88,0.30],[0.79,0.40],[0.82,0.49],[0.93,0.59],[1.00,0.68],
-                    [1.00,0.78],[0.97,0.845],[0.86,0.875],[0.58,0.905],[0.33,0.94],
-                    [0.26,0.975],[0.001,1.00]];
-/* the head: an egg with a jaw, closed top and bottom */
-const HEAD_PROFILE=[[0.001,0.00],[0.30,0.03],[0.52,0.12],[0.68,0.26],[0.78,0.44],
-                    [0.80,0.60],[0.72,0.76],[0.52,0.90],[0.28,0.975],[0.001,1.00]];
-const lathe=(prof,R,H,seg)=>new THREE.LatheGeometry(
-  prof.map(([r,t])=>new THREE.Vector2(r*R,t*H)), seg||18);
+/* up the body, as fractions of half the shoulder width: [t, half-width, how
+   deep in front, how deep behind]. The SHOULDER is the load-bearing part of
+   this list: a smooth taper from the chest to the neck is a chess piece. It
+   holds its width to t≈0.86, falls off a cliff, and runs up the slope of the
+   neck without a break */
+const FORM_RINGS=[[0,0.80,0.46,0.54],[0.018,0.89,0.53,0.62],[0.13,0.935,0.56,0.70],[0.26,0.855,0.53,0.57],[0.39,0.735,0.47,0.44],[0.50,0.765,0.52,0.47],
+  [0.62,0.875,0.61,0.53],[0.73,0.955,0.645,0.575],[0.81,0.995,0.575,0.575],[0.862,0.985,0.47,0.53],[0.898,0.89,0.39,0.49],[0.932,0.63,0.34,0.44],[0.965,0.375,0.29,0.37],[1.01,0.265,0.255,0.31],[1.13,0.245,0.26,0.275]];
+/* and up the head, in metres: [y, half-width, front, back] */
+const HEAD_RINGS=[[0.004,0.026,0.056,0.022],[0.016,0.043,0.079,0.030],[0.038,0.0565,0.0855,0.052],[0.062,0.0645,0.0815,0.074],[0.088,0.0705,0.0835,0.090],[0.112,0.0745,0.0845,0.098],
+  [0.134,0.0765,0.0835,0.102],[0.156,0.0775,0.0885,0.103],[0.182,0.075,0.0855,0.099],[0.207,0.065,0.0735,0.086],[0.229,0.044,0.050,0.060]];
+const bump=(x,c,w)=>Math.exp(-(((x-c)/w)**2));
+/* both parting seams of the mould run down the sides, so u=0 is at the shoulder */
+const formUV=(v0,v1)=>(u,v)=>[u+0.25,lerp(v0,v1,v)];
+const formSkin=(rings,n,point,v0,v1)=>{
+  const R=[rings[0],...rings,rings[rings.length-1]], nv=R.length-1;
+  return skinGeo((u,v,i,j)=>{
+    /* the grid crowds toward the front, where the face and the chest are */
+    const a=u*Math.PI*2, th=a-0.30*Math.sin(a), r=R[j], pole=j===0||j===nv;
+    return point(Math.sin(th),Math.cos(th),Math.atan2(Math.sin(th),Math.cos(th)),r,pole);
+  },n,nv,formUV(v0,v1));
+};
+/* a torso with a chest, a back with blades and the furrow between them */
+const torsoGeo=(R,H)=>formSkin(FORM_RINGS,22,(s,c,th,[t,w,f,b],pole)=>{
+  if(pole) return [0,t*H,0];
+  const e=t<0.88? 2.25 : 2, k=Math.pow(Math.pow(Math.abs(s),e)+Math.pow(Math.abs(c),e),-1/e), bk=Math.abs(Math.abs(th)-Math.PI), up=t<0.9?1:0;
+  let d=c>0? f : b;
+  d+=up*(0.035*bump(t,0.72,0.09)*bump(Math.abs(th),0.55,0.35)-0.030*bump(t,0.74,0.10)*bump(th,0,0.2));
+  d+=up*(0.050*bump(t,0.76,0.08)*bump(bk,0.62,0.3)-0.055*bump(bk,0,0.24)*bump(t,0.52,0.30));
+  return [s*k*w*R, t*H, c*k*d*R];
+},0,0.93);
+/* a head with the planes of a face and no face: brow, hollows, cheek, jaw */
+let HEAD_GEO=null;
+const headGeo=()=>HEAD_GEO||(HEAD_GEO=markShared(formSkin(HEAD_RINGS,24,(s,c,th,[y,w,f,b],pole)=>{
+  if(pole) return [0,y<0.1? 0.001 : 0.2395, y<0.1? 0.018 : -0.006];
+  const e=c>0&&y<0.17? 2.2 : 2, k=Math.pow(Math.pow(Math.abs(s),e)+Math.pow(Math.abs(c),e),-1/e), a=Math.abs(th);
+  let d=c>0? f : b;
+  d-=0.0125*bump(y,0.128,0.017)*bump(a,0.42,0.24);                       // where eyes would be
+  d+=0.0040*bump(y,0.153,0.010)*bump(a,0.36,0.34)+0.0035*bump(y,0.100,0.016)*bump(a,0.70,0.24);
+  d+=(0.0190*bump(y,0.090,0.015)+0.0100*bump(y,0.116,0.020))*bump(th,0,0.15);   // a nose, and no nostrils
+  d-=0.0030*bump(y,0.061,0.011)*bump(a,0,0.40);
+  return [s*k*w, y, c*k*d];
+},0.45,0.97)));
+/* a limb turned between two joints, [y, r, z]: v wanders the shell's own map */
+const limbGeo=(rings,n)=>skinGeo((u,v,i,j)=>{ const r=rings[clamp(j-1,0,rings.length-1)], p=j===0||j===rings.length+1? 0 : r[1], a=u*Math.PI*2; return [Math.sin(a)*p,r[0],Math.cos(a)*p+(r[2]||0)]; },n,rings.length+1,(u,v)=>[u*0.5,0.3+v*0.4]);
 function makeMannequin(){
   const g=new THREE.Group(); g.userData.prop="mannequin";
   const mat=Math.random()<0.76? mannequinMat : mannequinDark;
   const poleH=0.58+Math.random()*0.22, torsoH=0.66+Math.random()*0.13;
   const build=0.90+Math.random()*0.28;             // slender → broad
-  /* a real form is ~0.42m across the shoulders. At the old 0.168 base it
-     was 0.34 wide over a 0.7m body, which is a skittle. */
-  const R=0.208*build;
-  const iron=[], skin=[];
-  /* the cast base: a turned disc with a cove rising into the pole boss */
-  iron.push(new THREE.Mesh(new THREE.LatheGeometry([
-    new THREE.Vector2(0.001,0),new THREE.Vector2(0.255,0),new THREE.Vector2(0.262,0.012),
-    new THREE.Vector2(0.245,0.026),new THREE.Vector2(0.14,0.036),new THREE.Vector2(0.075,0.058),
-    new THREE.Vector2(0.055,0.088),new THREE.Vector2(0.001,0.092)],20)));
-  /* two-stage pole with a knurled collar and the thumbscrew nobody undid */
-  const lower=new THREE.Mesh(new THREE.CylinderGeometry(0.021,0.023,poleH*0.55,10));
-  lower.position.y=0.05+poleH*0.275; iron.push(lower);
-  const upper=new THREE.Mesh(new THREE.CylinderGeometry(0.016,0.016,poleH*0.52,10));
-  upper.position.y=0.05+poleH*0.74; iron.push(upper);
-  const collar=new THREE.Mesh(new THREE.CylinderGeometry(0.030,0.030,0.036,12));
-  collar.position.y=0.05+poleH*0.55; iron.push(collar);
-  const screw=new THREE.Mesh(new THREE.CylinderGeometry(0.008,0.008,0.05,8));
-  screw.rotation.z=Math.PI/2; screw.position.set(0.03,0.05+poleH*0.55,0); iron.push(screw);
-  const wing=new THREE.Mesh(new THREE.BoxGeometry(0.008,0.028,0.014));
-  wing.position.set(0.054,0.05+poleH*0.55,0); iron.push(wing);
+  /* a real form is ~0.42m across the shoulders */
+  const R=0.208*build, skin=[], I=new Joiner(), sy=0.05+poleH*0.55;
+  /* the cast base: a coved disc rising into the boss, a two-stage pole, its
+     collar and the thumbscrew nobody undid */
+  turn(I,[[0.255,0],[0.262,0.008],[0.258,0.018],[0.235,0.026],[0.15,0.034],[0.075,0.058],[0.046,0.086],[0.044,0.100],[0.026,0.104]],18);
+  turn(I,[[0.0215,0.10],[0.0215,sy-0.018],[0.031,sy-0.016],[0.031,sy+0.014],[0.027,sy+0.020],[0.016,sy+0.021],[0.016,0.045+poleH],[0.060,0.05+poleH]],9);
+  I.rod([0.028,sy,0],[0.058,sy,0],0.006,5); I.box(0.007,0.030,0.013, 0.060,sy,0,1);
   /* the body, on its own slump */
   const tg=new THREE.Group(); tg.position.y=0.05+poleH; g.add(tg);
   tg.rotation.x=(Math.random()-0.5)*0.14; tg.rotation.z=(Math.random()-0.5)*0.18;
   tg.rotation.y=Math.random()*Math.PI*2;
-  const torso=new THREE.Mesh(lathe(FORM_PROFILE,R,torsoH,22));
-  torso.scale.z=0.63; tg.add(torso); skin.push(torso);
+  const put=(geo,to)=>{ const m=new THREE.Mesh(geo); to.add(m); skin.push(m); return m; };
+  put(torsoGeo(R,torsoH),tg);
   /* arms: shoulder → elbow → wrist, each joint a real break in the line.
-     Each one independently still attached. */
-  const shY=torsoH*0.855, shR=R*0.93;
+     Each one independently still attached; where one is not, the socket's plate */
+  const shY=torsoH*0.835, shR=R*0.955;
+  const plates=[];
   for(const sx of[-1,1]) if(Math.random()<0.6){
     const ag=new THREE.Group();
     ag.position.set(sx*shR,shY,0);
@@ -1468,80 +1511,51 @@ function makeMannequin(){
     ag.rotation.x=(Math.random()-0.5)*0.3;
     tg.add(ag);
     const uL=0.27+Math.random()*0.04;
-    const ball=new THREE.Mesh(new THREE.SphereGeometry(0.056,10,8));
-    ball.scale.set(1,0.86,1); ag.add(ball); skin.push(ball);
-    const up=new THREE.Mesh(new THREE.CylinderGeometry(0.050,0.038,uL,9));
-    up.position.y=-uL/2; ag.add(up); skin.push(up);
+    put(limbGeo([[-uL-0.012,0.028],[-uL+0.012,0.036],[-uL*0.72,0.041],[-uL*0.36,0.0475],[-0.05,0.054],[0.012,0.055],[0.042,0.036]],9),ag);
     const eg=new THREE.Group(); eg.position.y=-uL; ag.add(eg);
     eg.rotation.x=-(0.14+Math.random()*0.55);      // the elbow, never locked
-    const el=new THREE.Mesh(new THREE.SphereGeometry(0.040,9,8));
-    eg.add(el); skin.push(el);
     const fL=0.25+Math.random()*0.04;
-    const fore=new THREE.Mesh(new THREE.CylinderGeometry(0.037,0.026,fL,9));
-    fore.position.y=-fL/2; eg.add(fore); skin.push(fore);
-    /* and a bare wrist peg where the hand should have gone */
-    const wr=new THREE.Mesh(new THREE.CylinderGeometry(0.018,0.014,0.055,8));
-    wr.position.y=-fL-0.022; eg.add(wr); skin.push(wr);
-  }
-  /* the head. Turned, closed, faceless — with just enough of a nose that an
-     egg on a neck resolves as looking somewhere. It has to be SMALL and
-     sunk into the skull: at 22×55mm and standing clear of the surface it
-     stopped being a nose and became a beak. */
-  const makeHead=()=>{
-    const hg=new THREE.Group();
-    const hd=new THREE.Mesh(lathe(HEAD_PROFILE,0.118,0.245,18));
-    hd.scale.set(0.90,1,0.96); hg.add(hd); skin.push(hd);
-    const nose=new THREE.Mesh(new THREE.ConeGeometry(0.017,0.032,7));
-    nose.rotation.x=Math.PI/2*0.86; nose.position.set(0,0.140,0.083); hg.add(nose); skin.push(nose);
-    return hg;
-  };
-  const neck=new THREE.Mesh(new THREE.CylinderGeometry(0.030,0.048,0.105,10));
-  neck.position.y=torsoH+0.042; tg.add(neck); skin.push(neck);
+    /* it narrows to a bare peg where the hand should have gone */
+    put(limbGeo([[-fL-0.050,0.012],[-fL-0.004,0.014],[-fL,0.025],[-fL*0.72,0.029],[-fL*0.30,0.040],[-0.03,0.036],[0.014,0.030]],9),eg);
+  } else plates.push(sx);
   /* the packaging is decided FIRST, because it constrains the head: a form
-     still sealed in its film cannot have its head lying on the floor
-     outside the bag, and the two rolled independently the first time */
+     still sealed in its film cannot have its head lying outside the bag */
   const wrapped=Math.random()<0.24;
   const r=wrapped? Math.random()*0.84 : Math.random();
-  if(r<0.66){
-    const hg=makeHead();
-    hg.position.y=torsoH+0.088;
-    hg.rotation.y=(Math.random()-0.5)*1.7;         // looking somewhere. Not at you. Probably.
-    hg.rotation.z=(Math.random()-0.5)*0.22;
-    tg.add(hg);
+  if(r<0.66||wrapped){
+    const hd=put(headGeo(),tg);
+    hd.position.y=torsoH+0.088;
+    hd.rotation.y=(Math.random()-0.5)*1.7;         // looking somewhere. Not at you. Probably.
+    hd.rotation.z=(Math.random()-0.5)*0.22;
+    if(r>=0.66) spend(2);
   } else if(r<0.84){
-    /* the head came off, and lies on the floor beside the base. It rests on
-       its own widest radius — parked at a fixed 0.115 it floated, and an
-       egg hovering 2cm off a carpet reads as a dropped plate. */
-    const hg=makeHead();
+    /* the head came off, and lies on its side by the base, on its widest radius */
+    const hd=put(headGeo(),g);
     const a=Math.random()*Math.PI*2, dd=0.34+Math.random()*0.26;
-    hg.position.set(Math.sin(a)*dd,0.118*0.90,Math.cos(a)*dd);
-    hg.rotation.set(Math.PI*0.5,Math.random()*7,(Math.random()-0.5)*0.5);
-    g.add(hg);
-  } else {
-    /* neither: a turned finial capping the neck, the way an unused form
-       leaves the factory */
-    const fin=new THREE.Mesh(new THREE.LatheGeometry([
-      new THREE.Vector2(0.001,0),new THREE.Vector2(0.034,0.004),new THREE.Vector2(0.024,0.022),
-      new THREE.Vector2(0.038,0.048),new THREE.Vector2(0.022,0.070),new THREE.Vector2(0.001,0.078)],12));
-    fin.position.y=torsoH+0.092; tg.add(fin); iron.push(fin);
+    hd.position.set(Math.sin(a)*dd,0.077,Math.cos(a)*dd);
+    hd.rotation.order="YXZ"; hd.rotation.set((Math.random()-0.5)*0.5,Math.random()*7,Math.PI*0.5);
   }
-  /* two merged meshes, whatever the variant rolled: the shell and the iron.
-     mergeStatic bakes each part's world matrix, so the slump, the arm poses
-     and the non-uniform torso scale all come along — but ONLY if the pose
-     groups above them are current. Object3D.updateMatrixWorld reads its
-     PARENT's matrixWorld and does not walk up to build it, so without this
-     one call every limb merges at the body's origin. */
+  const iron=[I.mesh(null)];
+  { const T=new Joiner();
+    if(r>=0.84) turn(T,[[0.056,torsoH+0.084],[0.058,torsoH+0.092],[0.030,torsoH+0.098],[0.022,torsoH+0.112],[0.038,torsoH+0.136],[0.032,torsoH+0.154],[0,torsoH+0.164]],10);   // a finial, as they leave the factory
+    for(const sx of plates){
+      const n=10, x=sx*(shR+0.0065), P=k=>{ const a=-sx*k/n*Math.PI*2; return [x,shY-0.012+Math.sin(a)*0.046,-Math.cos(a)*0.040]; };
+      for(let k=0;k<n;k++){ const a=P(k), b=P(k+1), q=p=>[sx*(shR-0.03),p[1],p[2]]; T.quad([x,shY-0.012,0],a,b,b,1,0,[[sx,0,0],[sx,0,0],[sx,0,0],[sx,0,0]]); T.i.length-=3; T.quad(q(b),q(a),a,b,1); }
+    }
+    if(T.p.length){ const m=T.mesh(null); tg.add(m); iron.push(m); } }
+  /* two merged meshes, whatever the variant rolled. mergeStatic bakes each
+     part's world matrix — but ONLY if the pose groups above them are current:
+     Object3D.updateMatrixWorld does not walk up to build its parent's */
   g.updateMatrixWorld(true);
   const merged=[];
   for(const[arr,m]of[[skin,mat],[iron,mannequinIron]]){
-    if(!arr.length) continue;
     merged.push(mergeStatic(arr,m));
-    for(const p of arr) p.geometry.dispose();
+    for(const p of arr) if(p.geometry!==HEAD_GEO) p.geometry.dispose();
   }
   for(const c of[...g.children]) g.remove(c);      // the pose groups have done their job
   for(const m of merged) g.add(m);
   /* a few are still in their packaging */
-  if(wrapped) g.add(makeWrap(0.60,0.48,poleH+torsoH+0.30));
+  if(wrapped) g.add(makeWrap(0.60,0.48,poleH+torsoH+0.42));
   return g;
 }
 /* ---- the returns trolley ----
@@ -1569,112 +1583,77 @@ const DECKS=[0.175,0.535,0.895];
 /* the truck grows with the books. Its decks are 0.36 apart, which leaves
    0.34 of clear height between them — a volume standing on one at the new
    BOOK_S is 0.363 and would push its head straight through the deck above.
-   Rather than re-typing thirty literals, the whole structure is scaled at
-   the merge (positions AND geometry), and the load is placed in the scaled
+   Rather than re-typing thirty literals, the whole structure is scaled as it
+   is drawn (positions AND geometry), and the load is placed in the scaled
    frame; the books themselves are already at BOOK_S and must NOT be scaled
-   a second time, which is why they go on after the merge, unscaled. */
+   a second time, which is why they go on after it, unscaled. */
 const CART_S=1.10;
 const CART_R=0.52*CART_S;                     // its floor-population keep-out
+/* the card in the holder on every truck's end: one print, one draw */
+const returnsMat=new THREE.MeshPhongMaterial({specular:0x111111, shininess:4, map:makeCanvas(256,64,(g,w,h)=>{
+  g.fillStyle="#cbc2a4"; g.fillRect(0,0,w,h);
+  for(let i=0;i<5;i++){ const x=w*hash(i*3.1), y=h*hash(i*5.7), r=30+40*hash(i*9.3), k=g.createRadialGradient(x,y,1,x,y,r); k.addColorStop(0,"rgba(110,82,40,0.20)"); k.addColorStop(1,"rgba(110,82,40,0)"); g.fillStyle=k; g.fillRect(0,0,w,h); }
+  g.fillStyle="#26221b"; g.font="bold 46px Courier New"; g.textAlign="center"; g.textBaseline="middle"; g.fillText("RETURNS",w/2,h/2+3);
+})});
+/* one castor under (x,y,z): plate, swivel, fork, and a tyre with a rounded
+   tread on a dished hub. `S` steel, `T` rubber; both must share a matrix */
+function castor(S,T,base,x,z,turnY,top,r){
+  const m=base.clone().multiply(new THREE.Matrix4().makeRotationY(turnY).setPosition(x,0,z)), off=turnY? 0.016 : 0;
+  S.m=m;
+  S.box(0.072,0.008,0.072, 0,top-0.004,0,0,0,"+y");
+  turn(S,[[0.026,top-0.030],[0.020,top-0.008]],6);
+  for(const s of[-1,1]) S.quad([s*0.027,r-0.012,-off+s*0.016],[s*0.027,r-0.012,-off-s*0.016],[s*0.027,top-0.026,-s*0.024],[s*0.027,top-0.026,s*0.024],1);
+  for(const s of[-1,1]) S.quad([-0.027,top-0.026,s*0.024],[0.027,top-0.026,s*0.024],[0.027,top-0.050,s*0.022-off*0.4],[-0.027,top-0.050,s*0.022-off*0.4],0), S.quad([0.027,top-0.026,s*0.024],[-0.027,top-0.026,s*0.024],[-0.027,top-0.050,s*0.022-off*0.4],[0.027,top-0.050,s*0.022-off*0.4],0);
+  const w=m.clone().multiply(new THREE.Matrix4().makeRotationZ(Math.PI/2).setPosition(0,r,-off));
+  T.m=w; turn(T,[[r*0.55,-0.015],[r*0.96,-0.013],[r,0],[r*0.96,0.013],[r*0.55,0.015]],10);
+  S.m=w; turn(S,[[0,-0.009],[r*0.56,-0.015]],6); turn(S,[[r*0.56,0.015],[0,0.009]],6);
+}
 function makeBookCart(){
   const g=new THREE.Group(); g.userData.prop="cart";
-  const paint=[], rubber=[], steel=[];
-  /* every painted box maps its finish at one world scale, so a 0.9m panel
-     and an 18mm lip carry the same enamel */
-  const pbox=(w,h,d,x,y,z)=>{
-    const m=new THREE.Mesh(scaleBoxUV(new THREE.BoxGeometry(w,h,d),w,h,d,0.5));
-    m.position.set(x,y,z); paint.push(m); return m;
-  };
-  const FRAME_B=0.115, TOP=0.965;                 // frame underside / top of the ends
-  /* the two end panels: a skin, a rolled rib all the way round it, and a
-     pressed swage across the middle. The rib is what stops a 3mm plate
-     reading as card. */
-  for(const sx of[-1,1]){
-    const ex=sx*0.455;
-    pbox(0.028,TOP-FRAME_B,0.50, ex,(TOP+FRAME_B)/2,0);
-    for(const ey of[FRAME_B+0.022,TOP-0.022])     // top & bottom rails of the rib
-      pbox(0.040,0.044,0.50, ex,ey,0);
-    for(const ez of[-0.23,0.23])                  // and its stiles
-      pbox(0.040,TOP-FRAME_B,0.044, ex,(TOP+FRAME_B)/2,ez);
-    pbox(0.038,0.030,0.46, ex,(TOP+FRAME_B)/2,0); // the swage
+  const base=new THREE.Matrix4().makeScale(CART_S,CART_S,CART_S), half=new THREE.Matrix4().makeRotationY(Math.PI).premultiply(base);
+  const P=new Joiner(0.5), S=new Joiner(0.5), T=new Joiner();
+  P.m=S.m=T.m=base;
+  const FB=0.115, TOP=0.965, EX=0.455;            // frame underside / top of the ends
+  /* the two ends: pressed sheet, a rolled rim and two sunk panels with the
+     swage standing between them, the same on both faces */
+  for(const sx of[-1,1]) for(const o of[-1,1]){
+    const X=sx*EX, face=cy=>(u,v,q)=>[X+o*q,cy+v,-o*u], mid=(TOP+FB)/2;
+    const lev=[[0,0.010],[0.003,0.018],[0.010,0.021],[0.030,0.021],[0.037,0.017],[0.043,0.009],[0.050,0.007]];
+    P.panel(0.50,mid-FB,lev,face((mid+FB)/2),sx+o); P.panel(0.50,TOP-mid,lev,face((TOP+mid)/2),sx*3+o);
   }
-  /* the decks. Plate + a hem folded DOWN on each long edge — the shadow
-     under that hem is most of what says "formed" rather than "cut". */
-  for(const sy of DECKS){
-    pbox(0.88,0.020,0.50, 0,sy,0);
-    for(const sz of[-0.24,0.24]) pbox(0.88,0.046,0.018, 0,sy-0.031,sz);
+  for(const sx of[-1,1]){ const X=sx*EX; P.quad([X-0.010,TOP,0.25],[X+0.010,TOP,0.25],[X+0.010,TOP,-0.25],[X-0.010,TOP,-0.25],2); }
+  /* the decks: a plate with its long edges rolled over and turned under. The
+     shadow under that hem is most of what says "formed" rather than "cut";
+     the top one turns up as well, for a rail */
+  for(const m of[base,half]){ P.m=m;
+    DECKS.forEach((y,i)=>{
+      const hem=[[0.226,y-0.046],[0.232,y-0.054],[0.243,y-0.054],[0.249,y-0.046]], up=i===2;
+      P.strip(-0.44,0.44,up? [...hem,[0.249,y+0.054],[0.246,y+0.062],[0.239,y+0.062],[0.236,y+0.054],[0.236,y+0.016],[0.226,y+0.010],[0,y+0.010]]
+                            : [...hem,[0.249,y],[0.246,y+0.007],[0.238,y+0.010],[0,y+0.010]],i);
+      P.quad([-0.44,y-0.010,0.247],[-0.44,y-0.010,0],[0.44,y-0.010,0],[0.44,y-0.010,0.247],0,i);
+    });
+    P.strip(-0.44,0.44,[[0.226,FB+0.004],[0.236,FB],[0.245,FB+0.006],[0.245,FB+0.030]],5);
   }
-  /* the top deck alone gets retaining rails, standing proud */
-  for(const sz of[-0.245,0.245]) pbox(0.88,0.052,0.020, 0,DECKS[2]+0.036,sz);
-  /* a bottom apron tying the ends together under the lowest deck */
-  for(const sz of[-0.235,0.235]) pbox(0.90,0.055,0.020, 0,FRAME_B+0.030,sz);
-  /* corner bumpers: rubber, full height, and the reason a real truck can be
-     driven into a shelf end for thirty years without marking either */
-  for(const sx of[-1,1])for(const sz of[-1,1]){
-    const b=new THREE.Mesh(new THREE.CylinderGeometry(0.019,0.019,TOP-FRAME_B,10));
-    b.position.set(sx*0.452,(TOP+FRAME_B)/2,sz*0.245); rubber.push(b);
-  }
-  /* the push handle: a bent tube, so the corners are ELBOWS. Two uprights,
-     two quarter-torus bends and a crossbar, with a grip sleeve on it. */
-  const HX=0.455, HZ=0.20, HY=TOP+0.20, EB=0.055;   // elbow radius
-  for(const sz of[-1,1]){
-    const pl=HY-EB-TOP;
-    const post=new THREE.Mesh(new THREE.CylinderGeometry(0.016,0.016,pl,10));
-    post.position.set(HX,TOP+pl/2,sz*HZ); steel.push(post);
-    /* a TorusGeometry sweeps in its own XY plane from +x toward +y. Turning
-       it about Y by ∓90° swings that +x end onto ±z: the arc then leaves the
-       upright travelling vertically and arrives at the crossbar travelling
-       along z, which is exactly a bend. Get the sign wrong on one side and
-       that elbow curls out into the room. */
-    const el=new THREE.Mesh(new THREE.TorusGeometry(EB,0.016,7,9,Math.PI/2));
-    el.rotation.y=sz>0? -Math.PI/2 : Math.PI/2;
-    el.position.set(HX,HY-EB,sz*(HZ-EB));
-    steel.push(el);
-  }
-  const bar=new THREE.Mesh(new THREE.CylinderGeometry(0.016,0.016,2*(HZ-EB),10));
-  bar.rotation.x=Math.PI/2; bar.position.set(HX,HY,0); steel.push(bar);
-  const grip=new THREE.Mesh(new THREE.CylinderGeometry(0.023,0.023,0.26,12));
-  grip.rotation.x=Math.PI/2; grip.position.set(HX,HY,0); rubber.push(grip);
-  /* castors. Two rigid under the far end, two swivel under the handle —
-     and the swivel pair is left wherever it was last shoved. */
-  for(const[sx,sz]of[[-1,-1],[-1,1],[1,-1],[1,1]]){
-    const cg=new THREE.Group();
-    cg.position.set(sx*0.375,0,sz*0.19);
-    cg.rotation.y=sx>0? (Math.random()-0.5)*2.4 : 0;   // only the swivels wander
-    g.add(cg);
-    const plate=new THREE.Mesh(new THREE.BoxGeometry(0.072,0.008,0.072));
-    plate.position.y=FRAME_B-0.004; cg.add(plate); steel.push(plate);
-    const king=new THREE.Mesh(new THREE.CylinderGeometry(0.020,0.024,0.030,10));
-    king.position.y=FRAME_B-0.023; cg.add(king); steel.push(king);
-    const off=sx>0? 0.016:0;                      // a swivel castor trails its axle
-    for(const fs of[-1,1]){                       // the fork cheeks
-      const ch=new THREE.Mesh(new THREE.BoxGeometry(0.012,0.060,0.046));
-      ch.position.set(fs*0.033,0.062,-off); cg.add(ch); steel.push(ch);
-    }
-    const axle=new THREE.Mesh(new THREE.CylinderGeometry(0.006,0.006,0.078,6));
-    axle.rotation.z=Math.PI/2; axle.position.set(0,0.050,-off); cg.add(axle); steel.push(axle);
-    const tyre=new THREE.Mesh(new THREE.CylinderGeometry(0.050,0.050,0.030,14));
-    tyre.rotation.z=Math.PI/2; tyre.position.set(0,0.050,-off); cg.add(tyre); rubber.push(tyre);
-    for(const hs of[-1,1]){
-      const hub=new THREE.Mesh(new THREE.CylinderGeometry(0.024,0.024,0.006,10));
-      hub.rotation.z=Math.PI/2; hub.position.set(hs*0.017,0.050,-off); cg.add(hub); steel.push(hub);
-    }
-  }
-  /* blow the structure up to CART_S before anything is baked. The castor
-     groups are real parents, so they take the factor on their own transform
-     and their children ride it; every other part is still unparented, so it
-     takes both its offset and its size directly. */
-  for(const c of g.children){ c.position.multiplyScalar(CART_S); c.scale.setScalar(CART_S); }
-  for(const arr of[paint,rubber,steel])
-    for(const m of arr) if(!m.parent){ m.position.multiplyScalar(CART_S); m.scale.setScalar(CART_S); }
-  g.updateMatrixWorld(true);                      // the castor groups carry a pose
+  P.m=base;
+  /* corner bumpers: rubber, full height, domed at the top */
+  for(const sx of[-1,1])for(const sz of[-1,1]) turn(T,[[0.018,FB],[0.020,FB+0.004],[0.020,TOP-0.004],[0.013,TOP+0.008],[0,TOP+0.011]],8,[sx*0.452,0,sz*0.245]);
+  /* the push handle: one bent tube, its corners taken round in three */
+  const HZ=0.20, HY=TOP+0.20, EB=0.055, tube=[[EX,TOP-0.01,HZ],[EX,HY-EB,HZ]];
+  for(let k=1;k<=3;k++){ const a=k/3*Math.PI/2; tube.push([EX,HY-EB+Math.sin(a)*EB,HZ-EB+Math.cos(a)*EB]); }
+  const all=[...tube,...tube.slice().reverse().map(([x,y,z])=>[x,y,-z])];
+  for(let k=0;k<all.length-1;k++) S.rod(all[k],all[k+1],0.016,6);
+  T.rod([EX,HY,0.13],[EX,HY,-0.13],0.0225,9); for(const s of[-1,1]) T.rod([EX,HY,s*0.13],[EX,HY,s*0.138],0.0225,9,0.016);
+  /* two rigid castors under the far end, two swivels under the handle, left
+     wherever they were last shoved */
+  for(const[sx,sz]of[[-1,-1],[-1,1],[1,-1],[1,1]])
+    castor(S,T,base,sx*0.375,sz*0.19,sx>0? (Math.random()-0.5)*2.4 : 0,FB,0.05);
+  /* the RETURNS card, in a folded holder on the end */
+  S.m=base;
+  S.panel(0.44,0.13,[[0,0],[0.001,0.010],[0.012,0.012],[0.014,0.006]],(u,v,q)=>[EX+0.007+q,0.753+v,-u],0,true);
+  const card=new THREE.Mesh(new THREE.PlaneGeometry(0.414*CART_S,0.104*CART_S),returnsMat);
+  card.position.set((EX+0.0145)*CART_S,0.753*CART_S,0); card.rotation.y=Math.PI/2; g.add(card);
   const tint=cartPaintMats[Math.floor(Math.random()*cartPaintMats.length)];
-  const built=[];
-  for(const[arr,m]of[[paint,tint],[rubber,cartRubberMat],[steel,cartSteelMat]]){
-    built.push(mergeStatic(arr,m));
-    for(const p of arr) p.geometry.dispose();
-  }
-  for(const c of[...g.children]) g.remove(c);
-  for(const m of built) g.add(m);
+  g.add(P.mesh(tint),T.mesh(cartRubberMat),S.mesh(cartSteelMat));
   /* its last load: 2–12 real volumes nobody reshelved — some standing
      (one usually slumped), the rest lying flat on the decks */
   let load=2+Math.floor(Math.random()*11);
@@ -1696,14 +1675,7 @@ function makeBookCart(){
           : {lean:Math.random()<0.5?(Math.random()-0.5)*0.5:0});
     load--;
   }
-  /* the RETURNS card, in a real holder screwed to the end panel */
-  const hold=new THREE.Mesh(new THREE.BoxGeometry(0.010,0.13*CART_S,0.44*CART_S),cartSteelMat);
-  hold.position.set(0.474*CART_S,0.72*CART_S,0); g.add(hold);
-  const plq=new THREE.Mesh(new THREE.PlaneGeometry(0.40*CART_S,0.10*CART_S),
-    new THREE.MeshPhongMaterial({map:makeEndTextTexture("RETURNS"), transparent:true,
-      specular:0x000000, shininess:1}));
-  plq.position.set(0.480*CART_S,0.72*CART_S,0); plq.rotation.y=Math.PI/2;
-  g.add(plq);
+  spend(1040);
   g.rotation.z=(Math.random()-0.5)*0.02;
   return g;
 }
@@ -1929,111 +1901,78 @@ function makeFramedArt(sw,opt={}){
 }
 
 /* ---- a floor globe on a wooden stand — the geography is long gone ----
-   The old sphere wore seven wobbly blobs on a 128×64 canvas and read, at
-   any distance, as a mouldy ball. It is a real cartographic surface now:
-   graticule at proper 15° spacing, a warm ocean plate with depth banding,
-   plausible continental masses grown from lobed blobs at plate scale, an
-   equator and tropics picked out heavier than the rest, and the varnish
-   gone amber and crazed. You still cannot find anywhere you have been on
-   it, which is the point. */
-const globeTex=()=>makeCanvas(512,256,(c,w,h)=>{
-  c.fillStyle="#3c5566";c.fillRect(0,0,w,h);
-  for(let i=0;i<34;i++){                       // ocean depth plates
-    const x=Math.random()*w,y=Math.random()*h,r=24+Math.random()*90;
-    const gr=c.createRadialGradient(x,y,2,x,y,r);
-    gr.addColorStop(0,`rgba(${Math.random()<0.5?"30,58,74":"86,116,132"},0.20)`);
-    gr.addColorStop(1,"rgba(40,64,80,0)");
-    c.fillStyle=gr;c.fillRect(x-r,y-r,r*2,r*2);
-  }
-  /* landmasses: a few seeds each grown from overlapping lobes, so the
-     coastline comes out ragged instead of round */
-  const land=(cx,cy,sc,n)=>{
-    c.fillStyle="#8a8054";
-    for(let i=0;i<n;i++){
-      const a=Math.random()*Math.PI*2, rr=Math.random()*sc*0.8;
-      const x=cx+Math.cos(a)*rr, y=cy+Math.sin(a)*rr*0.62;
-      const r=sc*(0.20+Math.random()*0.34);
-      c.beginPath();
-      for(let t=0;t<Math.PI*2;t+=0.4)
-        c.lineTo(x+Math.cos(t)*r*(0.6+Math.random()*0.8), y+Math.sin(t)*r*(0.5+Math.random()*0.8));
-      c.closePath();c.fill();
-    }
-  };
-  land(80,80,58,9); land(150,170,44,7); land(250,70,70,11);
-  land(300,180,40,6); land(410,110,62,10); land(455,205,28,5);
-  c.globalCompositeOperation="source-atop";     // relief, only on the land
-  for(let i=0;i<900;i++){
-    const v=Math.random();
-    c.fillStyle=v<0.4? "rgba(112,96,58,0.30)" : v<0.7? "rgba(150,142,104,0.22)"
-                                               : "rgba(74,86,52,0.22)";
-    c.fillRect(Math.random()*w,Math.random()*h,2+Math.random()*7,1+Math.random()*4);
-  }
-  c.globalCompositeOperation="source-over";
-  /* the graticule: 15° everywhere, the equator and tropics heavier */
-  for(let i=1;i<12;i++){
-    c.strokeStyle=i===6? "rgba(50,38,22,0.55)" : (i===4||i===8)? "rgba(60,46,26,0.32)"
-                                               : "rgba(214,206,178,0.13)";
-    c.lineWidth=i===6? 2:1;
-    c.beginPath();c.moveTo(0,h*i/12);c.lineTo(w,h*i/12);c.stroke();
-  }
-  for(let i=0;i<24;i++){
-    c.strokeStyle=i%6===0? "rgba(60,46,26,0.30)":"rgba(214,206,178,0.11)";
-    c.lineWidth=1;
-    c.beginPath();c.moveTo(w*i/24,0);c.lineTo(w*i/24,h);c.stroke();
-  }
-  /* varnish: gone amber, and crazed with age */
-  const am=c.createLinearGradient(0,0,0,h);
-  am.addColorStop(0,"rgba(120,88,34,0.26)");
-  am.addColorStop(0.5,"rgba(150,116,52,0.10)");
-  am.addColorStop(1,"rgba(120,88,34,0.26)");
-  c.fillStyle=am;c.fillRect(0,0,w,h);
-  c.strokeStyle="rgba(58,44,24,0.14)";c.lineWidth=1;
-  for(let i=0;i<70;i++){
-    c.beginPath();
-    let x=Math.random()*w,y=Math.random()*h;
-    c.moveTo(x,y);
-    for(let k=0;k<4;k++){ x+=(Math.random()-0.5)*26; y+=(Math.random()-0.5)*20; c.lineTo(x,y); }
-    c.stroke();
-  }
+   Coasts with the shape of real ones, each turned, mirrored or slid to where
+   it does not belong, so the map is right at a glance and you cannot find
+   anywhere you have been on it, which is the point. One map for every globe */
+let GLOBE_MAT=null;
+const COAST_CAP=15;                              // the last outline is the ice, and stays put
+const COASTS=([
+ [-168,66,-156,71,-128,70,-95,72,-82,68,-94,59,-82,54,-78,62,-65,59,-56,52,-66,47,-70,42,-76,36,-81,30,-80,25,-84,30,-94,29,-97,22,-88,21,-83,10,-78,8,-86,12,-97,16,-106,23,-114,31,-122,37,-124,47,-135,58,-152,59,-165,60],
+ [-78,8,-62,10,-50,1,-35,-6,-40,-21,-48,-27,-58,-38,-66,-46,-69,-54,-75,-48,-71,-30,-71,-18,-81,-5],
+ [-17,15,-9,31,10,37,20,32,32,31,43,11,51,11,40,-4,40,-16,33,-27,20,-35,13,-22,9,-2,8,4,-8,5],
+ [-9,37,-9,43,-1,44,-4,48,8,54,11,58,5,60,14,68,28,71,44,67,70,72,104,77,140,73,178,69,163,60,157,51,142,59,135,45,128,36,121,38,121,29,108,21,109,11,101,13,103,2,98,9,90,22,80,8,73,20,66,25,56,27,50,30,57,17,44,12,35,29,36,36,27,38,22,37,14,45,18,40,12,38,8,44,-2,37],
+ [114,-22,122,-17,131,-11,137,-15,142,-11,153,-26,147,-39,130,-32,116,-34],[-55,60,-22,70,-18,80,-60,82,-70,77,-54,69],[131,-1,141,-3,150,-10,140,-8],[96,5,106,-6,103,-2],[109,2,117,6,117,-3,111,-3],
+ [44,-16,50,-15,47,-25],[-5,50,1,52,-3,58,-6,57],[130,32,140,36,142,43,138,37],[172,-35,178,-38,168,-46],[-85,22,-75,20,-84,23],[-24,64,-14,65,-20,67],
+ [-180,-78,-150,-77,-100,-73,-60,-64,-55,-74,-20,-71,40,-68,110,-66,160,-70,180,-78,180,-90,-180,-90]]).map((P,i)=>{
+  const [sx,dx,sy,dy]=[[-1,-30,-1,4],[-1,-64,1,22],[1,-108,-1,2],[-1,176,-1,24],[-1,250,-1,2]][i]||[1,i<COAST_CAP? 60-i*9 : 0,i&1&&i<COAST_CAP?-1:1,0];
+  return P.map((q,k)=>k&1? q*sy+dy : q*sx+dx);
 });
+const globeTex=()=>makeCanvas(1024,512,(c,w,h)=>{
+  c.fillStyle="#3f5f66"; c.fillRect(0,0,w,h);
+  const X=l=>(l+180)/360*w, Y=l=>(90-l)/180*h; let s=3; const R=()=>hash(s+=1.37);
+  for(let i=0;i<46;i++){ const x=R()*w, y=R()*h, r=40+R()*110, k=c.createRadialGradient(x,y,1,x,y,r); k.addColorStop(0,i&1?"rgba(28,52,58,0.20)":"rgba(116,140,128,0.14)"); k.addColorStop(1,"rgba(0,0,0,0)"); c.fillStyle=k; c.fillRect(x-r,y-r,2*r,2*r); }
+  const paths=COASTS.map((P,q)=>{ const p=new Path2D(), n=P.length/2;
+    for(let i=0;i<n;i++){ const a=[P[i*2],P[i*2+1]], b=[P[(i*2+2)%(n*2)],P[(i*2+3)%(n*2)]], len=Math.hypot(b[0]-a[0],b[1]-a[1]), m=q===COASTS.length-1? 1 : Math.max(1,Math.round(len/3));
+      for(let k=0;k<m;k++){ const t=k/m, j=k? Math.min(1.7,len*0.12) : 0; p[i||k?"lineTo":"moveTo"](X(lerp(a[0],b[0],t)+(R()-0.5)*2*j),Y(lerp(a[1],b[1],t)+(R()-0.5)*2*j)); } }
+    p.closePath(); return p; });
+  c.lineJoin="round";
+  for(const[lw,a]of[[13,0.10],[8,0.13],[4,0.20]]){ c.lineWidth=lw; c.strokeStyle=`rgba(158,182,166,${a})`; for(const p of paths) c.stroke(p); }   // the engraver's shallows
+  const TINT=["#a8955e","#9c9a62","#b09a66","#a99463","#b18f5c"];
+  paths.forEach((p,i)=>{ c.fillStyle=i===paths.length-1? "#b9b49c" : TINT[i%5]; c.fill(p); });
+  c.save(); const land=new Path2D(); for(const p of paths) land.addPath(p); c.clip(land);
+  for(let i=0;i<150;i++){ const x=R()*w, y=R()*h, r=10+R()*38, k=c.createRadialGradient(x,y,1,x,y,r); k.addColorStop(0,["rgba(92,72,36,0.30)","rgba(86,100,56,0.30)","rgba(196,178,124,0.28)"][i%3]); k.addColorStop(1,"rgba(0,0,0,0)"); c.fillStyle=k; c.fillRect(x-r,y-r,2*r,2*r); }
+  c.strokeStyle="rgba(66,46,22,0.5)"; c.lineWidth=1.3;                 // ranges, as rows of little peaks
+  for(const[a,b,e,f,n]of[[92,-51,76,-30,22],[14,26,6,-26,30],[104,-12,76,-4,20],[-72,-10,-78,24,14],[104,44,100,60,8]])
+    for(let i=0;i<n;i++){ const t=i/n, x=X(lerp(a,e,t))+(R()-0.5)*9, y=Y(lerp(b,f,t))+(R()-0.5)*5; c.beginPath(); c.moveTo(x-4,y+3); c.lineTo(x,y-3); c.lineTo(x+4,y+3); c.stroke(); }
+  c.restore();
+  c.strokeStyle="rgba(48,34,18,0.75)"; c.lineWidth=1.2; for(const p of paths) c.stroke(p);
+  for(let i=1;i<12;i++){ c.strokeStyle=i===6?"rgba(110,36,24,0.55)":"rgba(40,32,20,0.22)"; c.lineWidth=i===6?2.2:1; c.beginPath(); c.moveTo(0,h*i/12); c.lineTo(w,h*i/12); c.stroke(); }
+  for(let i=0;i<24;i++){ c.strokeStyle="rgba(40,32,20,0.20)"; c.lineWidth=1; c.beginPath(); c.moveTo(w*i/24,0); c.lineTo(w*i/24,h); c.stroke(); }
+  /* varnish: gone amber, worn through where hands have turned it */
+  const am=c.createLinearGradient(0,0,0,h); am.addColorStop(0,"rgba(120,82,28,0.42)"); am.addColorStop(0.5,"rgba(150,110,44,0.14)"); am.addColorStop(1,"rgba(120,82,28,0.42)"); c.fillStyle=am; c.fillRect(0,0,w,h);
+  for(let i=0;i<60;i++){ let x=R()*w, y=h*(0.3+R()*0.4), a=(R()-0.5)*0.7; c.strokeStyle=`rgba(214,196,150,${0.06+R()*0.14})`; c.lineWidth=0.7+R(); c.beginPath(); c.moveTo(x,y); x+=Math.cos(a)*(10+R()*50); y+=Math.sin(a)*(10+R()*50); c.lineTo(x,y); c.stroke(); }
+});
+const GLOBE_TILT=0.41, GLOBE_Y=0.85;
 function makeGlobe(){
   const g=new THREE.Group(); g.userData.prop="globe";
-  const wood=new THREE.MeshPhongMaterial({map:texDeskWood, color:0x8a7050,
-    specular:0x161208, shininess:12});
-  /* a three-legged cradle rather than a post in a dinner plate */
-  const parts=[];
-  const ring=new THREE.Mesh(new THREE.TorusGeometry(0.205,0.016,6,18));
-  ring.rotation.x=Math.PI/2; ring.position.y=0.055; parts.push(ring);
+  if(!GLOBE_MAT){ GLOBE_MAT=new THREE.MeshPhongMaterial({map:globeTex(), specular:0x3a3a30, shininess:38}); GLOBE_MAT.map.anisotropy=4; markShared(GLOBE_MAT,GLOBE_MAT.map); }
+  spend(7016);
+  const J=new Joiner(0.5), M=new Joiner(), RH=0.312;
+  /* a rectangular bar swept round an arc: at(a) gives centre and the way out */
+  const hoop=(J,a0,a1,n,r0,r1,t,at)=>{ for(let k=0;k<n;k++){ const A=lerp(a0,a1,k/n), B=lerp(a0,a1,(k+1)/n), p=(a,r,s)=>at(a,r,s*t/2), o=a=>{ const u=at(a,1,0), v=at(a,0,0); return [u[0]-v[0],u[1]-v[1],u[2]-v[2]]; }, i=a=>o(a).map(q=>-q), oA=o(A), oB=o(B), iA=i(A), iB=i(B);
+    J.quad(p(A,r1,-1),p(B,r1,-1),p(B,r1,1),p(A,r1,1),1,0,[oA,oB,oB,oA]); J.quad(p(B,r0,-1),p(A,r0,-1),p(A,r0,1),p(B,r0,1),1,0,[iB,iA,iA,iB]);
+    J.quad(p(A,r0,1),p(A,r1,1),p(B,r1,1),p(B,r0,1),0,k*0.6); J.quad(p(A,r1,-1),p(A,r0,-1),p(B,r0,-1),p(B,r1,-1),0,k*0.6); } };
+  /* the horizon: a flat wooden ring, carried on a yoke off a turned column */
+  hoop(J,0,Math.PI*2,20,0.294,0.330,0.016,(a,r,s)=>[Math.cos(a)*r,GLOBE_Y+s,-Math.sin(a)*r]);
+  hoop(J,0,Math.PI,9,0.300,0.322,0.026,(a,r,s)=>[s,GLOBE_Y-Math.sin(a)*r,Math.cos(a)*r]);
+  turn(J,[[0,0.130],[0.022,0.136],[0.030,0.150],[0.022,0.166],[0.044,0.180],[0.046,0.262],[0.036,0.276],[0.024,0.290],[0.030,0.330],[0.046,0.372],[0.050,0.404],[0.038,0.440],[0.024,0.458],[0.036,0.472],[0.036,0.486],[0.026,0.500],[0.030,0.545]],8);
+  /* three legs on a cyma, down to a pad */
   for(let i=0;i<3;i++){
-    const a=i/3*Math.PI*2;
-    const leg=new THREE.Mesh(new THREE.CylinderGeometry(0.019,0.028,0.12,7));
-    leg.position.set(Math.cos(a)*0.205,0.0,Math.sin(a)*0.205);
-    parts.push(leg);
-    const brace=new THREE.Mesh(new THREE.CylinderGeometry(0.013,0.013,0.30,6));
-    brace.position.set(Math.cos(a)*0.105,0.24,Math.sin(a)*0.105);
-    brace.rotation.z=-Math.cos(a)*0.36; brace.rotation.x=Math.sin(a)*0.36;
-    parts.push(brace);
+    J.m=new THREE.Matrix4().makeRotationY(i/3*Math.PI*2+0.3);
+    const C=[[0.040,0.224,0.036],[0.100,0.220,0.030],[0.160,0.165,0.024],[0.205,0.085,0.018],[0.250,0.030,0.016],[0.285,0.012,0.018]], N=C.map((c,k)=>{ const p=C[Math.max(0,k-1)], q=C[Math.min(5,k+1)], l=Math.hypot(q[0]-p[0],q[1]-p[1]); return [-(q[1]-p[1])/l,(q[0]-p[0])/l]; });
+    for(let k=0;k<5;k++){ const a=C[k], b=C[k+1], n=N[k], m=N[k+1], P=(c,n,s,z)=>[c[0]+n[0]*c[2]*s*0.8,Math.max(0,c[1]+n[1]*c[2]*s*0.8),z*c[2]*0.55], u=[n[0],n[1],0], v=[m[0],m[1],0], d=q=>q.map(x=>-x);
+      J.quad(P(a,n,1,1),P(b,m,1,1),P(b,m,1,-1),P(a,n,1,-1),0,i,[u,v,v,u]); J.quad(P(a,n,-1,-1),P(b,m,-1,-1),P(b,m,-1,1),P(a,n,-1,1),0,i,[d(u),d(v),d(v),d(u)]);
+      J.quad(P(a,n,-1,1),P(b,m,-1,1),P(b,m,1,1),P(a,n,1,1),0,i+k); J.quad(P(b,m,-1,-1),P(a,n,-1,-1),P(a,n,1,-1),P(b,m,1,-1),0,i+k); }
+    J.quad([0.285,0,0.010],[0.285,0,-0.010],[0.285,0.026,-0.010],[0.285,0.026,0.010],1);
   }
-  const col=new THREE.Mesh(new THREE.CylinderGeometry(0.030,0.048,0.44,8));
-  col.position.y=0.31; parts.push(col);
-  const knop=new THREE.Mesh(new THREE.SphereGeometry(0.052,9,7));
-  knop.scale.y=0.7; knop.position.y=0.52; parts.push(knop);
-  g.add(mergeStatic(parts,wood));
-  for(const m of parts) m.geometry.dispose();
-  /* the meridian and its yoke, in brass */
-  const br=[];
-  const mer=new THREE.Mesh(new THREE.TorusGeometry(0.305,0.014,6,26));
-  mer.rotation.x=Math.PI/2-0.41; mer.position.y=0.85; br.push(mer);
-  for(const s of[-1,1]){                        // the axle pins through the poles
-    const pin=new THREE.Mesh(new THREE.CylinderGeometry(0.012,0.012,0.07,6));
-    pin.position.set(s*Math.sin(0.41)*0.29,0.85+s*Math.cos(0.41)*0.29,0);
-    pin.rotation.z=0.41; br.push(pin);
-  }
-  g.add(mergeStatic(br,accentBrass));
-  for(const m of br) m.geometry.dispose();
-  const globe=new THREE.Mesh(new THREE.SphereGeometry(0.27,20,16),
-    new THREE.MeshPhongMaterial({map:globeTex(), specular:0x2a3038, shininess:44}));
-  globe.position.y=0.85; globe.rotation.z=0.41; globe.rotation.y=Math.random()*Math.PI*2;
+  J.m=null; g.add(J.mesh(darkWoodMat));
+  /* the meridian, in brass, standing in the plane of the axis, with its pins */
+  hoop(M,0,Math.PI*2,20,0.277,0.291,0.010,(a,r,s)=>[Math.cos(a)*r,GLOBE_Y+Math.sin(a)*r,s]);
+  const ax=[-Math.sin(GLOBE_TILT),Math.cos(GLOBE_TILT)];
+  for(const s of[-1,1]) M.rod([ax[0]*s*0.262,GLOBE_Y+ax[1]*s*0.262,0],[ax[0]*s*0.304,GLOBE_Y+ax[1]*s*0.304,0],0.012,6,0.006);
+  g.add(M.mesh(accentBrass));
+  const globe=new THREE.Mesh(new THREE.SphereGeometry(0.268,18,12),GLOBE_MAT);
+  globe.position.y=GLOBE_Y; globe.rotation.order="ZYX"; globe.rotation.z=GLOBE_TILT; globe.rotation.y=Math.random()*Math.PI*2;
   g.add(globe);
   return g;
 }
@@ -2047,77 +1986,60 @@ function makeGlobe(){
 let FLOPPY=null;
 function ensureFloppy(){
   if(FLOPPY) return FLOPPY;
-  /* four labels, one geometry. The UV regions are identical across the
-     variants, so the box is built once and only the map differs — twenty
-     disks in one room all carrying the same handwriting reads as one prop
-     copied twenty times, which is exactly what they are otherwise. */
-  const mats=[];
-  let uv=null;
-  for(let i=0;i<4;i++){
-    const f=makeFloppyTexture();
-    uv=f.uv;
-    const m=new THREE.MeshPhongMaterial({map:f.tex, emissive:0x1a1c14,
-      specular:0x3a3e46, shininess:34});
-    markShared(f.tex,m);
-    mats.push(m);
-  }
+  /* four labels on one sheet with the plastic and the steel. Two materials,
+     because the label's glow is what finds a disk in the murk and the shell
+     has to stay black behind it */
+  const {tex,uv}=makeFloppyTexture();
+  const shell=new THREE.MeshPhongMaterial({map:tex, emissive:0x131512, specular:0x565c66, shininess:46});
+  const label=new THREE.MeshPhongMaterial({map:tex, emissive:0x2a2c1d, specular:0x1a1a16, shininess:12});
+  markShared(tex,shell,label);
   /* the shell is a moulding, not a box: radiused corners, one corner cut
      off at 45° (the chamfer that stops it going in the drive the wrong way
      round), and a soft bevel on every edge for the light to run along.
-     Shape y becomes world −z, so the shutter end (+y) is the −z end the
-     print puts its shutter on. */
-  const W=0.27, Dp=0.28, T=0.019, R=0.008, C=0.024;
-  const s=new THREE.Shape();
-  s.moveTo(-W/2+R,-Dp/2); s.lineTo(W/2-R,-Dp/2); s.quadraticCurveTo(W/2,-Dp/2,W/2,-Dp/2+R);
-  s.lineTo(W/2,Dp/2-C); s.lineTo(W/2-C,Dp/2);
-  s.lineTo(-W/2+R,Dp/2); s.quadraticCurveTo(-W/2,Dp/2,-W/2,Dp/2-R);
-  s.lineTo(-W/2,-Dp/2+R); s.quadraticCurveTo(-W/2,-Dp/2,-W/2+R,-Dp/2);
-  const body=new THREE.ExtrudeGeometry(s,{depth:T,bevelEnabled:true,bevelThickness:0.0016,
-    bevelSize:0.0016,bevelSegments:1,curveSegments:3});
-  body.rotateX(-Math.PI/2); body.translate(0,-T/2,0);
-  {
-    const p=body.attributes.position, n=body.attributes.normal, u=body.attributes.uv;
-    const [t0,t1,t2,t3]=uv.top, [p0,p1,p2,p3]=uv.plain;
-    for(let i=0;i<p.count;i++){
-      const fx=(p.getX(i)+W/2)/W, fz=(-p.getZ(i)+Dp/2)/Dp;
-      if(n.getY(i)>0.6) u.setXY(i,t0+fx*(t2-t0),t1+fz*(t3-t1));      // the label face
-      else u.setXY(i,p0+fx*(p2-p0),p1+fz*(p3-p1));
-    }
+     Shape y becomes world −z, so the shutter end (+y) is the −z end. */
+  const W=0.27, Dp=0.28, T=0.019, C=0.024, R=0.009, E=0.0026, H=T/2+0.0016, J=new Joiner();
+  const at=(r,k)=>(k+0.5)*Math.PI/6, O=[];
+  const corner=(sx,sz,a0)=>{ for(let k=0;k<3;k++){ const a=a0+at(R,k); O.push([sx*(W/2-R)+Math.cos(a)*R, sz*(Dp/2-R)+Math.sin(a)*R]); } };
+  corner(1,-1,-Math.PI/2); O.push([W/2,Dp/2-C],[W/2-C,Dp/2]); corner(-1,1,Math.PI/2); corner(-1,-1,Math.PI);
+  const N=O.length, inn=O.map(([x,y])=>[x*(1-E*2/W),y*(1-E*2/Dp)]), px=(x,y,h)=>[x,h,-y], [s0,t0,s1,t1]=uv.shell;
+  const put=(q,win)=>{ const t=J.t.length; J.quad(...q,0); J.t.splice(t,8,...q.flatMap(p=>[win[0]+(p[0]/W+0.5)*(win[2]-win[0]), win[1]+(-p[2]/Dp+0.5)*(win[3]-win[1])])); };
+  for(let k=0;k<N;k++){
+    const a=O[k], b=O[(k+1)%N], c=inn[k], d=inn[(k+1)%N], h=H-E;
+    put([px(...a,-h),px(...b,-h),px(...b,h),px(...a,h)],uv.shell);
+    put([px(...a,h),px(...b,h),px(...d,H),px(...c,H)],uv.shell);
+    put([px(...b,-h),px(...a,-h),px(...c,-H),px(...d,-H)],uv.shell);
   }
-  FLOPPY={mats, geo:markShared(body)};
+  for(const[y,f]of[[H,1],[-H,0]]) for(let i=0;i<(N-1)/2-0.5;i++){
+    const q=[inn[i],inn[i+1],inn[N-2-i],inn[N-1-i]].map(p=>px(p[0],p[1],y)); put(f?q:q.reverse(),uv.shell);
+  }
+  const print=(x0,x1,z0,z1,y,win,flip)=>{ const q=[[x0,y,z1],[x1,y,z1],[x1,y,z0],[x0,y,z0]], t=J.t.length; J.quad(...(flip?q.reverse():q),0);
+    const c=[[win[0],win[1]],[win[2],win[1]],[win[2],win[3]],[win[0],win[3]]]; J.t.splice(t,8,...(flip?c.reverse():c).flat()); };
+  /* the sprung steel shutter: folded over the edge, a hair proud of the
+     shell, its slot and its stamped rib in the print */
+  { const X0=-0.092, X1=0.076, Z0=-Dp/2-0.0032, Z1=-0.093, y=H+0.0016, m=uv.steel;
+    print(X0,X1,Z0,Z1,y,m,false); print(X0,X1,Z0,Z1,-y,m,true);
+    const e=[m[0]+0.004,m[1]+0.004,m[0]+0.02,m[1]+0.02], q=(...p)=>{ const t=J.t.length; J.quad(...p,0); J.t.splice(t,8,e[0],e[1],e[2],e[1],e[2],e[3],e[0],e[3]); };
+    q([X1,-y,Z0],[X0,-y,Z0],[X0,y,Z0],[X1,y,Z0]);
+    q([X0,H-0.001,Z1],[X1,H-0.001,Z1],[X1,y,Z1],[X0,y,Z1]);
+    q([X1,-y,Z1],[X1,-y,Z0],[X1,y,Z0],[X1,y,Z1]); q([X0,-y,Z0],[X0,-y,Z1],[X0,y,Z1],[X0,y,Z0]); }
+  /* the hub, underneath */
+  print(-0.045,0.045,-0.015,0.075,-H-0.0008,uv.hub,true);
+  const body=markShared(J.mesh(null).geometry);
+  /* the label stands in its recess and turns down over the back edge */
+  const labels=uv.labels.map(([u0,v0,u1,v1])=>{
+    const L=new Joiner(), X=0.113, y=H+0.0007, Z0=-0.070, Z1=Dp/2-E-0.001, vf=v0+(v1-v0)*0.03;
+    const q=(p,c)=>{ const t=L.t.length; L.quad(...p,0); L.t.splice(t,8,...c); };
+    q([[-X,y,Z1],[X,y,Z1],[X,y,Z0],[-X,y,Z0]],[u0,vf,u1,vf,u1,v1,u0,v1]);
+    q([[-X,H-E-0.004,Dp/2+0.0006],[X,H-E-0.004,Dp/2+0.0006],[X,y,Z1],[-X,y,Z1]],[u0,v0,u1,v0,u1,vf,u0,vf]);
+    return markShared(L.mesh(null).geometry);
+  });
+  FLOPPY={shell,label,body,labels};
   return FLOPPY;
 }
-const shutterMat=new THREE.MeshPhongMaterial({color:0x9aa0a6, emissive:0x0a0c0e,
-  specular:0x70757c, shininess:74});
-const discHubMat=new THREE.MeshPhongMaterial({color:0x5f666d, specular:0x40454a, shininess:40});
 function makeDisc(){
-  const F=ensureFloppy();
-  const g=new THREE.Group();
-  g.add(new THREE.Mesh(F.geo,F.mats[Math.floor(Math.random()*F.mats.length)]));
-  /* the sprung steel shutter, standing a hair proud of the shell, with the
-     window cut through it.
-     −z, because that is the end the LABEL's printed shutter lands on with
-     the top face's v mapped upright (makeFloppyTexture) — steel on one end
-     and the printed slot on the other is the kind of mismatch nobody names
-     but everybody sees, and the old cure for it was flipping v, which
-     mirrored every letter on the label.
-     The placement is baked into the PARTS, not applied to the merged mesh:
-     mergeStatic ends in freezeStatic, so a .position.set afterwards writes a
-     matrix that is never recomposed and the steel silently renders at the
-     group's origin — which is where it has been sitting, dead centre on the
-     label, since the merge went in. */
-  const SX=-0.008, SY=0.001, SZ=-0.116;
-  const sh=[];
-  for(const [w,hh,d,dx,dz] of [[0.185,0.0245,0.045,0,0],[0.042,0.0255,0.052,-0.072,0],
-                            [0.042,0.0255,0.052,0.072,0],[0.185,0.0245,0.004,0,-0.0245]]){
-    const m=new THREE.Mesh(new THREE.BoxGeometry(w,hh,d));
-    m.position.set(SX+dx,SY,SZ+dz); sh.push(m);                 // the last one wraps the edge
-  }
-  g.add(mergeStatic(sh,shutterMat));
-  for(const m of sh) m.geometry.dispose();
-  /* the hub, underneath, at the other end */
-  const hub=new THREE.Mesh(new THREE.CylinderGeometry(0.043,0.043,0.006,12),discHubMat);
-  hub.position.set(0,-0.012,0.03); g.add(hub);
+  const F=ensureFloppy(), g=new THREE.Group();
+  g.add(new THREE.Mesh(F.body,F.shell));
+  g.add(new THREE.Mesh(F.labels[Math.floor(Math.random()*F.labels.length)],F.label));
   g.scale.setScalar(1.35);                       // readable from a few metres out
   g.userData.animated=true;                      // idle-spins/hovers in updateProps
   return g;
@@ -2132,24 +2054,16 @@ function makeDisc(){
    Everything static merges by material — 4 draws, down from 9 — and the
    pieces the cutscenes drive (the screen canvas, the drive LED) stay their
    own meshes because their materials are written to at runtime. */
-const roundRect=(p,x,y,w,h,r)=>{
-  p.moveTo(x+r,y); p.lineTo(x+w-r,y); p.quadraticCurveTo(x+w,y,x+w,y+r);
-  p.lineTo(x+w,y+h-r); p.quadraticCurveTo(x+w,y+h,x+w-r,y+h);
-  p.lineTo(x+r,y+h); p.quadraticCurveTo(x,y+h,x,y+h-r);
-  p.lineTo(x,y+r); p.quadraticCurveTo(x,y,x+r,y);
-};
-const BEZEL_GEO=(()=>{
-  const s=new THREE.Shape(); roundRect(s,-0.28,-0.23,0.56,0.46,0.045);
-  const h=new THREE.Path(); roundRect(h,-0.228,-0.172,0.456,0.344,0.03); s.holes.push(h);
-  const g=new THREE.ExtrudeGeometry(s,{depth:0.026,bevelEnabled:true,bevelThickness:0.007,
-    bevelSize:0.007,bevelSegments:2,curveSegments:5});
-  const uv=g.attributes.uv; for(let i=0;i<uv.count;i++) uv.setXY(i,uv.getX(i)/0.34,uv.getY(i)/0.34);
-  return g;
-})();
-const MOUSE_GEO=new THREE.SphereGeometry(0.032,12,8).scale(0.95,0.5,1.45);
+/* the machine's badge, printed on its plate: one map and one draw for them all */
+const pcBadgeMat=new THREE.MeshPhongMaterial({specular:0x2a2822, shininess:18, map:makeCanvas(256,48,(g,w,h)=>{
+  g.fillStyle="#8d8676"; g.fillRect(0,0,w,h);
+  const b=g.createLinearGradient(0,0,0,h); b.addColorStop(0,"rgba(255,250,235,0.35)"); b.addColorStop(0.2,"rgba(255,250,235,0.05)"); b.addColorStop(1,"rgba(30,26,18,0.35)");
+  g.fillStyle=b; g.fillRect(0,0,w,h);
+  g.fillStyle="#24211b"; g.font="bold 31px Courier New"; g.textAlign="center"; g.textBaseline="middle"; g.fillText("ARCHIVE",w/2,h/2+2);
+})});
 /* the board's caps: the canvas layout (KB_LAYOUT) laid out on the deck at
-   0.48 × 0.175m, every cap tapered toward its top and printed with its
-   own window of the keyboard canvas */
+   0.48 × 0.175m, every cap tapered toward its top, its top printed with its
+   own window of the keyboard canvas and its flanks with that window's edge */
 let KB_MAT=null, KB_GEO=null;
 const keycapMat=()=>{
   if(!KB_MAT){ KB_MAT=new THREE.MeshPhongMaterial({map:makeKeyboardTexture(), specular:0x2a2620, shininess:22});
@@ -2158,81 +2072,100 @@ const keycapMat=()=>{
 };
 function keycapGeo(){
   if(KB_GEO) return KB_GEO;
-  const sx=0.48/256, sz=0.175/96, parts=[];
+  const sx=0.48/256, sz=0.175/96, J=new Joiner(), Y0=0.0195, Y1=0.0305;
   for(const [x,y,w,h] of KB_LAYOUT){
-    const bw=w*sx-0.0012, bd=h*sz-0.0012;
-    const b=new THREE.BoxGeometry(bw,0.009,bd);
-    const p=b.attributes.position;
-    for(let i=0;i<p.count;i++) if(p.getY(i)>0){ p.setX(i,p.getX(i)*0.84); p.setZ(i,p.getZ(i)*0.82); }
-    b.computeVertexNormals();
-    for(let f=0;f<6;f++) setFaceUV(b,f,(x+1)/256,1-(y+h-1)/96,(x+w-1)/256,1-(y+1)/96);
-    b.translate((x+w/2)*sx-0.24,0.0215+0.0045,(y+h/2)*sz-0.0875+0.004);
-    parts.push(new THREE.Mesh(b));
+    const cx=(x+w/2)*sx-0.24, cz=(y+h/2)*sz-0.0835, a=w*sx/2-0.0006, b=h*sz/2-0.0006, c=a-0.0019, d=b-0.0021, zt=cz-0.0006;
+    const lo=[[-a,b],[a,b],[a,-b],[-a,-b]].map(([p,q])=>[cx+p,Y0,cz+q]), hi=[[-c,d],[c,d],[c,-d],[-c,-d]].map(([p,q])=>[cx+p,Y1,zt+q]);
+    const u0=(x+1.5)/256, u1=(x+w-1.5)/256, v0=1-(y+h-1.5)/96, v1=1-(y+1.5)/96, e=1-(y+h-1.4)/96;
+    for(let k=0;k<4;k++){ const m=(k+1)%4, t=J.t.length; J.quad(lo[k],lo[m],hi[m],hi[k],0); J.t.splice(t,8,u0,e,u1,e,u1,e,u0,e); }
+    const t=J.t.length; J.quad(hi[0],hi[1],hi[2],hi[3],0); J.t.splice(t,8,u0,v0,u1,v0,u1,v1,u0,v1);
   }
-  KB_GEO=markShared(mergeStatic(parts,null).geometry);
-  for(const m of parts) m.geometry.dispose();
-  return KB_GEO;
+  return KB_GEO=markShared(J.mesh(null).geometry);
 }
+/* a wire along a curve, `n` lengths and three sides: enough at this gauge */
+const wire=(pts,r,n,mat)=>new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts.map(p=>new THREE.Vector3(...p))),n,r,3,false),mat);
+/* everything of the machine that never changes, built once and worn by all of them */
+let PC_BODY=null;
+function pcBody(){
+  if(PC_BODY) return PC_BODY;
+  const A=new Joiner(0.34), D=new Joiner(0.34), B=new Joiner(), G=new Joiner(), Z=0.252;
+  const flat=(J,x0,x1,y0,y1,z,s=0)=>J.quad([x0,y0,z],[x1,y0,z],[x1,y1,z],[x0,y1,z],0,s);
+  const back=(J,x0,x1,y0,y1,z)=>J.quad([x1,y0,z],[x0,y0,z],[x0,y1,z],[x1,y1,z],0);
+  /* the case: a folded cover over a shadowed foot, its lid line, and the fascia clipped to its front */
+  A.ring(0.312,0.25,[[-0.014,0],[-0.014,0.013],[0,0.016],[0,0.128],[-0.004,0.1295],[-0.004,0.1335],[0.006,0.135],[0.006,0.158],[0.001,0.1665],[-0.010,0.171]],{sides:"new",seed:1,cz:-0.004});
+  A.quad([-0.302,0.171,0.236],[0.302,0.171,0.236],[0.302,0.171,-0.244],[-0.302,0.171,-0.244],0,2);
+  loftRR(A,[[0.226,0.322,0.0800,0.007,0.0925],[Z-0.007,0.322,0.0800,0.007,0.0925],[Z-0.002,0.3195,0.0775,0.006,0.0925],[Z,0.314,0.072,0.004,0.0925]],2,{seed:3});
+  A.quad([-0.322,0.1725,0.226],[0.322,0.1725,0.226],[0.322,0.171,0.20],[-0.322,0.171,0.20],0);
+  const bayA=[-0.286,-0.026,0.095,0.143], bayB=[-0.286,-0.026,0.040,0.088], vent=[0.040,0.146,0.034,0.106], sw=[0.243,0.283,0.052,0.106];
+  pierced(A,-0.314,0.314,0.0205,0.1645,Z,[bayA,bayB,vent,sw],4);
+  const well=(J,[x0,x1,y0,y1],d)=>J.panel(x1-x0,y1-y0,[[0,Z],[0.0012,Z-d]],(u,v,q)=>[(x0+x1)/2+u,(y0+y1)/2+v,q]);
+  well(D,bayA,0.007); well(D,bayB,0.005); well(B,vent,0.016); well(B,sw,0.006);
+  /* the drive: a mouth with a thumb scoop, its button, its lamp window; the blank under it has two grooves */
+  B.box(0.206,0.0075,0.004, -0.156,0.1265,Z-0.006,0,0,"-z"); B.panel(0.07,0.017,[[0,Z-0.0062],[0.006,Z-0.0056]],(u,v,q)=>[-0.156+u,0.1165+v,q]);
+  D.box(0.030,0.011,0.010, -0.052,0.106,Z-0.004,0,0,"-z"); flat(B,-0.262,-0.246,0.103,0.108,Z-0.0064);
+  for(const y of[0.056,0.071]) flat(B,-0.278,-0.034,y,y+0.0022,Z-0.0046);
+  for(let i=0;i<6;i++){ const x=0.049+i*0.0158; A.box(0.0065,0.071,0.012, x+0.002,0.070,Z-0.0065,1,i,"-z+y-y"); }
+  D.quad([0.246,0.055,Z-0.004],[0.280,0.055,Z-0.004],[0.280,0.079,Z-0.0055],[0.246,0.079,Z-0.0055],0); D.quad([0.246,0.079,Z-0.0055],[0.280,0.079,Z-0.0055],[0.280,0.103,Z+0.003],[0.246,0.103,Z+0.003],0);
+  flat(B,0.166,0.194,0.066,0.094,Z+0.0006);                    // the lamp's window
+  { const o=G.t.length; flat(G,0.066,0.254,0.1155,0.1425,Z+0.0012); G.t.splice(o,8,0,0,1,0,1,1,0,1); }
+  /* louvres down each flank, and what is plugged in round the back */
+  for(const s of[-1,1]) for(let i=0;i<5;i++){ const y=0.038+i*0.017, x=s*0.3126, a=[x,y,s*0.15], b=[x,y,-s*0.11], c=[x,y+0.0065,-s*0.11], d=[x,y+0.0065,s*0.15]; B.quad(a,b,c,d,2); }
+  back(B,0.09,0.27,0.030,0.120,-0.2545); for(const[x,w]of[[-0.03,0.05],[-0.12,0.04],[-0.20,0.05]]) back(B,x-w/2,x+w/2,0.05,0.072,-0.2545);
+  for(let i=0;i<5;i++) back(A,0.095,0.265,0.040+i*0.0165,0.0445+i*0.0165,-0.2555);
+  /* the tube's housing: a hood that steps down to the neck, and a front shell
+     whose lip turns in and funnels back to the glass. The funnel must end
+     proud of the bulge at the middle of each side (z 0.261) */
+  const cy=0.41;
+  loftRR(A,[[-0.352,0.120,0.100,0.012,cy-0.022],[-0.345,0.130,0.110,0.016,cy-0.022],[-0.275,0.138,0.118,0.018,cy-0.018],[-0.272,0.184,0.156,0.02,cy-0.016],[-0.262,0.194,0.166,0.024,cy-0.014],[0.128,0.262,0.212,0.024,cy]],1,{seed:5,cap:true});
+  loftRR(A,[[0.128,0.262,0.212,0.024,cy],[0.130,0.274,0.222,0.024,cy],[0.262,0.285,0.230,0.026,cy],[0.280,0.2835,0.2285,0.026,cy],[0.288,0.279,0.224,0.024,cy],[0.291,0.272,0.217,0.022,cy],
+            [0.291,0.241,0.184,0.030,cy],[0.288,0.2365,0.1795,0.030,cy],[0.264,0.2175,0.1575,0.030,cy]],3,{seed:7});
+  loftRR(B,[[0.264,0.2175,0.1575,0.030,cy],[0.244,0.2205,0.1605,0.030,cy]],3);
+  /* slots across the crown and down the hood's flanks, on the hood's own slope */
+  { const f=z=>(z+0.262)/0.39, top=z=>lerp(cy-0.014+0.166,cy+0.212,f(z))+0.0008, side=z=>lerp(0.194,0.262,f(z))+0.0008;
+    for(let i=0;i<9;i++){ const z=-0.225+i*0.031, w=z+0.0105; B.quad([-0.135,top(w),w],[0.135,top(w),w],[0.135,top(z),z],[-0.135,top(z),z],0);
+      if(i<7) for(const s of[-1,1]){ const p=[[s*side(w),cy-0.10,w],[s*side(z),cy-0.10,z],[s*side(z),cy+0.09,z],[s*side(w),cy+0.09,w]]; if(s<0) p.reverse(); B.quad(...p,1); } } }
+  turn(A,[[0.150,0.171],[0.156,0.176],[0.150,0.1815],[0.104,0.185],[0.092,0.216]],14,[0,0,-0.02]);
+  /* on the chin: the switch, two thumbwheels, a maker's plate */
+  A.box(0.026,0.013,0.008, 0.222,0.205,0.293,0,0,"-z"); for(const x of[0.150,0.172]) B.box(0.013,0.007,0.004, x,0.205,0.2915,0,0,"-z");
+  flat(D,-0.236,-0.168,0.199,0.211,0.2918);
+  /* the keyboard: a wedge with a rolled edge and a dark well the caps stand in */
+  const km=new THREE.Matrix4().makeRotationX(0.07).setPosition(0,0.012,0.46); for(const J of[A,D,B]) J.m=km;
+  A.ring(0.258,0.104,[[-0.006,-0.021],[0.001,-0.015],[0.003,0.002],[0.003,0.016],[0,0.0215],[-0.004,0.0235],[-0.0105,0.0235],[-0.013,0.0185]],{seed:9,ch:0.006});
+  B.quad([-0.247,0.0190,0.093],[0.247,0.0190,0.093],[0.247,0.0190,-0.093],[-0.247,0.0190,-0.093],0);
+  A.quad([0.122,0.0225,-0.062],[0.236,0.0225,-0.062],[0.236,0.0225,-0.090],[0.122,0.0225,-0.090],0);
+  for(let i=0;i<3;i++) B.quad([0.136+i*0.03,0.0229,-0.073],[0.150+i*0.03,0.0229,-0.073],[0.150+i*0.03,0.0229,-0.079],[0.136+i*0.03,0.0229,-0.079],0);
+  for(const J of[A,D,B]) J.m=null;
+  /* its lead, coiled the way they all were, and the cable up to the tube */
+  const path=new THREE.CatmullRomCurve3([[-0.10,0.016,0.352],[-0.17,0.013,0.335],[-0.215,0.013,0.312],[-0.185,0.013,0.288],[-0.12,0.018,0.268],[-0.10,0.026,0.248]].map(p=>new THREE.Vector3(...p)));
+  const coil=[]; for(let i=0,n=48;i<=n;i++){ const t=i/n, k=clamp(Math.min(t,1-t)*9,0,1)*0.0085, a=t*Math.PI*2*8, c=path.getPointAt(t), d=path.getTangentAt(t); coil.push([c.x-d.z*Math.cos(a)*k, Math.max(0.004,c.y-0.003+Math.sin(a)*k), c.z+d.x*Math.cos(a)*k]); }
+  const leads=[wire(coil,0.0026,48,null), wire([[0.03,0.30,-0.345],[0.05,0.20,-0.40],[0.0,0.09,-0.37],[-0.03,0.06,-0.256]],0.006,8,null),
+    wire([[0.37,0.02,0.425],[0.362,0.006,0.34],[0.30,0.005,0.285],[0.23,0.03,0.24]],0.003,8,null)];
+  const lead=mergeStatic(leads,null).geometry; for(const m of leads) m.geometry.dispose();
+  PC_BODY=[[A.mesh(null).geometry,beigePlastic],[D.mesh(null).geometry,beigePlasticDark],[B.mesh(null).geometry,bakeliteMat],[G.mesh(null).geometry,pcBadgeMat],[lead,beigePlasticDark]];
+  for(const[geo]of PC_BODY) markShared(geo);
+  return PC_BODY;
+}
+/* the mouse: a brick with its corners knocked off and two keys in its nose */
+const MOUSE_GEO=(()=>{
+  const J=new Joiner(0.34);
+  J.ring(0.028,0.046,[[-0.004,-0.017],[0,-0.013],[0,0.002],[-0.004,0.010],[-0.013,0.0145]],{ch:0.009});
+  J.quad([-0.015,0.0145,0.033],[0.015,0.0145,0.033],[0.015,0.0145,-0.033],[-0.015,0.0145,-0.033],0);
+  return J.mesh(null).geometry;
+})();
+const MOUSE_KEY_GEO=(()=>{
+  const J=new Joiner(); const y=0.0150;
+  J.quad([-0.024,0.0115,-0.012],[0.024,0.0115,-0.012],[0.024,0.0115,-0.0135],[-0.024,0.0115,-0.0135],0);
+  J.quad([-0.015,y,-0.012],[0.015,y,-0.012],[0.015,y,-0.0135],[-0.015,y,-0.0135],0);
+  J.quad([-0.0008,y,-0.0135],[0.0008,y,-0.0135],[0.0008,y,-0.033],[-0.0008,y,-0.033],0);
+  return J.mesh(null).geometry;
+})();
 export function makeVintagePC(scale=1){
   const g=new THREE.Group();
-  const pale=[], dark=[];
-  const paleBox=(w,h,d,x,y,z)=>{ pale.push(woodBox(w,h,d,x,y,z,0.34)); };
-  const darkBox=(w,h,d,x,y,z)=>{ dark.push(woodBox(w,h,d,x,y,z,0.34)); };
-  const CASE_W=0.62, CASE_H=0.16, CASE_D=0.5;
-  paleBox(CASE_W,CASE_H,CASE_D, 0,CASE_H/2,0);            // the case
-  paleBox(0.66,0.022,0.54, 0,0.163,0);                    // its lid overhang
-  /* louvred cooling slots down each FLANK. They were spread along x (the
-     case's WIDTH) and extruded 0.24 along z at z=±0.251 — i.e. jammed
-     through the front and back faces, poking 0.12m out into the air over
-     the keyboard. Fourteen of them, and from the seat they read as a row
-     of brown tabs standing on a plate attached to nothing. A flank slot
-     runs front-to-back: long in z, thin in y, a hair proud of the x face
-     it is cut into (the drive bay's idiom, one axis over). */
-  for(const sx of[-1,1])for(let i=0;i<3;i++)
-    darkBox(0.012,0.009,0.30, sx*(CASE_W/2-0.002),0.052+i*0.032,0.02);
-  /* the drive bay: a recessed face, the slot, the eject button */
-  darkBox(0.30,0.075,0.014, -0.1,0.085,0.249);
-  darkBox(0.245,0.012,0.02, -0.1,0.092,0.252);
-  paleBox(0.03,0.022,0.018, 0.03,0.062,0.252);
+  for(const[geo,mat]of pcBody()) g.add(new THREE.Mesh(geo,mat));
   const led=new THREE.Mesh(new THREE.BoxGeometry(0.02,0.02,0.012),
     new THREE.MeshBasicMaterial({color:0x201008}));
   led.position.set(0.18,0.08,0.252); g.add(led); g.userData.led=led.material;
-  /* the badge nobody has read in thirty years */
-  const badge=new THREE.Mesh(new THREE.PlaneGeometry(0.17,0.028),
-    new THREE.MeshPhongMaterial({map:makeEndTextTexture("ARCHIVE"), transparent:true,
-      specular:0x000000, shininess:1}));
-  badge.position.set(0.16,0.128,0.2515); g.add(badge);
-  /* CRT: a real frustum, wide at the glass and pinched at the neck */
-  const CRT_W=0.56, CRT_H=0.46, CRT_D=0.52, CRT_K=0.72, CRT_Y=CASE_H+0.25, CRT_Z=-0.01;
-  const crt=new THREE.Mesh(taperBox(CRT_W,CRT_H,CRT_D,CRT_K,"z"));
-  crt.position.set(0,CRT_Y,CRT_Z); pale.push(crt);
-  paleBox(0.30,0.26,0.10, 0,0.40,-0.31);                  // the neck housing
-  /* Vents on the crown, and the crown SLOPES: taperBox pinches the −z end,
-     so the top face runs from (+D/2, +H/2) down to (−D/2, +H/2·k). Seat
-     each vent on that line at its own z. Stacking them in y instead — the
-     first pass climbed 0.615→0.685 at one fixed z — put all six of them in
-     the air ABOVE the monitor, up to 0.1m clear of the glass, and a 0.34m
-     plate floating over a CRT is the largest unattached thing in the room. */
-  const crownY=z=>CRT_Y+CRT_H/2*(CRT_K+(1-CRT_K)*((z-CRT_Z)/CRT_D+0.5));
-  for(let i=0;i<6;i++){
-    const vz=-0.21+i*0.04;
-    darkBox(0.34,0.008,0.016, 0,crownY(vz)+0.002,vz);
-  }
-  /* The bezel and the glass stack in front of the CRT's own front face, at
-     z 0.25. Getting this order wrong is not subtle: with the glass BEHIND
-     that face, the only part of the screen that showed was the patch where
-     the tube's bulge cleared it — a black OVAL floating on a beige box. */
-  darkBox(0.50,0.38,0.008, 0,0.41,0.2465);                // the dark surround
-  /* the bezel is one moulding with rounded corners and a radiused lip —
-     four butted boxes read as a picture frame round a photograph of a
-     screen */
-  {
-    const b=new THREE.Mesh(BEZEL_GEO); b.position.set(0,0.41,0.2445); pale.push(b);
-  }
-  /* the swivel foot the tube sits on */
-  {
-    const f=new THREE.Mesh(new THREE.CylinderGeometry(0.17,0.19,0.018,20)); f.position.set(0,0.183,-0.02); pale.push(f);
-  }
+  spend(1040);
   /* the screen: its own canvas so each machine can boot/static/die alone */
   const cv=document.createElement("canvas"); cv.width=192; cv.height=144;
   const tex=new THREE.CanvasTexture(cv); tex.minFilter=THREE.LinearFilter; tex.generateMipmaps=false;
@@ -2348,34 +2281,11 @@ export function makeVintagePC(scale=1){
   const scr=new THREE.Mesh(glass,scrMat);
   scr.position.set(0,0.41,0.2515); g.add(scr);   // clear of the tube face, under the bezel's lip
   g.userData.screen=screen; g.userData.scrMat=scrMat;
-  /* the keyboard: a wedge with the keyfield printed on its top face */
-  const kb=new THREE.Group();
+  const kb=new THREE.Mesh(keycapGeo(),keycapMat());
   kb.position.set(0,0.012,0.46); kb.rotation.x=0.07; g.add(kb);
-  const kbGeo=taperBox(0.52,0.042,0.21,0.86,"z");
-  const kbody=new THREE.Mesh(kbGeo,beigePlastic); kb.add(kbody);
-  /* real keycaps now, a hundred of them in one mesh, each capped with its
-     own patch of the printed board */
-  kb.add(new THREE.Mesh(keycapGeo(),keycapMat()));
-  /* and the mouse, on its cord */
-  {
-    const ms=new THREE.Mesh(MOUSE_GEO,beigePlastic); ms.position.set(0.37,0.018,0.47); ms.rotation.y=rand(-0.4,0.3); g.add(ms);
-    const pts=[new THREE.Vector3(0.37,0.02,0.43),new THREE.Vector3(0.36,0.008,0.34),new THREE.Vector3(0.3,0.006,0.28),new THREE.Vector3(0.22,0.03,0.24)];
-    g.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts),10,0.004,4,false),beigePlasticDark));
-  }
-  /* the coil back to the case, in two dropping arcs */
-  {
-    const c=[];
-    for(let i=0;i<7;i++){
-      const k=i/6, seg=new THREE.Mesh(new THREE.BoxGeometry(0.012,0.012,0.05));
-      seg.position.set(-0.02+Math.sin(k*4.2)*0.03, 0.006+Math.sin(k*Math.PI)*0.012, 0.32-k*0.075);
-      c.push(seg);
-    }
-    g.add(mergeStatic(c,beigePlasticDark));
-    for(const m of c) m.geometry.dispose();
-  }
-  for(const arr of[[pale,beigePlastic],[dark,beigePlasticDark]]){
-    g.add(mergeStatic(arr[0],arr[1]));
-    for(const m of arr[0]) m.geometry.dispose();
+  const yaw=rand(-0.4,0.3);
+  for(const[geo,mat]of[[MOUSE_GEO,beigePlastic],[MOUSE_KEY_GEO,bakeliteMat]]){
+    const m=new THREE.Mesh(geo,mat); m.position.set(0.37,0.018,0.47); m.rotation.y=yaw; g.add(m);
   }
   g.scale.setScalar(scale);
   return g;
@@ -2389,6 +2299,9 @@ const closedCardMat=new THREE.MeshPhongMaterial({specular:0x111111, shininess:4,
     g.font="bold 30px Georgia"; g.fillText("POSITION",w/2,34);
     g.font="bold 30px Georgia"; g.fillText("CLOSED",w/2,66);
   })});
+/* how the lamplight falls off up the inside of its shade; the last texel is the bulb */
+const texShadeGlow=makeCanvas(64,4,(g,w,h)=>{ const k=g.createLinearGradient(0,0,54,0); k.addColorStop(0,"#3a2c1c"); k.addColorStop(0.5,"#86683f"); k.addColorStop(1,"#e2bd84"); g.fillStyle=k; g.fillRect(0,0,w,h); g.fillStyle="#fff"; g.fillRect(58,0,6,h); });
+texShadeGlow.wrapS=texShadeGlow.wrapT=THREE.ClampToEdgeWrapping;
 function makeDesk(cx0,cy0){
   /* the circulation desk: a long counter spanning its three cells, the
      terminal at its middle under the one dependable lamp in the building */
@@ -2422,47 +2335,62 @@ function makeDesk(cx0,cy0){
   /* the terminal, facing the south approach (toward the elevator) */
   const pc=makeVintagePC(1);
   pc.position.set(0,1.19,0.1); g.add(pc);
-  /* the one dependable lamp in the building: a weighted foot, two jointed
+  /* the one dependable lamp in the building: a weighted foot, two sprung
      arms and a spun shade turned down over the machine, open end toward it */
-  const CT=1.19;                                                  // the counter's top
-  const rod=(a,b,r,mat)=>{
-    const d=new THREE.Vector3().subVectors(b,a), m=new THREE.Mesh(new THREE.CylinderGeometry(r,r,d.length(),8),mat);
-    m.position.copy(a).addScaledVector(d,0.5); m.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0),d.normalize());
-    g.add(m); return m;
-  };
-  const foot=new THREE.Mesh(LAMP_BASE_GEO,darkMetalMat); foot.scale.set(1.1,1.4,1.1); foot.position.set(0.95,CT,-0.2); g.add(foot);
-  const elbow=new THREE.Vector3(0.93,1.62,-0.2), apex=new THREE.Vector3(0.7,1.95,-0.2);
-  rod(new THREE.Vector3(0.95,CT+0.06,-0.2),elbow,0.013,darkMetalMat);
-  rod(elbow,apex,0.011,darkMetalMat);
-  const knuckle=new THREE.Mesh(new THREE.SphereGeometry(0.022,8,6),darkMetalMat); knuckle.position.copy(elbow); g.add(knuckle);
-  const shade=new THREE.Mesh(new THREE.ConeGeometry(0.13,0.17,14,1,true),darkMetalMat);
-  shade.material=deskShadeMat;
-  shade.position.set(0.66,1.88,-0.2); shade.rotation.z=-0.5; g.add(shade);
-  const bulb=new THREE.Mesh(new THREE.SphereGeometry(0.05,8,8),
-    new THREE.MeshBasicMaterial({color:0xffd9a0}));
-  bulb.position.set(0.6,1.82,-0.2); g.add(bulb);
+  const CT=1.19, V=(x,y,z)=>new THREE.Vector3(x,y,z);   // the counter's top
+  const M=new Joiner(), foot=V(0.95,CT,-0.2), elbow=V(0.93,1.62,-0.2), apex=V(0.72,1.965,-0.2), hub=V(0.695,1.945,-0.2);
+  turn(M,[[0.100,0],[0.106,0.005],[0.105,0.016],[0.094,0.026],[0.050,0.036],[0.030,0.046],[0.026,0.062],[0.016,0.066],[0.016,0.080],[0,0.084]],16,foot.toArray());
+  const pin=(p,r)=>{ M.m=new THREE.Matrix4().makeRotationX(Math.PI/2).setPosition(p.x,p.y,p.z); turn(M,[[0,-0.024],[r*0.6,-0.024],[r,-0.019],[r,0.019],[r*0.6,0.024],[0,0.024]],10); M.m=null; };
+  const arm=(a,b)=>{ for(const s of[-1,1]) M.rod([a.x,a.y,a.z+s*0.012],[b.x,b.y,b.z+s*0.012],0.0062,6); };
+  arm(V(0.95,CT+0.07,-0.2),elbow); arm(elbow,apex); pin(V(0.95,CT+0.082,-0.2),0.014); pin(elbow,0.021); pin(apex,0.016);
+  { const a=V(0.947,CT+0.11,-0.2), b=V(0.935,1.50,-0.2); for(const s of[-1,1]) for(let k=0;k<6;k++){ const p=t=>{ const c=a.clone().lerp(b,0.15+t*0.11); return [c.x+(Math.floor(t*2)&1?0.005:-0.005)+0.016,c.y,c.z+s*0.004]; }; M.rod(p(k/2),p((k+1)/2),0.0024,3); } }
+  M.rod(apex.toArray(),hub.toArray(),0.010,6);
+  g.add(M.mesh(darkMetalMat));
+  const SR=new THREE.Matrix4().makeRotationZ(-0.5).setPosition(0.66,1.88,-0.2), S=new Joiner();
+  S.m=SR; turn(S,[[0.130,-0.086],[0.134,-0.082],[0.130,-0.077],[0.119,-0.050],[0.095,-0.008],[0.060,0.030],[0.038,0.046],[0.036,0.084],[0.030,0.092],[0,0.094]],16);
+  g.add(S.mesh(deskShadeMat));
+  /* the bulb and the white enamel round it are one mesh in one material: what
+     dims the bulb dims the inside of its shade */
+  const bulbGeo=(()=>{
+    const E=new Joiner(), at=[0.6,1.82,-0.2]; E.m=SR;
+    turn(E,[[0,0.040],[0.034,0.040],[0.058,0.026],[0.093,-0.011],[0.1165,-0.051],[0.1275,-0.078]].reverse(),16);
+    /* wound to face the bulb, and lit less the further from it */
+    for(let i=0;i<E.i.length;i+=3){ const t=E.i[i]; E.i[i]=E.i[i+1]; E.i[i+1]=t; }
+    const inv=SR.clone().invert(), p=new THREE.Vector3(); for(let i=0;i<E.p.length/3;i++){ p.fromArray(E.p,i*3).applyMatrix4(inv); E.t[i*2]=clamp(0.80-(0.040-p.y)*6.2,0.03,0.80); E.t[i*2+1]=0.5; }
+    const o=E.p.length; E.m=null; turn(E,[[0,-0.05],[0.024,-0.044],[0.043,-0.025],[0.05,0],[0.043,0.025],[0.024,0.044],[0,0.05]],10,at);
+    for(let i=o/3;i<E.p.length/3;i++){ E.t[i*2]=0.97; E.t[i*2+1]=0.5; }
+    return E.mesh(null).geometry;
+  })();
+  const bulb=new THREE.Mesh(bulbGeo,new THREE.MeshBasicMaterial({color:0xffd9a0, map:texShadeGlow}));
+  g.add(bulb);
   const lamp=new THREE.PointLight(0xffcf92,0.85,9,1.9);
   lamp.position.set(0.55,2.0,-0.1); g.add(lamp);
   /* the rest of the counter: returns nobody checked in, a bell nobody
      answers, the stamp still set to a date, and a sign on the only
      position in the building */
-  const tray=new THREE.Mesh(new THREE.BoxGeometry(0.5,0.07,0.34),beigePlasticDark);
-  tray.position.set(-1.4,1.23,0.2); g.add(tray);
-  scatterPapers(g,-1.4,1.265,0.2,4,0.06);
+  {
+    const T=new Joiner(0.34), x=-1.4, z=0.2, P=new Joiner();
+    T.ring(0.245,0.165,[[-0.004,CT],[0,CT+0.004],[0.010,CT+0.068],[0.012,CT+0.073],[0.007,CT+0.076],[0.002,CT+0.073],[-0.007,CT+0.010]],{cx:x,cz:z,ch:0.02});
+    T.quad([x-0.245,CT+0.010,z+0.165],[x+0.245,CT+0.010,z+0.165],[x+0.245,CT+0.010,z-0.165],[x-0.245,CT+0.010,z-0.165],0);
+    g.add(T.mesh(beigePlasticDark)); P.box(0.215,0.052,0.300, x-0.09,CT+0.036,z,0,0,"-y"); P.box(0.200,0.046,0.280, x+0.125,CT+0.033,z-0.005,0,0,"-y"); g.add(P.mesh(cardMat));
+  }
+  scatterPapers(g,-1.4,1.255,0.2,4,0.06);
   for(const [x,z,n] of[[-2.5,0.3,5],[-2.9,-0.2,3],[2.3,0.35,4]]){
     let lift=0;
     for(let i=0;i<n;i++){ const des=pickBook();
       spawnBook(g,des,x+rand(-0.02,0.02),CT,z+rand(-0.02,0.02),1,{flat:true,lift,yaw:rand(-0.25,0.25)+Math.PI/2}); lift+=des.tx; }
   }
   {
-    const bell=new THREE.Group(); bell.position.set(1.35,CT,0.55); g.add(bell);
-    const bb=new THREE.Mesh(new THREE.CylinderGeometry(0.05,0.055,0.018,16),darkMetalMat); bb.position.y=0.009; bell.add(bb);
-    const dome=new THREE.Mesh(new THREE.SphereGeometry(0.045,16,8,0,Math.PI*2,0,Math.PI/2),accentBrass); dome.position.y=0.018; bell.add(dome);
-    const btn=new THREE.Mesh(new THREE.CylinderGeometry(0.006,0.006,0.02,8),accentBrass); btn.position.y=0.07; bell.add(btn);
-    const stamp=new THREE.Group(); stamp.position.set(-0.75,CT,0.45); g.add(stamp);
-    const sb=new THREE.Mesh(new THREE.BoxGeometry(0.07,0.03,0.04),darkMetalMat); sb.position.y=0.015; stamp.add(sb);
-    const sh=new THREE.Mesh(new THREE.CylinderGeometry(0.014,0.018,0.08,8),darkWoodMat); sh.position.y=0.07; stamp.add(sh);
-    const pad=new THREE.Mesh(new THREE.BoxGeometry(0.12,0.012,0.08),bakeliteMat); pad.position.set(-0.92,CT+0.006,0.42); g.add(pad);
+    const B=new Joiner(), D=new Joiner(), W=new Joiner(), K=new Joiner(), C=new Joiner(), b=[1.35,CT,0.55];
+    turn(D,[[0.056,0],[0.060,0.003],[0.058,0.010],[0.046,0.015]],14,b);
+    turn(B,[[0.0545,0.016],[0.0560,0.0185],[0.0520,0.023],[0.0470,0.034],[0.0365,0.047],[0.0205,0.0555],[0.006,0.058],[0.005,0.066],[0.010,0.069],[0.0105,0.0735],[0,0.077]],14,b);
+    /* the stamp: a brass mount with its date bands, a turned handle */
+    const s=[-0.75,CT,0.45]; B.box(0.072,0.010,0.034, s[0],CT+0.013,s[2],0); K.box(0.066,0.008,0.030, s[0],CT+0.004,s[2],0,0,"-y+y"); B.box(0.050,0.020,0.004, s[0],CT+0.028,s[2]-0.010,0); B.box(0.050,0.020,0.004, s[0],CT+0.028,s[2]+0.010,0);
+    for(let i=0;i<5;i++){ C.m=new THREE.Matrix4().makeRotationZ(Math.PI/2).setPosition(s[0]-0.018+i*0.009,CT+0.029,s[2]); turn(C,[[0.0085,-0.0036],[0.0085,0.0036]],8); } C.m=null;
+    B.box(0.056,0.004,0.026, s[0],CT+0.040,s[2],0); turn(W,[[0.012,0.042],[0.010,0.050],[0.008,0.064],[0.013,0.082],[0.018,0.098],[0.017,0.110],[0.009,0.119],[0,0.121]],9,s);
+    /* its pad, open, the lid folded back */
+    const p=[-0.92,0,0.42]; D.box(0.126,0.010,0.086, p[0],CT+0.005,p[2],0,0,"-y"); K.box(0.108,0.003,0.068, p[0],CT+0.0115,p[2],0,0,"-y");
+    D.m=new THREE.Matrix4().makeRotationX(-1.15).setPosition(p[0],CT+0.008,p[2]-0.044); D.box(0.126,0.006,0.086, 0,0.003,-0.043,0); D.m=null;
     /* POSITION CLOSED, on a tent card, facing whoever walks up */
     const card=new THREE.Group(); card.position.set(0.55,CT,0.62); g.add(card);
     for(const s of[-1,1]){
@@ -2470,9 +2398,13 @@ function makeDesk(cx0,cy0){
       p.rotation.order="YXZ"; p.rotation.set(-0.35,s<0?Math.PI:0,0);
       p.position.set(0,0.056,s*0.02); card.add(p);
     }
-    /* a card file with its lid up */
-    const fb=new THREE.Mesh(new THREE.BoxGeometry(0.2,0.12,0.3),darkWoodMat); fb.position.set(-2.0,CT+0.06,-0.35); g.add(fb);
-    const cards=new THREE.Mesh(new THREE.BoxGeometry(0.18,0.1,0.26),cardMat); cards.position.set(-2.0,CT+0.07,-0.35); g.add(cards);
+    /* a card file, its lid thrown back, guides standing up out of the cards */
+    const f=[-2.0,CT,-0.35];
+    W.ring(0.100,0.150,[[0.004,0],[0.004,0.010],[0,0.014],[0,0.100],[-0.010,0.100],[-0.010,0.030]].map(([a,y])=>[a,y+CT]),{cx:f[0],cz:f[2]});
+    W.m=new THREE.Matrix4().makeRotationX(-1.9).setPosition(f[0],CT+0.100,f[2]-0.150); W.box(0.200,0.012,0.300, 0,0.006,0.150,0); W.m=null;
+    B.box(0.030,0.016,0.003, f[0],CT+0.05,f[2]+0.156,0,0,"-z");
+    C.box(0.176,0.070,0.250, f[0],CT+0.050,f[2]-0.008,0,0,"-y"); for(let i=0;i<5;i++) C.box(0.034,0.014,0.0022, f[0]-0.066+(i*0.066)%0.15,CT+0.092,f[2]+0.095-i*0.048,0,0,"-y");
+    g.add(B.mesh(accentBrass),D.mesh(darkMetalMat),W.mesh(darkWoodMat),K.mesh(bakeliteMat),C.mesh(cardMat));
   }
   /* the librarian's chair, pushed back from the counter */
   {
@@ -3483,82 +3415,117 @@ const paperMat=new THREE.MeshPhongMaterial({map:texPaperSheets, side:THREE.Doubl
 const greenGlassMat=new THREE.MeshPhongMaterial({color:0x1d5a3c, specular:0x9ab8a8, shininess:90,
   emissive:0x02100a, side:THREE.DoubleSide});
 const pencilMat=new THREE.MeshPhongMaterial({color:0xc89a2a, specular:0x3a3020, shininess:30});
-const LAMP_BASE_GEO=new THREE.LatheGeometry([[0.001,0],[0.095,0],[0.1,0.012],[0.075,0.03],
-  [0.03,0.042],[0.018,0.05],[0.001,0.052]].map(([r,y])=>new THREE.Vector2(r,y)),16);
+let catalogSerial=0;
 function makeCardCatalog(){
   if(!catalogFaceMat){
     catalogFaceMat=new THREE.MeshPhongMaterial({map:makeCatalogTexture(), specular:0x2a2010, shininess:18});
+    catalogFaceMat.map.anisotropy=4;
     markShared(catalogFaceMat,catalogFaceMat.map);
   }
   const g=new THREE.Group(); g.userData.prop="catalog";
-  const W=1.28, H=1.04, D=0.54, LEG=0.34;
-  wallBox(g,deskMat,W,H,D, 0,LEG+H/2,0);
-  wallBox(g,deskMatH,W+0.07,0.045,D+0.07, 0,LEG+H+0.0225,0);
-  wallBox(g,deskMatH,W+0.02,0.07,D+0.02, 0,LEG-0.035,0);
-  for(const sx of[-1,1])for(const sz of[-1,1]){
-    const leg=new THREE.Mesh(taperBox(0.07,LEG-0.07,0.07,0.7),deskMat);
-    leg.position.set(sx*(W/2-0.05),(LEG-0.07)/2,sz*(D/2-0.05)); g.add(leg);
-  }
-  const face=new THREE.Mesh(new THREE.PlaneGeometry(W-0.02,H-0.02),catalogFaceMat);
-  face.position.set(0,LEG+H/2,D/2+0.002); g.add(face);
+  const W=1.28, H=1.04, D=0.54, LEG=0.34, hx=W/2, hz=D/2, dw=(W-0.05)/CATALOG_COLS, dh=(H-0.05)/CATALOG_ROWS;
+  const J=new Joiner(), F=new Joiner(), M=new Joiner(), K=new Joiner(), C=new Joiner();
+  /* the carcass: a moulded top, framed ends, a plinth rail and four square
+     legs drawn in to the foot. The front is the drawers' own */
+  J.ring(hx,hz,[[0,LEG+H-0.02],[0.006,LEG+H-0.014],[0.008,LEG+H],[0.022,LEG+H+0.010],[0.034,LEG+H+0.020],[0.036,LEG+H+0.036],[0.030,LEG+H+0.044],[0.018,LEG+H+0.047]],{seed:1});
+  J.quad([-hx-0.018,LEG+H+0.047,hz+0.018],[hx+0.018,LEG+H+0.047,hz+0.018],[hx+0.018,LEG+H+0.047,-hz-0.018],[-hx-0.018,LEG+H+0.047,-hz-0.018],0,2);
+  J.ring(hx,hz,[[-0.02,LEG-0.070],[0.004,LEG-0.070],[0.010,LEG-0.060],[0.010,LEG-0.018],[0.002,LEG-0.006],[0,LEG]],{seed:3});
+  for(const s of[-1,1]) J.panel(D,H,[[0,0],[0.055,0],[0.063,-0.008],[0.070,-0.008],[0.100,-0.003]],(u,v,q)=>[s*(hx+q),LEG+H/2+v,-s*u],s*4);
+  J.quad([hx,LEG,-hz],[-hx,LEG,-hz],[-hx,LEG+H,-hz],[hx,LEG+H,-hz],1,5);
+  for(const sx of[-1,1])for(const sz of[-1,1]) J.ring(0.032,0.032,[[-0.012,0],[-0.010,0.05],[0,LEG-0.09],[0,LEG-0.06]],{cx:sx*(hx-0.036),cz:sz*(hz-0.036),up:1,seed:sx*2+sz});
+  K.quad([-hx,LEG,hz-0.002],[hx,LEG,hz-0.002],[hx,LEG+H,hz-0.002],[-hx,LEG+H,hz-0.002],1,6);
+  for(const s of[-1,1]) J.box(0.024,H,0.012, s*(hx-0.012),LEG+H/2,hz,1,7,"-y+y-z"); for(const y of[LEG+0.0125,LEG+H-0.0125]) J.box(W-0.048,0.025,0.012, 0,y,hz,0,8,"-z-x+x");
+  /* a drawer's face: its front cut from the oak sheet, a card in the frame
+     printed on it, and a cup pull standing off it in brass */
+  const id=catalogSerial++*31;                    // no two carry the same letters in the same places
+  const front=(x,y,z,k,m)=>{
+    const a=dw/2-0.0035, b=dh/2-0.0035, e=0.0055, u=k%2, v=Math.floor(k/2)%3, U=[u*256+3,(u+1)*256-3], V=[v*124+3,(v+1)*124-3], X=[-a,a], tu=q=>lerp(U[0],U[1],(q+a)/(2*a))/512, tv=q=>1-lerp(V[1],V[0],(q+b)/(2*b))/512;
+    const q=(...p)=>{ const t=F.t.length; F.quad(...p,0); F.t.splice(t,8,...p.flatMap(c=>[tu(clamp(c[0]-x,-a,a)),tv(clamp(c[1]-y,-b,b))])); };
+    const lo=[[x-a,y-b,z-0.003],[x+a,y-b,z-0.003],[x+a,y+b,z-0.003],[x-a,y+b,z-0.003]], hi=[[x-a,y-b+e,z],[x+a,y-b+e,z],[x+a,y+b-e,z],[x-a,y+b-e,z]];
+    F.m=M.m=m||null; q(...hi); q(lo[2],lo[3],hi[3],hi[2]);
+    const l=(id+k*7)%20;
+    if((id+k*13)%9){ const lu=(l%4)*128+2, lv=372+Math.floor(l/4)*28+1, w=0.0575, h=0.0128, cy=y+0.0165, t=F.t.length;
+      F.quad([x-w,cy-h,z+0.0006],[x+w,cy-h,z+0.0006],[x+w,cy+h,z+0.0006],[x-w,cy+h,z+0.0006],0); F.t.splice(t,8,lu/512,1-(lv+26)/512,(lu+124)/512,1-(lv+26)/512,(lu+124)/512,1-lv/512,lu/512,1-lv/512); }
+    const p=(s,yy,zz)=>[x+s,y+yy,z+zz], up=[0,0.75,0.66], fw=[0,-0.2,0.98];
+    M.quad(p(-0.017,-0.017,0.012),p(0.017,-0.017,0.012),p(0.013,-0.006,0.0095),p(-0.013,-0.006,0.0095),0,0,[fw,fw,up,up]);
+    M.quad(p(-0.013,-0.006,0.0095),p(0.013,-0.006,0.0095),p(0.015,0.0015,0),p(-0.015,0.0015,0),0,0,[up,up,up,up]);
+    F.m=M.m=null;
+  };
+  const cx=c=>-hx+0.025+(c+0.5)*dw, cy=r=>LEG+H-0.025-(r+0.5)*dh, open=new Set();
+  /* a drawer with its cards: a thin box, open on top, seen into */
+  const drawer=(m,out)=>{ J.m=C.m=m; const w=dw-0.018, h=dh-0.020, t=0.007, d=out;
+    for(const s of[-1,1]) J.box(t,h,d, s*(w/2-t/2),0,-d/2,2,s,"-z+z"+(s>0?"":"")); J.box(w,0.006,d, 0,-h/2+0.003,-d/2,2,3,"+z-x+x"); J.box(w,h,t, 0,0,-d+t/2,0,2);
+    C.box(w-0.018,h*0.80,d-0.05, 0,-h*0.07,-d/2-0.012,0,0,"-y-x+x"); for(let i=1;i<4;i++) C.box(0.026,0.010,0.002, (i-2)*0.045,h*0.37,-d*i/4-0.01,0,0,"-y"); J.m=C.m=null; };
   /* somebody was looking something up */
-  const dw=(W-0.02)/CATALOG_COLS, dh=(H-0.02)/CATALOG_ROWS;
   const n=Math.floor(Math.random()*3.2);
   for(let i=0;i<n;i++){
-    const c=Math.floor(Math.random()*CATALOG_COLS), r=Math.floor(Math.random()*CATALOG_ROWS);
-    const x=-W/2+0.01+(c+0.5)*dw, y=LEG+H-0.01-(r+0.5)*dh, out=rand(0.12,0.34);
-    const hole=new THREE.Mesh(new THREE.PlaneGeometry(dw-0.012,dh-0.012),drawerHoleMat);
-    hole.position.set(x,y,D/2+0.003); g.add(hole);
-    const zf=D/2+out;
-    wallBox(g,deskMat,dw-0.012,dh-0.012,0.014, x,y,zf-0.007);
-    wallBox(g,deskMat,dw-0.02,0.008,0.4, x,y-dh/2+0.012,zf-0.2);
-    for(const s of[-1,1]) wallBox(g,deskMat,0.008,dh-0.03,0.4, x+s*(dw/2-0.014),y-0.004,zf-0.2);
-    wallBox(g,cardMat,dw-0.04,dh-0.04,0.3, x,y-0.01,zf-0.2);
-    wallBox(g,accentBrass,0.03,0.012,0.012, x,y-0.006,zf+0.006);
+    const c=Math.floor(Math.random()*CATALOG_COLS), r=Math.floor(Math.random()*CATALOG_ROWS), out=rand(0.12,0.34), k=r*CATALOG_COLS+c;
+    if(open.has(k)) continue; open.add(k);
+    const x=cx(c), y=cy(r), a=dw/2-0.004, b=dh/2-0.004, z=hz-0.001;
+    K.quad([x-a,y-b,z],[x+a,y-b,z],[x+a,y+b,z],[x-a,y+b,z],0);
+    front(x,y,hz+out,k); J.quad([x+a,y-b,hz+out-0.008],[x-a,y-b,hz+out-0.008],[x-a,y+b,hz+out-0.008],[x+a,y+b,hz+out-0.008],0);
+    drawer(new THREE.Matrix4().setPosition(x,y,hz+out-0.008),out);
   }
+  for(let r=0;r<CATALOG_ROWS;r++) for(let c=0;c<CATALOG_COLS;c++) if(!open.has(r*CATALOG_COLS+c)) front(cx(c),cy(r),hz+0.007,r*CATALOG_COLS+c);
   /* and one drawer never went back in */
   if(Math.random()<0.3){
-    const x=rand(-0.5,0.5), z=D/2+rand(0.4,0.8);
-    const dr=new THREE.Group(); dr.position.set(x,0,z); dr.rotation.y=Math.random()*6.28; g.add(dr);
-    wallBox(dr,deskMat,dw-0.012,dh-0.012,0.4, 0,(dh-0.012)/2,0);
-    for(let k=0;k<12;k++){
-      const cd=new THREE.Mesh(new THREE.BoxGeometry(0.125,0.0008,0.076),cardMat);
-      cd.position.set(rand(-0.3,0.3),0.001+k*0.0009,rand(-0.1,0.45)); cd.rotation.y=Math.random()*6.28; dr.add(cd);
-    }
+    const x=rand(-0.5,0.5), z=hz+rand(0.4,0.8), m=new THREE.Matrix4().makeRotationY(Math.random()*6.28).setPosition(x,dh/2-0.004,z), at=q=>m.clone().multiply(new THREE.Matrix4().setPosition(0,0,q));
+    front(0,0,0.208,3,m); J.m=m; J.quad([dw/2-0.004,-dh/2+0.004,0.2],[-dw/2+0.004,-dh/2+0.004,0.2],[-dw/2+0.004,dh/2-0.004,0.2],[dw/2-0.004,dh/2-0.004,0.2],0); drawer(at(0.2),0.4);
+    for(let k=0;k<12;k++){ const px=rand(-0.3,0.3), pz=rand(-0.1,0.45); C.m=m.clone().multiply(new THREE.Matrix4().makeRotationY(Math.random()*6.28).setPosition(px,0.003+k*0.0009-dh/2+0.004,pz)); C.quad([-0.0625,0,0.038],[0.0625,0,0.038],[0.0625,0,-0.038],[-0.0625,0,-0.038],0); }
+    C.m=null;
   }
+  g.add(J.mesh(deskMat),F.mesh(catalogFaceMat),M.mesh(accentBrass),K.mesh(drawerHoleMat));
+  if(C.p.length) g.add(C.mesh(cardMat));
   return g;
 }
 function makeWetFloorSign(){
   const g=new THREE.Group(); g.userData.prop="wetfloor";
-  const PW=0.3, PH=0.62, A=0.2;
+  const PW=0.3, PH=0.62, A=0.2, J=new Joiner(), top=PH*Math.cos(A)+0.004;
+  /* moulded, not sawn: a tapered board on two feet, its edge rolled back */
+  const S=[[-0.150,-PH],[-0.085,-PH],[-0.070,-PH+0.030],[0.070,-PH+0.030],[0.085,-PH],[0.150,-PH],[0.150,-PH+0.012],[0.132,-0.030],[0.120,-0.008],[0.105,0],[-0.105,0],[-0.120,-0.008],[-0.132,-0.030],[-0.150,-PH+0.012]];
+  const put=(q,ns)=>{ const t=J.t.length; J.quad(...q,0,0,ns); J.t.splice(t,8,...q.flatMap(p=>[clamp(p[0]/PW+0.5,0.01,0.99),clamp(1+p[1]/PH,0.005,0.995)])); };
   for(const s of[-1,1]){
-    const geo=new THREE.BoxGeometry(PW,PH,0.012); geo.translate(0,-PH/2,0);
-    const p=new THREE.Mesh(geo,wetFloorMat);
-    p.position.y=PH*Math.cos(A)+0.004; p.rotation.x=s*A; g.add(p);
+    J.m=new THREE.Matrix4().makeRotationX(-A).setPosition(0,top,0.010); if(s<0) J.m.premultiply(new THREE.Matrix4().makeRotationY(Math.PI));
+    const P=(k,z,q=1)=>[S[k][0]*q,S[k][1]*(q===1?1:0.994),z];
+    for(const[z,q]of[[0.006,0.975]]){ const f=(a,b,c,d)=>put([P(a,z,q),P(b,z,q),P(c,z,q),P(d,z,q)]); f(0,1,2,13); f(2,3,6,13); f(3,4,5,6); f(13,6,7,12); f(12,7,8,11); f(11,8,9,10); }
+    for(let k=0;k<S.length;k++){ const n=(k+1)%S.length; put([P(k,0.002),P(n,0.002),P(n,0.006,0.975),P(k,0.006,0.975)]); put([P(k,-0.006),P(n,-0.006),P(n,0.002),P(k,0.002)]); }
+    for(const q of[[0,1,2,13],[2,3,6,13],[3,4,5,6]]) put(q.map(k=>P(k,-0.006)).reverse()); put([P(6,-0.006),P(13,-0.006),P(12,-0.006),P(7,-0.006)]);
   }
-  wallBox(g,wetFloorMat,0.14,0.05,0.035, 0,PH*Math.cos(A)+0.03,0);
+  /* the hinge along the top and the loop you carry it by */
+  J.m=null;
+  const bar=(a,b,r)=>{ const t=J.t.length; J.rod(a,b,r,6); for(let i=t;i<J.t.length;i+=2){ J.t[i]=0.06; J.t[i+1]=0.97; } };
+  bar([-0.108,top,0],[0.108,top,0],0.011);
+  for(const s of[-1,1]) bar([s*0.055,top,0],[s*0.050,top+0.040,0],0.009);
+  bar([-0.054,top+0.042,0],[0.054,top+0.042,0],0.0095);
+  g.add(J.mesh(wetFloorMat));
   return g;
 }
 /* brass posts and a velvet rope — and one end of it let down */
+const POST=[[0.150,0],[0.158,0.006],[0.150,0.018],[0.060,0.036],[0.030,0.052],[0.024,0.074]];
+const POST_TOP=[[0.024,0.074],[0.022,0.855],[0.035,0.866],[0.035,0.904],[0.019,0.923],[0.038,0.946],[0.041,0.970],[0.026,0.992],[0,0.998]];
 function makeStanchions(n){
   const g=new THREE.Group(); g.userData.prop="stanchion";
-  const xs=[]; for(let i=0;i<n;i++) xs.push((i-(n-1)/2)*1.6);
-  for(const x of xs){
-    const base=new THREE.Mesh(new THREE.CylinderGeometry(0.15,0.17,0.035,16),accentBrass); base.position.set(x,0.0175,0); g.add(base);
-    const pole=new THREE.Mesh(new THREE.CylinderGeometry(0.024,0.024,0.9,10),accentBrass); pole.position.set(x,0.48,0); g.add(pole);
-    const knob=new THREE.Mesh(new THREE.SphereGeometry(0.045,10,8),accentBrass); knob.position.set(x,0.95,0); g.add(knob);
-  }
+  const xs=[], J=new Joiner(); for(let i=0;i<n;i++) xs.push((i-(n-1)/2)*1.6);
+  for(const x of xs){ turn(J,POST,14,[x,0,0]); turn(J,POST_TOP,8,[x,0,0]); }
   const dropAt=Math.random()<0.5? Math.floor(Math.random()*(n-1)) : -1;
   for(let i=0;i<n-1;i++){
-    const a=new THREE.Vector3(xs[i]+0.03,0.9,0), b=new THREE.Vector3(xs[i+1]-0.03,0.9,0), pts=[];
+    const a=new THREE.Vector3(xs[i]+0.085,0.868,0), b=new THREE.Vector3(xs[i+1]-0.085,0.868,0), pts=[];
     for(let k=0;k<=12;k++){
       const t=k/12;
-      if(i===dropAt){ const hang=new THREE.Vector3(xs[i]+0.06,0.02,0.05); pts.push(a.clone().lerp(hang,t).add(new THREE.Vector3(Math.sin(t*Math.PI)*0.1,0,0))); }
-      else pts.push(a.clone().lerp(b,t).add(new THREE.Vector3(0,-Math.sin(t*Math.PI)*0.2,0)));
+      if(i===dropAt){ const hang=new THREE.Vector3(xs[i]+0.10,0.022,0.05); pts.push(a.clone().lerp(hang,t).add(new THREE.Vector3(Math.sin(t*Math.PI)*0.07,0,0))); }
+      else pts.push(a.clone().lerp(b,t).add(new THREE.Vector3(0,-Math.sin(t*Math.PI)*0.24,0)));
     }
-    if(i===dropAt) pts.push(new THREE.Vector3(xs[i]+0.25,0.02,0.1),new THREE.Vector3(xs[i]+0.5,0.02,0.02));
-    g.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts),24,0.02,6,false),ropeMat));
+    if(i===dropAt) pts.push(new THREE.Vector3(xs[i]+0.27,0.022,0.12),new THREE.Vector3(xs[i]+0.52,0.022,0.04));
+    /* laid rope: three strands, so the section turns as it runs */
+    const curve=new THREE.CatmullRomCurve3(pts), NS=22, geo=new THREE.TubeGeometry(curve,NS,0.02,6,false), p=geo.attributes.position;
+    for(let k=0;k<=NS;k++){ const c=curve.getPointAt(k/NS); for(let j=0;j<=6;j++){ const o=k*7+j, q=(j+k)%2? 1.14 : 0.90; p.setXYZ(o,c.x+(p.getX(o)-c.x)*q,c.y+(p.getY(o)-c.y)*q,c.z+(p.getZ(o)-c.z)*q); } }
+    geo.computeVertexNormals(); g.add(new THREE.Mesh(geo,ropeMat));
+    /* a brass ferrule and hook at each end of it */
+    const end=(q,d,post)=>{ const e=q.clone().addScaledVector(d,0.055); J.rod(q.toArray(),e.toArray(),0.0245,7); J.rod(q.clone().addScaledVector(d,-0.012).toArray(),q.toArray(),0.010,7,0.0245); if(post) J.rod(post,q.clone().addScaledVector(d,-0.012).toArray(),0.006,5); };
+    end(a,curve.getTangentAt(0),[xs[i]+0.03,0.885,0]);
+    end(pts[pts.length-1],curve.getTangentAt(1).negate(),i===dropAt? null : [xs[i+1]-0.03,0.885,0]);
   }
+  g.add(J.mesh(accentBrass));
   return {g,xs};
 }
 /* one sheet, curling off whatever it landed on */
@@ -3579,17 +3546,25 @@ function scatterPapers(parent,x,y,z,n,spread){
     p.rotation.y=Math.random()*6.28; parent.add(p);
   }
 }
+/* a banker's lamp: a weighted foot, a turned stem, and a trough of cased
+   glass rounded off at both ends, green outside and milk white within */
+const LAMP_GEO=(()=>{
+  const B=new Joiner(), G=new Joiner(), W=new Joiner(), Y=0.385, L=0.185, R=0.088;
+  turn(B,[[0.090,0],[0.094,0.008],[0.074,0.021],[0.030,0.040]],12); turn(B,[[0.034,0.038],[0.014,0.052],[0.021,0.064],[0.0095,0.080],[0.0095,0.250],[0.017,0.264],[0.010,0.280],[0.010,Y+0.02]],8);
+  B.rod([-0.150,Y-0.006,0.012],[0.150,Y-0.006,0.012],0.005,5); for(const s of[-1,1]) B.rod([s*0.150,Y-0.006,0.012],[s*0.150,Y+0.045,0.016],0.005,5);
+  turn(B,[[0.013,Y+R-0.004],[0.012,Y+R+0.007],[0,Y+R+0.014]],7,[0,0,0.004]);
+  B.rod([0.075,0.255,0.045],[0.075,Y-0.004,0.045],0.0016,3); turn(B,[[0,0.240],[0.0055,0.247],[0,0.256]],6,[0.075,0,0.045]);
+  /* stations along the glass: how far out, how much of the full section */
+  const X=[[-1,0.42],[-0.985,0.66],[-0.93,0.87],[-0.84,1],[0.84,1],[0.93,0.87],[0.985,0.66],[1,0.42]], A0=-0.32, A1=Math.PI+0.16;
+  const skin=(J,na,inset,flip)=>{ const P=(i,a)=>{ const [x,k]=X[i], r=(R-inset)*k; return [x*(L-inset),Y-0.025+(Math.max(Math.sin(a),-0.3)+0.3)*r*0.92,0.004+Math.cos(a)*r*1.12]; }, N=(i,a)=>{ const t=clamp((Math.abs(X[i][0])-0.84)/0.16,0,1), e=Math.sign(X[i][0])*t*1.2, v=[e,Math.sin(a),Math.cos(a)], l=Math.hypot(...v)*(flip?-1:1); return v.map(q=>q/l); };
+    for(let i=0;i<X.length-1;i++) for(let j=0;j<na;j++){ const a=lerp(A0,A1,j/na), b=lerp(A0,A1,(j+1)/na), q=[P(i,a),P(i+1,a),P(i+1,b),P(i,b)], n=[N(i,a),N(i+1,a),N(i+1,b),N(i,b)]; if(flip){ q.reverse(); n.reverse(); } J.quad(...q,0,0,n); }
+    for(const s of[0,X.length-1]) for(let j=0;j<na;j++){ const m=[P(s,0)[0],Y-0.025,0.004], a=lerp(A0,A1,j/na), b=lerp(A0,A1,(j+1)/na), n=[N(s,0.6),N(s,a),N(s,b),N(s,b)], q=[m,P(s,a),P(s,b),P(s,b)], f=(s===0)===flip; if(f){ q.splice(1,3,q[2],q[1],q[1]); n.splice(1,3,n[2],n[1],n[1]); } J.quad(...q,0,0,n); J.i.length-=3; } };
+  skin(G,7,0,false); skin(W,3,0.006,true);
+  return [B,G,W].map(J=>J.mesh(null).geometry);
+})();
 function makeBankersLamp(){
   const g=new THREE.Group();
-  g.add(new THREE.Mesh(LAMP_BASE_GEO,accentBrass));
-  const stem=new THREE.Mesh(new THREE.CylinderGeometry(0.011,0.011,0.34,8),accentBrass);
-  stem.position.y=0.21; g.add(stem);
-  const yoke=new THREE.Mesh(new THREE.BoxGeometry(0.2,0.012,0.012),accentBrass);
-  yoke.position.set(0,0.37,0); g.add(yoke);
-  const shade=new THREE.Mesh(new THREE.CylinderGeometry(0.1,0.1,0.36,18,1,false,0,Math.PI),greenGlassMat);
-  shade.rotation.z=Math.PI/2; shade.rotation.y=0.18; shade.position.set(0,0.40,0.02); g.add(shade);
-  const chain=new THREE.Mesh(new THREE.CylinderGeometry(0.002,0.002,0.12,4),accentBrass);
-  chain.position.set(0.08,0.33,0.06); g.add(chain);
+  [accentBrass,greenGlassMat,cardMat].forEach((m,i)=>g.add(new THREE.Mesh(LAMP_GEO[i],m)));
   return g;
 }
 /* what the last readers left on a table: a lamp, a stack, an open book,
@@ -3622,22 +3597,30 @@ function dressTable(tb,ends){
    books lie back against it, and a load nobody reshelved */
 function makeBookTruck(){
   const g=new THREE.Group(); g.userData.prop="cart";
-  const L=0.9, W=0.5, B=0.13, TOP=1.02, SL=0.2;
-  for(const s of[-1,1]) wallBox(g,deskMat,0.03,TOP-B,W, s*L/2,(TOP+B)/2,0);
-  wallBox(g,deskMatH,L+0.06,0.035,W+0.04, 0,B,0);
-  wallBox(g,deskMatH,L,TOP-B-0.05,0.018, 0,(TOP+B)/2,0);
-  wallBox(g,deskMatH,L+0.08,0.03,0.08, 0,TOP+0.015,0);
+  const L=0.9, W=0.6, B=0.13, TOP=1.02, SL=0.2, J=new Joiner(), S=new Joiner(0.5), T=new Joiner(), I=new THREE.Matrix4();
+  /* the ends are cut to a shoulder, their edges eased */
+  const cut=[[W/2,B],[W/2,0.80],[0.284,0.875],[0.240,0.935],[0.172,0.975],[0.100,1.005],[0.040,TOP]], out=[...cut,...cut.slice().reverse().map(([z,y])=>[-z,y])];
+  for(const s of[-1,1]) for(const o of[-1,1]){
+    const X=s*L/2+o*0.016, x=s*L/2+o*0.012, e=(k,q)=>{ const c=out[k]; return [q? X : x, c[1], c[0]*(q?0.982:1)]; };
+    for(let k=0;k<cut.length-1;k++){ const a=e(k,1), b=e(k+1,1), c=[a[0],a[1],-a[2]], d=[b[0],b[1],-b[2]]; J.quad(...(o>0?[a,c,d,b]:[c,a,b,d]),1,s*2+o); }
+    for(let k=0;k<out.length-1;k++){ const a=e(k,0), b=e(k+1,0), c=e(k+1,1), d=e(k,1); J.quad(...(o>0?[d,a,b,c].reverse():[d,a,b,c]),k<1||k===out.length-2?1:2,s); }
+  }
+  for(const s of[-1,1]) for(let k=0;k<out.length-1;k++){ const a=out[k], b=out[k+1], X=s*L/2; J.quad([X-0.012,a[1],a[0]],[X+0.012,a[1],a[0]],[X+0.012,b[1],b[0]],[X-0.012,b[1],b[0]],2,s); }
+  J.ring((L+0.05)/2,(W+0.03)/2,[[-0.02,B-0.022],[0,B-0.018],[0.004,B-0.006],[0,B+0.010],[-0.012,B+0.0175],[-0.05,B+0.0175]],{seed:4});
+  J.quad([-L/2,B+0.0175,W/2-0.035],[L/2,B+0.0175,W/2-0.035],[L/2,B+0.0175,0.035-W/2],[-L/2,B+0.0175,0.035-W/2],0,7);
+  J.box(L-0.03,TOP-B-0.05,0.018, 0,(TOP+B)/2,0,0,5,"+x-x-y");
+  J.ring(L/2-0.012,0.028,[[0,TOP-0.02],[0.008,TOP-0.014],[0.008,TOP+0.002],[-0.004,TOP+0.014],[-0.028,TOP+0.017]],{seed:6,sides:"ns"});
   const levels=[B+0.05,B+0.36,B+0.66];
   for(const y of levels) for(const s of[-1,1]){
-    const b=wallBox(g,deskMatH,L-0.01,0.016,W/2-0.02, 0,y,s*(W/4));
-    b.rotation.x=-s*SL;                          // falling away toward the spine
-    wallBox(g,deskMatH,L-0.01,0.05,0.012, 0,y+(W/4-0.01)*Math.tan(SL)+0.022,s*(W/2-0.012));
+    J.m=new THREE.Matrix4().makeRotationX(-s*SL).setPosition(0,y,s*W/4);           // falling away toward the spine
+    J.box(L-0.03,0.016,W/2-0.02, 0,0,0,0,y*3+s,s>0?"+x-x-z":"+x-x+z");
+    J.m=s>0? null : new THREE.Matrix4().makeRotationY(Math.PI);
+    const yl=y+(W/4-0.01)*Math.tan(SL)+0.022, z=W/2-0.012;
+    J.strip(-L/2+0.015,L/2-0.015,[[z-0.006,yl-0.025],[z+0.004,yl-0.025],[z+0.007,yl-0.018],[z+0.007,yl+0.016],[z+0.002,yl+0.025],[z-0.004,yl+0.025],[z-0.006,yl+0.016],[z-0.006,yl-0.025]],y*7+s);
   }
-  for(const sx of[-1,1])for(const sz of[-1,1]){
-    const t=new THREE.Mesh(new THREE.CylinderGeometry(0.045,0.045,0.028,12),cartRubberMat);
-    t.rotation.z=Math.PI/2; t.position.set(sx*(L/2-0.07),0.045,sz*(W/2-0.07)); g.add(t);
-    wallBox(g,cartSteelMat,0.05,0.06,0.04, sx*(L/2-0.07),0.09,sz*(W/2-0.07));
-  }
+  J.m=null; g.add(J.mesh(deskMat));
+  for(const sx of[-1,1])for(const sz of[-1,1]) castor(S,T,I,sx*(L/2-0.07),sz*(W/2-0.07),0,B-0.022,0.045);
+  g.add(S.mesh(cartSteelMat),T.mesh(cartRubberMat));
   /* the load, leaning back against the spine */
   for(const y of levels) for(const s of[-1,1]){
     if(Math.random()<0.25) continue;
@@ -3645,13 +3628,15 @@ function makeBookTruck(){
     while(x<L/2-0.08){
       const des=pickBook();
       if(x+des.tx>L/2-0.04) break;
-      if(des.d>W/2-0.03){ x+=des.tx; continue; }
+      if(des.d>0.22){ x+=des.tx; continue; }
+      const gap=Math.random()<0.1? 0.08:0.002;
+      if(des.d+des.h*Math.sin(SL)>W/2-0.04){ x+=des.tx+gap; continue; }       // its head would come out through the spine
       const m=new THREE.Mesh(des.geo,des.mats);
       m.rotation.order="YXZ"; m.rotation.set(SL,s>0?Math.PI:0,0);
       const zc=s*(W/2-0.03-des.d/2);
       m.position.set(x+des.tx/2, y+0.009+(Math.abs(zc)-W/4)*Math.tan(SL), zc);
       g.add(m);
-      x+=des.tx+(Math.random()<0.1? 0.08:0.002);
+      x+=des.tx+gap;
     }
   }
   return g;
@@ -4276,15 +4261,15 @@ markShared(texLibWall,texLibCarpet,texLibCeil,texShelfWood,texDeskWood,texPages,
            texGalv,housingMat2,tubeGeo2,
            TROUGH_GEO,texLibTrough,HOOK_GEO,COLUMN_GEO);
 markShared(shelfMat,shelfMatIn,deskMat,deskMatH,texDeskWoodH,texBeige,
-           darkMetalMat,beigePlastic,beigePlasticDark,plasticWrap,shutterMat,discHubMat,
+           darkMetalMat,beigePlastic,beigePlasticDark,plasticWrap,
            bookendMat,accentWood,accentBrass,mannequinMat,mannequinDark,silkMat);
-markShared(jarGlassMat,jarDregsMat,hourGlassMat,sandMat,candleMat,JAR_GEO,JAR_LID_GEO,JAR_DREGS_GEO);
+markShared(jarGlassMat,jarDregsMat,hourGlassMat,sandMat,candleMat,JAR_GEO,JAR_LID_GEO,JAR_DREGS_GEO,...HOUR_GEO,STICK_GEO);
 markShared(wainPanelMat,wireMat,ghostMat,corkMat,clockFaceMat,bakeliteMat,exitSignMat,
            staffSignMat,darkWoodMat,doorGlassMat,...pinMats,
            texCork,texGhost,texClockFace,texExitSign,texStaffSign);
-markShared(deskShadeMat,closedCardMat,closedCardMat.map,MOUSE_GEO,BEZEL_GEO,filmBack,filmFront,texStretchFilm);
+markShared(deskShadeMat,closedCardMat,closedCardMat.map,MOUSE_GEO,MOUSE_KEY_GEO,texShadeGlow,pcBadgeMat,pcBadgeMat.map,returnsMat,returnsMat.map,filmBack,filmFront,texStretchFilm);
 markShared(ironMat,masonryMat,stepMat,earthMat,slabMat,dustMat,wellMat,CLOD,texShaftMasonry,texShaftMasonryBump,texSpoil,texSlabSection,texDigDust,texWellGlow);
-markShared(drawerHoleMat,cardMat,wetFloorMat,ropeMat,paperMat,greenGlassMat,pencilMat,LAMP_BASE_GEO,
+markShared(drawerHoleMat,cardMat,wetFloorMat,ropeMat,paperMat,greenGlassMat,pencilMat,...LAMP_GEO,
            texWetFloor,texPaperSheets);
 markShared(texWrapFilm,texTape,texCartPaint,texMannequin,             // the graphics pass's own
            wrapTapeMat,cartRubberMat,cartSteelMat,mannequinIron,

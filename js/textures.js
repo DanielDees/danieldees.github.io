@@ -1292,24 +1292,27 @@ export const texLibTrough = makeCanvas(64,64,(g,w,h)=>{
    of untextured primitives: no mould grain, no dust in the corners, and —
    worst — no sign that the plastic near the vents has cooked browner than
    the plastic on the sides. */
-export const texBeige = makeCanvas(128,128,(g,w,h)=>{
-  g.fillStyle="#b6ad97";g.fillRect(0,0,w,h);
-  for(let i=0;i<2600;i++){              // moulding grain
-    const v=Math.random()<0.5? 150:196;
-    g.fillStyle=`rgba(${v},${v-6},${v-24},${0.05+Math.random()*0.10})`;
-    g.fillRect(Math.random()*w,Math.random()*h,1+Math.random()*2,1+Math.random()*2);
+/* moulded plastic of a certain age: a fine leather grain, and the yellowing
+   that comes on in broad uneven fields and never in marks */
+export const texBeige = makeCanvas(256,256,(g,w,h)=>{
+  g.fillStyle="#b9b09a";g.fillRect(0,0,w,h);
+  for(let i=0;i<16;i++){                // sun and cigarette smoke, unevenly
+    const x=Math.random()*w,y=Math.random()*h,r=40+Math.random()*80, c=i%3? "150,120,58" : "196,192,178", a=0.06+Math.random()*0.10;
+    for(const ox of[-w,0,w])for(const oy of[-h,0,h]){
+      const gr=g.createRadialGradient(x+ox,y+oy,1,x+ox,y+oy,r);
+      gr.addColorStop(0,`rgba(${c},${a})`); gr.addColorStop(1,`rgba(${c},0)`);
+      g.fillStyle=gr;g.fillRect(x+ox-r,y+oy-r,r*2,r*2);
+    }
   }
-  for(let i=0;i<14;i++){                // sun and cigarette smoke, unevenly
-    const x=Math.random()*w,y=Math.random()*h,r=14+Math.random()*40;
-    const gr=g.createRadialGradient(x,y,1,x,y,r);
-    gr.addColorStop(0,`rgba(154,126,66,${0.06+Math.random()*0.10})`);
-    gr.addColorStop(1,"rgba(154,126,66,0)");
-    g.fillStyle=gr;g.fillRect(x-r,y-r,r*2,r*2);
+  addGrain(g,w,h,18);
+  for(let i=0;i<1500;i++){              // the grain's own pits
+    g.fillStyle=`rgba(${i&1?"92,84,64":"226,220,204"},${0.05+Math.random()*0.10})`;
+    g.fillRect(Math.random()*w,Math.random()*h,1+Math.random()*1.4,1);
   }
-  for(let i=0;i<20;i++){                // scuffs
-    g.fillStyle=`rgba(84,76,60,${0.06+Math.random()*0.12})`;
-    g.save();g.translate(Math.random()*w,Math.random()*h);g.rotate(Math.random()*Math.PI);
-    g.fillRect(0,0,3+Math.random()*16,1);g.restore();
+  for(let i=0;i<9;i++){                 // scuffs
+    g.strokeStyle=`rgba(84,76,60,${0.06+Math.random()*0.10})`; g.lineWidth=0.8;
+    const x=Math.random()*w,y=Math.random()*h,a=Math.random()*7,l=6+Math.random()*22;
+    g.beginPath();g.moveTo(x,y);g.lineTo(x+Math.cos(a)*l,y+Math.sin(a)*l);g.stroke();
   }
 });
 /* a keyboard, drawn rather than built: ~90 keycaps of real geometry on a
@@ -1329,108 +1332,95 @@ export const KB_LAYOUT=(()=>{
   for(let i=0;i<5;i++)for(let j=0;j<4;j++) k.push([194+j*15,18+i*13,14,12]);   // the pad
   return k;
 })();
-const KB_LEGEND="1234567890QWERTYUIOPASDFGHJKLZXCVBNM";
+const KB_ROWS=["`1234567890-=","QWERTYUIOP[]","ASDFGHJKL;'","ZXCVBNM,./"], KB_PAD=["7 8 9 -","4 5 6 +","1 2 3 *","0 . / =","    "].map(r=>r.split(" "));
 export function makeKeyboardTexture(){
-  return makeCanvas(256,96,(g,w,h)=>{
-    g.fillStyle="#8e8672";g.fillRect(0,0,w,h);
+  return makeCanvas(512,192,(g,w,h)=>{
+    g.fillStyle="#2b2822"; g.fillRect(0,0,w,h); g.scale(2,2);
     g.textAlign="center"; g.textBaseline="middle";
+    const legend=[]; KB_ROWS.forEach((r,j)=>[...r].forEach((c,i)=>{ legend[12+KB_ROWS.slice(0,j).reduce((a,b)=>a+b.length+1,0)+i]=c; }));
     KB_LAYOUT.forEach(([x,y,kw,kh],i)=>{
-      g.fillStyle="#2b2822";g.fillRect(x,y,kw,kh);                // the well
-      const dark=kw>20||i<12;
-      g.fillStyle=dark?"#9e9580":"#bdb49c";g.fillRect(x+1,y+1,kw-2,kh-2);   // the cap
-      g.fillStyle="rgba(255,252,242,0.35)";g.fillRect(x+1,y+1,kw-2,1);
-      g.fillStyle="rgba(40,36,28,0.35)";g.fillRect(x+1,y+kh-2,kw-2,1);
-      /* legends, and the shine on the ones people used */
-      if(kw<20&&i>=12){
-        g.fillStyle="rgba(40,36,28,0.75)"; g.font="bold 7px Arial";
-        g.fillText(KB_LEGEND[(i-12)%KB_LEGEND.length],x+kw/2,y+kh/2);
-      }
-      if(Math.random()<0.25){ g.fillStyle="rgba(255,250,230,0.12)"; g.fillRect(x+2,y+2,kw-4,kh-4); }
+      const pad=i-(KB_LAYOUT.length-20), dark=i<12||(pad<0? legend[i]===undefined&&kw<60 : pad%4===3);
+      /* the lit top of the cap, dished: brighter toward the hand that wore it */
+      g.fillStyle=dark?"#90866f":"#c3baa2"; g.fillRect(x,y,kw,kh);
+      const d=g.createLinearGradient(0,y,0,y+kh); d.addColorStop(0,"rgba(50,42,26,0.16)"); d.addColorStop(0.45,"rgba(255,252,240,0.16)"); d.addColorStop(0.86,"rgba(255,252,240,0.02)"); d.addColorStop(0.9,"rgba(44,38,26,0.42)"); d.addColorStop(1,"rgba(44,38,26,0.42)");
+      g.fillStyle=d; g.fillRect(x,y,kw,kh);
+      const t=pad>=0? KB_PAD[pad>>2][pad&3] : legend[i];
+      if(t){ g.fillStyle="rgba(38,34,26,0.85)"; g.font="bold 6px Arial"; g.fillText(t,x+4.4,y+4.6); }
+      else if(i<12){ g.fillStyle="rgba(30,27,20,0.8)"; g.font="bold 4.2px Arial"; g.fillText("F"+(i+1),x+4.8,y+4); }
+      if(Math.random()<0.25){ g.fillStyle="rgba(255,250,230,0.10)"; g.beginPath(); g.ellipse(x+kw/2,y+kh*0.5,kw*0.34,kh*0.3,0,0,7); g.fill(); }
     });
-    for(let i=0;i<3;i++){                                          // status LEDs
-      g.fillStyle=["#2a3a24","#2a3a24","#3a3320"][i];
-      g.fillRect(202+i*12,7,7,4);
-    }
   });
 }
-/* a 3.5" disk, top down: the shell, the label somebody wrote on, and the
-   write-protect window. The only object in this library worth taking, and
-   it was three untextured boxes.
-
-   256², not 128²: the label band is 0.75 of the canvas mapped onto a 0.38m
-   face, so at 128 the print sat at ~250 px/m and its 7px header was three
-   texels of stroke — a grey smear at the range you read it from, which is
-   arm's length. Doubling puts the same physical lettering on twice the
-   texels in each axis. The other half of the blur was ANISOTROPY: a disk
-   lies FLAT and you look down its length at maybe 30°, the worst case for
-   an isotropic mip chain, so it was fetching from a level chosen for the
-   squashed axis and throwing away the sharp one. */
+/* a 3.5" disk, as one sheet for every disk in the room: four written labels,
+   the black plastic, the steel of the shutter and the hub. The labels take
+   most of it: they lie FLAT and are read at arm's length down their own
+   length, so they need the texels and the anisotropy both. */
 export function makeFloppyTexture(){
   const scrawl=["BACKUP 7","DO NOT COPY","ROOMS 0-9","INDEX ??","LAST ONE",
                 "FLOOR PLAN","MY NOTES","RETURN TO","AUDIT 4","DIAGNOSTIC"];
-  const tex=makeCanvas(256,256,(g,w,h)=>{
-    const LB=192;                                 // label band: rows 0–191
-    /* --- the label face --- */
-    g.fillStyle="#1b1e25";g.fillRect(0,0,w,LB);
-    for(let i=0;i<1600;i++){                      // moulded plastic sheen
-      g.fillStyle=`rgba(${60+Math.random()*60|0},${64+Math.random()*60|0},${74+Math.random()*60|0},0.05)`;
-      g.fillRect(Math.random()*w,Math.random()*LB,2+Math.random()*6,2);
+  const LW=372, LH=248, W=1024, H=512;
+  const names=[], burn=n=>{ while(n-->0) Math.random(); };
+  /* the room is laid out from this stream: spend exactly what four separately drawn labels came to */
+  for(let i=0;i<4;i++){
+    burn(9600); names.push(scrawl[Math.floor(Math.random()*scrawl.length)]);
+    for(let r=0;r<2;r++){ let x=30+Math.random()*20; while(x<208) x+=14+Math.random()*16+Math.random()*12; }
+    burn(5428);
+  }
+  const box=i=>[(i&1)*(LW+4),(i>>1)*(LH+8)], R=seeded(7919), rr=(a,b)=>a+R()*(b-a);
+  const tex=makeCanvas(W,H,(g)=>{
+    g.fillStyle="#14161a"; g.fillRect(0,0,W,H);
+    g.textBaseline="middle";
+    for(let i=0;i<4;i++){
+      const [x0,y0]=box(i);
+      g.save(); g.beginPath(); g.rect(x0,y0,LW,LH); g.clip(); g.translate(x0,y0);
+      g.fillStyle="#d3ccb4"; g.fillRect(0,0,LW,LH);
+      /* sun and thumbs, uneven, before the ink */
+      for(let k=0;k<9;k++){ const x=rr(0,LW), y=rr(0,LH), r=rr(24,90), gr=g.createRadialGradient(x,y,0,x,y,r);
+        gr.addColorStop(0,`rgba(118,88,40,${rr(0.05,0.15)})`); gr.addColorStop(1,"rgba(118,88,40,0)"); g.fillStyle=gr; g.fillRect(x-r,y-r,r*2,r*2); }
+      /* the printed band is at the end furthest from the shutter, the way a
+         real one is: nobody prints under their own thumb */
+      g.fillStyle="#8f2b22"; g.fillRect(0,LH-46,LW,38); g.fillStyle="rgba(143,43,34,0.8)"; g.fillRect(0,LH-52,LW,2);
+      g.fillStyle="#ece6d2"; g.font="bold 23px Courier New"; g.textAlign="left"; g.fillText("THE END  ·  ARCHIVE",16,LH-26);
+      g.fillStyle="rgba(70,84,120,0.45)"; for(let k=0;k<4;k++) g.fillRect(14,66+k*34,LW-28,1.4);
+      /* the name, in somebody's hand: each letter set down on its own */
+      g.fillStyle="#1d2036"; g.strokeStyle="#1d2036"; g.font='34px "Segoe Print","Bradley Hand","Chalkboard SE","Comic Sans MS",cursive'; g.lineWidth=0.9;
+      let x=20; for(const ch of names[i]){ g.save(); g.translate(x,42+rr(-2,2)); g.rotate(rr(-0.07,0.04)); g.fillText(ch,0,0); g.strokeText(ch,0,0); g.restore(); x+=g.measureText(ch).width*0.98; }
+      /* and two lines nobody can read: a pen running along, kept thin */
+      g.lineWidth=1.7; g.lineJoin="round"; g.strokeStyle="rgba(34,36,66,0.62)";
+      for(let l=0;l<2;l++){ let px=22; const by=94+l*34, end=l? rr(150,250) : rr(270,340);
+        while(px<end){ const n=3+Math.floor(R()*6); g.beginPath(); g.moveTo(px,by); for(let k=0;k<n;k++){ const up=R()<0.25? 13 : 6; g.quadraticCurveTo(px+rr(1,4),by-up,px+rr(4,7),by+rr(-1,1)); px+=rr(6,9); } g.stroke(); px+=rr(8,15); } }
+      /* a corner that has lifted and been thumbed down again */
+      g.strokeStyle="rgba(96,80,52,0.35)"; g.lineWidth=1.2; g.beginPath(); const cx=rr(16,34); g.moveTo(LW-cx,0); g.lineTo(LW,rr(14,30)); g.stroke();
+      const ed=g.createLinearGradient(0,0,0,LH); ed.addColorStop(0,"rgba(60,46,22,0.28)"); ed.addColorStop(0.05,"rgba(60,46,22,0)"); ed.addColorStop(1,"rgba(60,46,22,0)"); g.fillStyle=ed; g.fillRect(0,0,LW,LH);
+      g.restore();
     }
-    g.fillStyle="rgba(150,160,178,0.22)";g.fillRect(0,0,w,4);   // top bevel highlight
-    g.fillStyle="rgba(0,0,0,0.35)";g.fillRect(0,LB-6,w,6);
-    /* the shutter end sits at the top of this face */
-    g.fillStyle="#7d848c";g.fillRect(40,6,176,40);
-    g.fillStyle="#5e666e";g.fillRect(48,12,160,28);
-    g.fillStyle="#3a4046";g.fillRect(92,12,72,28);             // the window under it
-    for(let i=0;i<5;i++){                                      // the shutter's drawn ribs
-      g.fillStyle="rgba(28,32,36,0.45)";g.fillRect(52+i*7,14,2,24);
-    }
-    /* the label. Its printed header sits at the end FURTHEST from the
-       shutter, the way a real one does — the shutter end is the end you
-       hold, and nobody prints under their own thumb. */
-    g.fillStyle="#cdc6ae";g.fillRect(18,58,220,116);
-    g.fillStyle="rgba(120,104,72,0.30)";g.fillRect(18,58,220,6);
-    g.fillStyle="#8f2b22";g.fillRect(18,156,220,18);
-    g.fillStyle="#e8e2ce";g.font="bold 14px Courier New";g.textBaseline="middle";
-    g.fillText("THE END  ·  ARCHIVE",26,166);
-    g.fillStyle="rgba(70,60,40,0.55)";                          // ruled lines
-    for(let i=0;i<3;i++) g.fillRect(26,100+i*22,204,2);
-    g.fillStyle="#23232c";g.font="bold 19px Courier New";
-    g.fillText(scrawl[Math.floor(Math.random()*scrawl.length)],30,84);
-    /* a hand nobody can read. Kept THIN and broken: at full stroke it
-       mipped down into one navy bar across the label and read as a sticker */
-    g.fillStyle="rgba(52,50,62,0.50)";
-    for(let i=0;i<2;i++){
-      let x=30+Math.random()*20;
-      while(x<208){ const ww=6+Math.random()*16; g.fillRect(x,114+i*22,ww,2); x+=ww+8+Math.random()*12; }
-    }
-    for(let i=0;i<7;i++){                                       // coffee, age, thumbs
-      const x=Math.random()*w,y=58+Math.random()*116,r=8+Math.random()*26;
-      const gr=g.createRadialGradient(x,y,0,x,y,r);
-      gr.addColorStop(0,`rgba(96,72,36,${0.05+Math.random()*0.12})`);
-      gr.addColorStop(1,"rgba(96,72,36,0)");
-      g.fillStyle=gr;g.fillRect(x-r,y-r,r*2,r*2);
-    }
-    /* --- plain shell for every other face --- */
-    g.fillStyle="#171a20";g.fillRect(0,LB,w,h-LB);
-    for(let i=0;i<900;i++){
-      g.fillStyle=`rgba(${58+Math.random()*54|0},${62+Math.random()*54|0},${72+Math.random()*54|0},0.06)`;
-      g.fillRect(Math.random()*w,LB+Math.random()*(h-LB),2+Math.random()*6,2);
-    }
+    /* the shell, laid to the disk's own plan: fine grain, a moulded border
+       round the label, thumb grips, the two square holes, an arrow */
+    const sx=760, sy=0, sw=264, sh=274;
+    g.save(); g.beginPath(); g.rect(sx,sy,sw,sh); g.clip(); g.translate(sx,sy);
+    g.fillStyle="#1d2026"; g.fillRect(0,0,sw,sh);
+    for(let i=0;i<900;i++){ g.fillStyle=R()<0.5?"rgba(0,0,0,0.16)":"rgba(120,128,142,0.07)"; g.fillRect(R()*sw,R()*sh,1.4,1.4); }
+    g.strokeStyle="rgba(140,148,162,0.35)"; g.lineWidth=1.5; g.strokeRect(17,64,sw-34,sh-60); g.strokeStyle="rgba(0,0,0,0.6)"; g.strokeRect(19,66,sw-38,sh-60);
+    g.strokeStyle="rgba(0,0,0,0.55)"; g.strokeRect(36,-6,172,53);
+    g.fillStyle="#050506"; g.fillRect(7,sh-22,9,11); g.fillRect(sw-16,sh-22,9,11);
+    g.fillStyle="rgba(150,158,172,0.5)"; g.beginPath(); g.moveTo(22,14); g.lineTo(28,26); g.lineTo(16,26); g.closePath(); g.fill();
+    for(let i=0;i<5;i++){ g.fillStyle="rgba(130,138,152,0.22)"; g.fillRect(5,96+i*7,8,2); g.fillRect(sw-13,96+i*7,8,2); }
+    for(let i=0;i<14;i++){ g.strokeStyle=`rgba(150,158,170,${rr(0.05,0.16)})`; g.lineWidth=0.8; const x=R()*sw,y=R()*sh,a=R()*7,l=rr(8,40); g.beginPath(); g.moveTo(x,y); g.lineTo(x+Math.cos(a)*l,y+Math.sin(a)*l); g.stroke(); }
+    g.restore();
+    /* the steel: brushed along its length, a slot through it, a pressed rib */
+    const mx=760, my=280, mw=262, mh=78;
+    g.fillStyle="#8f969d"; g.fillRect(mx,my,mw,mh);
+    for(let i=0;i<260;i++){ g.fillStyle=R()<0.5?`rgba(40,46,52,${rr(0.03,0.12)})`:`rgba(235,240,245,${rr(0.03,0.13)})`; g.fillRect(mx+rr(-60,mw),my+R()*mh,rr(40,200),1); }
+    g.fillStyle="#0c0d0f"; g.fillRect(mx+164,my+10,46,58); g.strokeStyle="rgba(235,240,245,0.7)"; g.lineWidth=1.5; g.strokeRect(mx+163,my+9,48,60);
+    g.fillStyle="rgba(24,28,32,0.5)"; g.fillRect(mx+22,my+14,112,3); g.fillRect(mx+22,my+60,112,3); g.fillStyle="rgba(240,244,248,0.45)"; g.fillRect(mx+22,my+17,112,2); g.fillRect(mx+22,my+63,112,2);
+    /* the hub plate */
+    const hx=830, hy=436, hr=66, hg=g.createRadialGradient(hx,hy,4,hx,hy,hr); g.fillStyle="#1d2026"; g.fillRect(760,364,140,148);
+    hg.addColorStop(0,"#7b828a"); hg.addColorStop(0.55,"#9aa1a8"); hg.addColorStop(0.92,"#6a7178"); hg.addColorStop(1,"#30353a");
+    g.fillStyle=hg; g.beginPath(); g.arc(hx,hy,hr,0,7); g.fill(); g.fillStyle="#0c0d0f"; g.fillRect(hx-9,hy-9,18,18); g.fillRect(hx+20,hy-34,20,12);
   });
   tex.anisotropy=8;              // read at a grazing angle; clamped to the GPU max at upload
-  /* The label lives in the upper v band (canvas y=0 is v=1 under flipY), and
-     `top` hands setFaceUV that band the RIGHT WAY UP: v0 < v1.
-     It used to be reversed, to drag the printed shutter down to the end the
-     steel shutter mesh actually sits on. That works on the block layout and
-     is fatal to the print: flipping v mirrors the canvas about its
-     horizontal axis, so every glyph came out upside-down while still
-     running left-to-right. Nobody caught it because at 128² the lettering
-     was an illegible smear either way — it only surfaced once the print got
-     sharp enough to read. The end-for-end problem is fixed where it belongs
-     instead, by putting the steel shutter on the end the print gives it
-     (makeDisc). */
-  return {tex, uv:{top:[0,0.25,1,1], plain:[0.05,0.02,0.95,0.22]}};
+  const labels=names.map((_,i)=>{ const [x,y]=box(i); return [(x+1)/W,1-(y+LH-1)/H,(x+LW-1)/W,1-(y+1)/H]; });
+  return {tex, uv:{labels, shell:[760/W,1-274/H,1,1], steel:[761/W,1-357/H,1021/W,1-281/H], hub:[764/W,1-502/H,896/W,1-370/H]}};
 }
 /* ---- proper 3D books ----
    Each book DESIGN gets its own cover canvas: a cloth/leather base shared
@@ -2709,31 +2699,42 @@ export const texWetFloor=makeCanvas(256,384,(g,w,h)=>{
   const dirt=g.createLinearGradient(0,h*0.6,0,h); dirt.addColorStop(0,"rgba(60,48,20,0)"); dirt.addColorStop(1,"rgba(60,48,20,0.35)");
   g.fillStyle=dirt; g.fillRect(0,0,w,h);
 });
-/* the card catalogue's drawer bank: sixty drawers in oak, each with its
-   brass label frame and pull. Drawn, not built — sixty real drawers are
-   sixty boxes you only ever see from a metre away */
+/* the card catalogue's drawer fronts: six cuts of oak with the brass frame
+   screwed to each, and twenty typed cards to go in the frames. makeCardCatalog
+   deals them out over sixty real fronts: the same canvas spread once over the
+   whole bank was four times coarser than you can stand to it */
 export const CATALOG_COLS=6, CATALOG_ROWS=10;
 export function makeCatalogTexture(){
-  return makeCanvas(384,512,(g,w,h)=>{
-    const dw=w/CATALOG_COLS, dh=h/CATALOG_ROWS;
-    g.fillStyle="#3a2816"; g.fillRect(0,0,w,h);
-    const L="ABCDEFGHIJKLMNOPRSTW";
-    for(let r=0;r<CATALOG_ROWS;r++)for(let c=0;c<CATALOG_COLS;c++){
-      const x=c*dw+3, y=r*dh+3, ww=dw-6, hh=dh-6;
-      const tone=0.9+Math.random()*0.2;
-      g.fillStyle=`rgb(${118*tone|0},${84*tone|0},${50*tone|0})`; g.fillRect(x,y,ww,hh);
-      for(let k=0;k<14;k++){ g.fillStyle=`rgba(40,26,12,${0.08+Math.random()*0.12})`; g.fillRect(x+Math.random()*ww,y,1,hh); }
-      g.fillStyle="rgba(255,230,190,0.18)"; g.fillRect(x,y,ww,2);
-      g.fillStyle="rgba(0,0,0,0.35)"; g.fillRect(x,y+hh-2,ww,2);
-      /* the brass frame, the card in it, and the pull under it */
-      const fx=x+ww*0.22, fy=y+hh*0.18, fw=ww*0.56, fh=hh*0.3;
-      g.fillStyle="#8a7038"; g.fillRect(fx-2,fy-2,fw+4,fh+4);
-      g.fillStyle=Math.random()<0.12? "#2a1e10" : "#ddd2b4"; g.fillRect(fx,fy,fw,fh);
-      const i=(r*CATALOG_COLS+c)%L.length;
-      g.fillStyle="rgba(40,34,24,0.85)"; g.font="bold 10px Courier New"; g.textAlign="center"; g.textBaseline="middle";
-      g.fillText(`${L[i]}–${L[Math.min(L.length-1,i+1)]}`,fx+fw/2,fy+fh/2+1);
-      g.fillStyle="#6c5628"; g.beginPath(); g.ellipse(x+ww/2,y+hh*0.72,ww*0.14,hh*0.1,0,0,7); g.fill();
-      g.fillStyle="#2a2010"; g.beginPath(); g.ellipse(x+ww/2,y+hh*0.75,ww*0.1,hh*0.05,0,0,7); g.fill();
+  for(let k=0;k<30*CATALOG_COLS*CATALOG_ROWS;k++) Math.random();      // what the drawn bank came to (see spend, library.js)
+  const R=seeded(4410), rr=(a,b)=>a+R()*(b-a);
+  return makeCanvas(512,512,(g,w,h)=>{
+    g.fillStyle="#6d4e2e"; g.fillRect(0,0,w,h);
+    for(let i=0;i<6;i++){
+      const x=(i&1)*256, y=(i>>1)*124, t=rr(0.88,1.1);
+      g.save(); g.beginPath(); g.rect(x,y,256,124); g.clip(); g.translate(x,y);
+      g.fillStyle=`rgb(${120*t|0},${86*t|0},${51*t|0})`; g.fillRect(0,0,256,124);
+      /* the grain runs across the drawer and opens round a heart */
+      const hy=rr(20,104), hx=rr(-60,316);
+      for(let k=0;k<64;k++){ const y0=k*2.4-14+rr(-1,1), a=rr(0.06,0.24); g.strokeStyle=R()<0.72?`rgba(44,27,12,${a})`:`rgba(190,146,92,${a*0.8})`; g.lineWidth=rr(0.5,1.7); g.beginPath();
+        for(let q=0;q<=8;q++){ const px=q*32, d=(y0-hy)/40, b=Math.exp(-(((px-hx)/90)**2))*11*Math.sign(d)*Math.exp(-Math.abs(d)); g[q?"lineTo":"moveTo"](px,y0+b+Math.sin(px*0.012+k*0.21)*1.6); } g.stroke(); }
+      for(let k=0;k<70;k++){ g.fillStyle=`rgba(36,22,10,${rr(0.10,0.30)})`; g.fillRect(rr(0,256),rr(0,124),rr(5,18),1); }
+      /* handled dark round the pull, polished under the frame */
+      const p=g.createRadialGradient(128,88,4,128,88,62); p.addColorStop(0,"rgba(30,18,8,0.34)"); p.addColorStop(1,"rgba(30,18,8,0)"); g.fillStyle=p; g.fillRect(0,0,256,124);
+      const e=g.createLinearGradient(0,0,0,124); e.addColorStop(0,"rgba(255,226,180,0.08)"); e.addColorStop(0.05,"rgba(255,226,180,0)"); e.addColorStop(0.93,"rgba(0,0,0,0)"); e.addColorStop(1,"rgba(0,0,0,0.45)"); g.fillStyle=e; g.fillRect(0,0,256,124);
+      /* the frame: brass with a lit upper edge, the slot in it, two screws */
+      g.fillStyle="rgba(20,12,5,0.45)"; g.fillRect(50,24,158,40);
+      g.fillStyle="#8c7136"; g.fillRect(48,21,160,40); g.fillStyle="#c2a45a"; g.fillRect(48,21,160,2); g.fillStyle="#54421c"; g.fillRect(48,59,160,2);
+      g.fillStyle="#1e150b"; g.fillRect(58,26,140,30);
+      for(const sx of[53,203]){ g.fillStyle="#5a4720"; g.beginPath(); g.arc(sx,41,2.6,0,7); g.fill(); g.fillStyle="#d8bd78"; g.fillRect(sx-1.6,40.6,3.2,0.9); }
+      g.restore();
+    }
+    const L="ABCDEFGHIJKLMNOPRSTW"; g.textAlign="center"; g.textBaseline="middle";
+    for(let i=0;i<20;i++){
+      const x=(i%4)*128, y=372+Math.floor(i/4)*28, t=rr(0.92,1.05);
+      g.fillStyle=`rgb(${238*t|0},${228*t|0},${198*t|0})`; g.fillRect(x,y,128,28);
+      const s=g.createLinearGradient(0,y,0,y+28); s.addColorStop(0,"rgba(60,44,20,0.28)"); s.addColorStop(0.2,"rgba(60,44,20,0.06)"); s.addColorStop(1,"rgba(60,44,20,0.12)"); g.fillStyle=s; g.fillRect(x,y,128,28);
+      g.fillStyle="rgba(150,40,30,0.5)"; g.fillRect(x,y+22,128,1.2);
+      g.save(); g.translate(x+64+rr(-6,6),y+14); g.rotate(rr(-0.02,0.02)); g.fillStyle="rgba(34,30,26,0.9)"; g.font="bold 21px Courier New"; g.fillText(`${L[i]} – ${L[Math.min(L.length-1,i+1)]}`,0,0); g.restore();
     }
   });
 }
