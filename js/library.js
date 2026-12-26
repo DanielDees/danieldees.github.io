@@ -30,6 +30,7 @@ import { makeCanvas, texFor, texLibWall, texLibCarpet, texLibCeil, texShelfWood,
 import { texLibTrough } from "./textures.js";
 import { MAS_COURSES, texDigDust, texWellGlow } from "./textures.js";
 import { SPINE_BANDS } from "./textures.js";
+import { concatGeos } from "./scene.js";
 import { makeElevator, ELEV, addInteractable } from "./props.js";
 import { makeDustSystem, makeDebris } from "./particles.js";
 import { sfxLightsOut, escalateLibraryAmbience, sfxComputerBoot, sfxComputerStatic } from "./audio.js";
@@ -54,6 +55,7 @@ export const LIB={
   blackActive:false, blackElapsed:0, blackDur:0, nextBlack:35,   // periodic light failures (staggered 2s wave)
   webs:[], webGroup:null,             // the spider's silk: live rappel strands + shrivelled coils left on the ceiling
   hole:null,                          // the dug way down: {x,z,r,group,plug,lights,glow,stair} (see buildHole)
+  lamps:[], practicals:[], strips:null, // reading lamps, everything that burns apart from the strips, and the strips' lit glass (see buildRoomLight)
   weeping:false, weepT:0, weepPaint:0,// the terminal's last face, still crying after the cutscene hands you back
 };
 /* the stacks' shared dimensions: collision, the ladders and the disc sites
@@ -1033,10 +1035,17 @@ const accentWood=new THREE.MeshPhongMaterial({color:0x4a3522, specular:0x161208,
 const accentBrass=new THREE.MeshPhongMaterial({color:0x6e5a2e, specular:0x8a7340, shininess:55});
 const jarGlassMat=new THREE.MeshPhongMaterial({color:0x7e8a80, specular:0x8a9690, shininess:80,
   transparent:true, opacity:0.42, depthWrite:false});
-const jarDregsMat=new THREE.MeshPhongMaterial({color:0x4a4632, specular:0x111111, shininess:6});
+/* small plain things that differ only in colour share a material over a strip of
+   them, so the batch draws them together; `dab` points a geometry at one */
+const paintBox=(cols,o)=>{
+  const map=makeCanvas(8*cols.length,8,(g,w,h)=>cols.forEach((c,i)=>{ g.fillStyle=c; g.fillRect(i*8,0,8,h); }));
+  map.minFilter=map.magFilter=THREE.NearestFilter; map.generateMipmaps=false;
+  const m=new THREE.MeshPhongMaterial(Object.assign({map},o)); m.userData.n=cols.length; return m;
+};
+const dab=(geo,mat,i)=>{ const u=geo.attributes.uv; for(let k=0;k<u.count;k++) u.setXY(k,(i+0.5)/mat.userData.n,0.5); return geo; };
+const mattMat=paintBox(["#d8cfb4","#9a8358","#4a4632"],{specular:0x111111, shininess:4}), CARD=0, SAND=1, DREGS=2;
 const hourGlassMat=new THREE.MeshPhongMaterial({color:0x9aa496, specular:0x6a7468,
   shininess:70, transparent:true, opacity:0.45, depthWrite:false});
-const sandMat=new THREE.MeshPhongMaterial({color:0x9a8358, specular:0x111111, shininess:4});
 const candleMat=new THREE.MeshPhongMaterial({color:0xd8d2c0, specular:0x222018, shininess:14});
 const JAR_GEO=new THREE.LatheGeometry([[0.001,0.004],[0.066,0],[0.077,0.008],[0.080,0.022],[0.080,0.158],
   [0.074,0.183],[0.056,0.204],[0.050,0.214],[0.056,0.224],[0.056,0.231]].map(([r,y])=>new THREE.Vector2(r,y)),14);
@@ -1052,6 +1061,7 @@ const HOUR_GEO=(()=>{
   return [F.mesh(null).geometry,S.mesh(null).geometry,glass];
 })();
 const STICK_GEO=(()=>{ const J=new Joiner(); turn(J,[[0.064,0],[0.064,0.010],[0.016,0.026],[0.010,0.044],[0.019,0.054],[0.009,0.066],[0.012,0.090],[0.034,0.100],[0.018,0.102]],10); return J.mesh(null).geometry; })();
+dab(HOUR_GEO[1],mattMat,SAND); dab(JAR_DREGS_GEO,mattMat,DREGS);
 /* a non-book accent sitting in line with the books: archive boxes, dusty
    jars, hourglasses, candle stubs — library things, abandoned mid-task.
    (sx,yTop,sz) = spot on the board. */
@@ -1069,12 +1079,12 @@ function placeAccent(g,sx,yTop,sz){
     jar.position.set(sx,yTop,sz); g.add(jar);
     const lid=new THREE.Mesh(JAR_LID_GEO,accentBrass);
     lid.position.set(sx,yTop,sz); g.add(lid);
-    const dregs=new THREE.Mesh(JAR_DREGS_GEO,jarDregsMat);
+    const dregs=new THREE.Mesh(JAR_DREGS_GEO,mattMat);
     dregs.position.set(sx,yTop,sz); g.add(dregs);
   } else if(r<0.78){
     /* an hourglass, long since run out: all of the sand is in the bottom */
     const hg=new THREE.Group();
-    [accentWood,sandMat,hourGlassMat].forEach((m,i)=>hg.add(new THREE.Mesh(HOUR_GEO[i],m)));
+    [accentWood,mattMat,hourGlassMat].forEach((m,i)=>hg.add(new THREE.Mesh(HOUR_GEO[i],m)));
     hg.position.set(sx,yTop,sz); hg.rotation.y=Math.random()*Math.PI*2;
     g.add(hg);
   } else {
@@ -2386,6 +2396,12 @@ export function makeVintagePC(scale=1){
       if(sp){ const k=weeper.S.spill; sp.visible=true; led.visible=false; sp.material.color.setRGB(k,k*0.13,k*0.075); }
       tex.needsUpdate=true; },
   };
+  /* what each picture throws on the keys in front of it (practicalLights reads it);
+     the face throws nothing here, because it lays its own red (makeScreenSpill) */
+  screen.glow=[0,0,0];
+  for(const[k,c]of[["off",()=>[0,0,0]],["dead",()=>[0,0,0]],["boot",(a=1)=>[0.62*a,0.78*a,a]],["static",(a=1)=>[0.72*a,0.82*a,0.9*a]],["warn",()=>[0,0,0]]]){
+    const paint=screen[k]; screen[k]=(...v)=>{ paint(...v); screen.glow=c(...v); };
+  }
   screen.off();
   const scrMat=new THREE.MeshBasicMaterial({map:tex});
   /* the glass BULGES. A CRT face is a section of a very large sphere, and a
@@ -2411,7 +2427,9 @@ export function makeVintagePC(scale=1){
   g.scale.setScalar(scale);
   return g;
 }
-const deskShadeMat=new THREE.MeshPhongMaterial({color:0x3a3d40, specular:0x404448, shininess:40, side:THREE.DoubleSide});
+/* a blank map, so the two-sided metal and glass share the two-sided paper's program */
+const texBlank=makeCanvas(4,4,(g,w,h)=>{ g.fillStyle="#fff"; g.fillRect(0,0,w,h); });
+const deskShadeMat=new THREE.MeshPhongMaterial({map:texBlank, color:0x3a3d40, specular:0x404448, shininess:40, side:THREE.DoubleSide});
 const closedCardMat=new THREE.MeshPhongMaterial({specular:0x111111, shininess:4, side:THREE.DoubleSide,
   map:makeCanvas(256,96,(g,w,h)=>{
     g.fillStyle="#e4dcc4"; g.fillRect(0,0,w,h);
@@ -2494,7 +2512,7 @@ function makeDesk(cx0,cy0){
     const T=new Joiner(0.34), x=-1.4, z=0.2, P=new Joiner();
     T.ring(0.245,0.165,[[-0.004,CT],[0,CT+0.004],[0.010,CT+0.068],[0.012,CT+0.073],[0.007,CT+0.076],[0.002,CT+0.073],[-0.007,CT+0.010]],{cx:x,cz:z,ch:0.02});
     T.quad([x-0.245,CT+0.010,z+0.165],[x+0.245,CT+0.010,z+0.165],[x+0.245,CT+0.010,z-0.165],[x-0.245,CT+0.010,z-0.165],0);
-    g.add(T.mesh(beigePlasticDark)); P.box(0.215,0.052,0.300, x-0.09,CT+0.036,z,0,0,"-y"); P.box(0.200,0.046,0.280, x+0.125,CT+0.033,z-0.005,0,0,"-y"); g.add(P.mesh(cardMat));
+    g.add(T.mesh(beigePlasticDark)); P.box(0.215,0.052,0.300, x-0.09,CT+0.036,z,0,0,"-y"); P.box(0.200,0.046,0.280, x+0.125,CT+0.033,z-0.005,0,0,"-y"); { const c=P.mesh(mattMat); dab(c.geometry,mattMat,CARD); g.add(c); }
   }
   scatterPapers(g,-1.4,1.255,0.2,4,0.06);
   for(const [x,z,n] of[[-2.5,0.3,5],[-2.9,-0.2,3],[2.3,0.35,4]]){
@@ -2526,7 +2544,7 @@ function makeDesk(cx0,cy0){
     W.m=new THREE.Matrix4().makeRotationX(-1.9).setPosition(f[0],CT+0.100,f[2]-0.150); W.box(0.200,0.012,0.300, 0,0.006,0.150,0); W.m=null;
     B.box(0.030,0.016,0.003, f[0],CT+0.05,f[2]+0.156,0,0,"-z");
     C.box(0.176,0.070,0.250, f[0],CT+0.050,f[2]-0.008,0,0,"-y"); for(let i=0;i<5;i++) C.box(0.034,0.014,0.0022, f[0]-0.066+(i*0.066)%0.15,CT+0.092,f[2]+0.095-i*0.048,0,0,"-y");
-    g.add(B.mesh(accentBrass),D.mesh(darkMetalMat),W.mesh(darkWoodMat),K.mesh(bakeliteMat),C.mesh(cardMat));
+    g.add(B.mesh(accentBrass),D.mesh(darkMetalMat),W.mesh(darkWoodMat),K.mesh(bakeliteMat),C.mesh(mattMat)); dab(g.children[g.children.length-1].geometry,mattMat,CARD);
   }
   /* the librarian's chair, pushed back from the counter */
   {
@@ -2545,8 +2563,8 @@ function makeDesk(cx0,cy0){
    ends, lampholders take the glass, a wire guard hangs off the lips and two
    stems carry it up into the dark. All of that is galvanized sheet and one
    mesh. The inside of the trough is the backplate, wings and all, so the lit
-   fixture has a shape; it and the tubes stay separate because lights.js
-   repaints their materials every frame. */
+   fixture has a shape; it and the tubes are drawn for every strip at once by
+   litStrips, which carries each strip's live colour in its vertices. */
 const tubeGeo2=new THREE.CylinderGeometry(0.036,0.036,2.0,8,1,true); tubeGeo2.rotateZ(Math.PI/2);
 const housingMat2=new THREE.MeshPhongMaterial({map:texGalv,color:0x7c8078,emissive:0x070706,
   specular:0x3a3c36,shininess:40});
@@ -2599,22 +2617,13 @@ function fixtureShell(FY){
 }
 function makeFixture(wx,wz,alongZ,fy=3.78){     // base layer hung +20% higher (3.15→3.78) to widen each pool against the new dropoff
   const g=new THREE.Group();
-  const glowMat=new THREE.MeshBasicMaterial({map:texLibTrough, color:0x111008});
-  const tubeMat=new THREE.MeshBasicMaterial({map:tubeTex, color:0x111008});
   const FY=fy;                                     // hung this high; the stems reach up from here to the ceiling
   g.add(fixtureShell(FY));
-  const plate=new THREE.Mesh(TROUGH_GEO,glowMat);
-  plate.position.y=FY; g.add(plate);
-  {
-    const t=[];
-    for(const tz of[-0.09,0.09]){
-      const tube=new THREE.Mesh(tubeGeo2); tube.position.set(0,FY-0.02,tz); t.push(tube);
-    }
-    g.add(mergeStatic(t,tubeMat));                 // both tubes, one draw, one material
-  }
   g.position.set(wx,0,wz);
   if(alongZ) g.rotation.y=Math.PI/2;
-  return {group:g, glowMat, tubeMat, fixY:FY-0.35};
+  /* the lit parts of every strip are two meshes for the whole room (litStrips);
+     lights.js writes these two colours as it does any fixture's */
+  return {group:g, glowMat:{color:new THREE.Color(0x111008)}, tubeMat:{color:new THREE.Color(0x111008)}, fixY:FY-0.35, alongZ};
 }
 
 /* Silk hung in open air: a thread is far thinner than a pixel from across the
@@ -2916,7 +2925,7 @@ const stepMat=shaftMaterial({map:texCaveRock, bumpScale:0.05, color:0xc8c8c4, em
 const earthMat=shaftMaterial({map:texSpoil, bumpScale:0.075, color:0xffffff, specular:0x0a0806, shininess:4});
 const masonryMat=shaftMaterial({map:texShaftMasonry, bumpMap:texShaftMasonryBump, bumpScale:0.03, color:0x94908a, specular:0x1a1e24, shininess:14, emissive:0x03060a});
 /* multiplied, so it wears the carpet's own light instead of working it out again */
-const dustMat=new THREE.MeshBasicMaterial({map:texDigDust, transparent:true, blending:THREE.MultiplyBlending, depthWrite:false, fog:false, toneMapped:false,
+const dustMat=new THREE.MeshBasicMaterial({map:texDigDust, transparent:true, blending:THREE.MultiplyBlending, depthWrite:false, fog:false, toneMapped:false, vertexColors:true,   // white, so it shares the strips' program
   polygonOffset:true, polygonOffsetFactor:-2, polygonOffsetUnits:-2});
 /* the light in the well: a stack of soft discs in one mesh, deepest first,
    which is back to front from anywhere you can look down it */
@@ -3124,6 +3133,7 @@ function buildHole(hc,carpetMat){
   {
     const m=new THREE.Mesh(new THREE.RingGeometry(HOLE_R+0.02,6.3,48,1),dustMat), p=m.geometry.attributes.position, uv=m.geometry.attributes.uv;
     for(let i=0;i<uv.count;i++) uv.setXY(i,p.getX(i)/12.6+0.5,p.getY(i)/12.6+0.5);
+    m.geometry.setAttribute("color",new THREE.BufferAttribute(new Float32Array(p.count*3).fill(1),3));
     m.rotation.x=-Math.PI/2; m.position.set(hc.x,0.011,hc.z); m.renderOrder=-1; g.add(m);
   }
   g.add(wall.mesh(masonryMat)); g.add(steps.mesh(stepMat)); g.add(dirt.mesh(earthMat)); g.add(slab.mesh(slabMat));
@@ -3204,7 +3214,8 @@ const exitSignMat=new THREE.MeshBasicMaterial({map:texExitSign, color:0x9a9a9a})
 const staffSignMat=new THREE.MeshPhongMaterial({map:texStaffSign, specular:0x111111, shininess:6});
 const darkWoodMat=new THREE.MeshPhongMaterial({map:texDeskWood, color:0x3a2e22, specular:0x0a0806, shininess:6});
 const doorGlassMat=new THREE.MeshPhongMaterial({color:0x0b0d0e, specular:0x8a9296, shininess:110});
-const pinMats=[0xa02820,0x2a5a9a,0xd8c030,0x2a7a40].map(c=>new THREE.MeshPhongMaterial({color:c, specular:0x444444, shininess:60}));
+/* pin heads and pencils */
+const plasticMat=paintBox(["#a02820","#2a5a9a","#d8c030","#2a7a40","#c89a2a"],{specular:0x444444, shininess:60}), plastic=(geo,i)=>new THREE.Mesh(dab(geo,plasticMat,i),plasticMat);
 let plaqueMat=null;
 const wallBox=(g,mat,w,h,d,x,y,z,m)=>{
   const b=new THREE.Mesh(scaleBoxUV(new THREE.BoxGeometry(w,h,d),w,h,d,m||0.9),mat);
@@ -3289,7 +3300,7 @@ function makeNoticeBoard(){
     const po=new THREE.Mesh(new THREE.PlaneGeometry(pw,ph),
       new THREE.MeshPhongMaterial({map:makePosterTexture(), specular:0x000000, shininess:2}));
     po.position.set(x,y,0.026+i*0.0015); po.rotation.z=(Math.random()-0.5)*0.12; g.add(po);
-    const pin=new THREE.Mesh(new THREE.SphereGeometry(0.012,6,5),pinMats[Math.floor(Math.random()*pinMats.length)]);
+    const pin=plastic(new THREE.SphereGeometry(0.012,6,5),Math.floor(Math.random()*4));
     pin.position.set(x+(Math.random()-0.5)*0.04,y+ph/2-0.03,0.04); g.add(pin);
   }
   return g;
@@ -3530,13 +3541,11 @@ function chooseDoors(){
    a hurry leaves it. */
 let catalogFaceMat=null;
 const drawerHoleMat=new THREE.MeshBasicMaterial({color:0x080604});
-const cardMat=new THREE.MeshPhongMaterial({color:0xd8cfb4, specular:0x111111, shininess:4});
 const wetFloorMat=new THREE.MeshPhongMaterial({map:texWetFloor, specular:0x3a3420, shininess:40});
 const ropeMat=new THREE.MeshPhongMaterial({color:0x5a1418, specular:0x1a0808, shininess:10});
 const paperMat=new THREE.MeshPhongMaterial({map:texPaperSheets, side:THREE.DoubleSide, specular:0x111111, shininess:4});
-const greenGlassMat=new THREE.MeshPhongMaterial({color:0x1d5a3c, specular:0x9ab8a8, shininess:90,
+const greenGlassMat=new THREE.MeshPhongMaterial({map:texBlank, color:0x1d5a3c, specular:0x9ab8a8, shininess:90,
   emissive:0x02100a, side:THREE.DoubleSide});
-const pencilMat=new THREE.MeshPhongMaterial({color:0xc89a2a, specular:0x3a3020, shininess:30});
 let catalogSerial=0;
 function makeCardCatalog(){
   if(!catalogFaceMat){
@@ -3597,7 +3606,7 @@ function makeCardCatalog(){
     C.m=null;
   }
   g.add(J.mesh(deskMat),F.mesh(catalogFaceMat),M.mesh(accentBrass),K.mesh(drawerHoleMat));
-  if(C.p.length) g.add(C.mesh(cardMat));
+  if(C.p.length) { const c=C.mesh(mattMat); dab(c.geometry,mattMat,CARD); g.add(c); }
   return g;
 }
 function makeWetFloorSign(){
@@ -3684,9 +3693,11 @@ const LAMP_GEO=(()=>{
   skin(G,7,0,false); skin(W,3,0.006,true);
   return [B,G,W].map(J=>J.mesh(null).geometry);
 })();
-function makeBankersLamp(){
+dab(LAMP_GEO[2],mattMat,CARD);
+function makeBankersLamp(lit){
   const g=new THREE.Group();
-  [accentBrass,greenGlassMat,cardMat].forEach((m,i)=>g.add(new THREE.Mesh(LAMP_GEO[i],m)));
+  /* somebody left this one on: its white lining is as bright as a tube, and is drawn with them (litStrips) */
+  (lit? [accentBrass,greenGlassMat] : [accentBrass,greenGlassMat,mattMat]).forEach((m,i)=>g.add(new THREE.Mesh(LAMP_GEO[i],m)));
   return g;
 }
 /* what the last readers left on a table: a lamp, a stack, an open book,
@@ -3696,8 +3707,8 @@ function dressTable(tb,ends){
   for(const e of ends){
     const x=e*rand(1.1,1.45), z=rand(-1.0,1.0), r=Math.random();
     if(r<0.4&&!tb.userData.lamp){
-      const l=makeBankersLamp(); l.position.set(x,TABLE_TOP,z); l.rotation.y=-e*Math.PI/2+rand(-0.4,0.4);
-      tb.add(l); tb.userData.lamp=true;
+      const lit=hash(x*91.7+z*37.1)<0.3, l=makeBankersLamp(lit); l.position.set(x,TABLE_TOP,z); l.rotation.y=-e*Math.PI/2+rand(-0.4,0.4);
+      tb.add(l); tb.userData.lamp=true; LIB.lamps.push({obj:l,lit});
       if(Math.random()<0.6) scatterPapers(tb,x-e*0.25,TABLE_TOP,z,1+Math.floor(Math.random()*2),0.12);
     } else if(r<0.65){
       let lift=0;
@@ -3710,7 +3721,7 @@ function dressTable(tb,ends){
       const ob=OPEN_BOOK.clone(); ob.position.set(x,TABLE_TOP,z); ob.rotation.y=rand(-0.6,0.6)+(e>0?Math.PI/2:-Math.PI/2); tb.add(ob);
     } else scatterPapers(tb,x,TABLE_TOP,z,2+Math.floor(Math.random()*3),0.15);
     if(Math.random()<0.4){
-      const pc=new THREE.Mesh(new THREE.CylinderGeometry(0.004,0.004,0.18,6),pencilMat);
+      const pc=plastic(new THREE.CylinderGeometry(0.004,0.004,0.18,6),4);
       pc.rotation.z=Math.PI/2; pc.rotation.y=Math.random()*6.28; pc.position.set(x-e*0.3,TABLE_TOP+0.004,z+rand(-0.2,0.2)); tb.add(pc);
     }
   }
@@ -3839,7 +3850,7 @@ function floorShade(hc,cx0,cy0,tables){
 /* ---------------- build ---------------- */
 export function buildLibrary(){
   ensureBooks();                       // the design pool, built on first visit
-  LIB.hole=null;
+  LIB.hole=null; LIB.lamps=[]; LIB.practicals=[]; LIB.strips=null;
   LIB.weeping=false; LIB.weepT=0; LIB.weepPaint=0;
   LIB.obstacles=[]; LIB.pcAnims=[]; LIB.blackActive=false; LIB.blackElapsed=0; LIB.nextBlack=35;
   LIB.webs=[]; LIB.webGroup=new THREE.Group(); LIB.webGroup.userData.animated=true;   // strands spawn/reskin at runtime
@@ -4092,6 +4103,7 @@ export function buildLibrary(){
      filament asset as level 0's troffers. The wider dimDen band means the
      strips idle a deep yellow; the burnout's warmth push drags the same
      pipeline on into orange-red. */
+  const hang=(fx,L)=>{ L.alongZ=fx.alongZ; lights.push(L); };
   for(let gy=2;gy<LH-2;gy+=3)for(let gx=2;gx<LW-2;gx+=3){
     /* marginal jitter: mostly grid-true, an occasional ±1 — softens the lattice without clustering */
     const x=clamp(gx+(srand()<0.6?0:(srand()<0.5?-1:1)),1,LW-2), y=clamp(gy+(srand()<0.6?0:(srand()<0.5?-1:1)),1,LH-2);
@@ -4103,7 +4115,7 @@ export function buildLibrary(){
     const fx=makeFixture(p.x,p.z,srand()<0.5);
     scene.add(fx.group);
     const warm=Math.random()<0.12;
-    lights.push(makeLightRecord(fx.glowMat,fx.tubeMat,x,y,p,
+    hang(fx,makeLightRecord(fx.glowMat,fx.tubeMat,x,y,p,
       {warm, bright:warm?1:rand(0.72,0.92), dimDen:0.28,
        flickery:Math.random()<0.40, fixY:fx.fixY}));
   }
@@ -4123,7 +4135,7 @@ export function buildLibrary(){
       const fx=makeFixture(p.x,p.z,srand()<0.5,fy);
       scene.add(fx.group);
       const warm=Math.random()<0.12;
-      lights.push(makeLightRecord(fx.glowMat,fx.tubeMat,gx,gy,p,
+      hang(fx,makeLightRecord(fx.glowMat,fx.tubeMat,gx,gy,p,
         {warm, bright:warm?1:rand(0.72,0.92), dimDen:0.28,
          flickery:Math.random()<0.40, fixY:fx.fixY}));
     }
@@ -4134,9 +4146,10 @@ export function buildLibrary(){
     const p=cellToWorld2(fcx,fcy);
     const fx=makeFixture(p.x,p.z,false);
     scene.add(fx.group);
-    lights.push(makeLightRecord(fx.glowMat,fx.tubeMat,fcx,fcy,p,
+    hang(fx,makeLightRecord(fx.glowMat,fx.tubeMat,fcx,fcy,p,
       {warm:false, bright:1, flickery:false, fixY:fx.fixY}));
   }
+  buildRoomLight();
   /* the intro wakes the grid in a wave rolling away from the elevator */
   for(const L of lights)
     L.wakeAt=0.4+Math.hypot(L.world.x-LIB.spawn.x,L.world.z-LIB.spawn.z)*0.055+Math.random()*0.3;
@@ -4272,7 +4285,97 @@ export function severWeb(rec){
   rec.finalLen=rec.fullLen*rand(0.4,0.7);
 }
 
+/* ================= the room's light =================
+   What this floor frightens you with is what you cannot make out, so nothing
+   here may show you more of it. The strips keep the warm, worn-out white
+   lights.js gives every tube in the building, and die through orange to red:
+   nothing on this floor is office white. The lit glass of every strip is two
+   meshes for the whole room (litStrips). What burns apart from the strips is a `practical`: a pool light
+   that stops about a metre out, and is not there at all until you are close.
+   None of them ever flickers: that is the strips' word for the spider. */
 const FOG_LIB=new THREE.Color(0x030404), FOG_HOLE=new THREE.Color(0x11303f);
+const roomMesh=(geo,mat)=>{ const m=new THREE.Mesh(geo,mat); m.frustumCulled=false; m.userData.animated=true; scene.add(m); return m; };
+function litStrips(){
+  const lit=map=>new THREE.MeshBasicMaterial({map,vertexColors:true,fog:false}), tubes=lit(tubeTex), troughs=lit(texLibTrough);
+  /* a tube hung out of reach needs fewer sides to be round */
+  const M=new THREE.Matrix4(), far=new THREE.CylinderGeometry(0.036,0.036,2.0,5,1,true).rotateZ(Math.PI/2), out=[];
+  const strips=lights.slice(), tube=[], tro=[], glass=LIB.lamps.filter(l=>l.lit).map(l=>{
+    l.obj.updateWorldMatrix(true,false); const g=LAMP_GEO[2].clone().applyMatrix4(l.obj.matrixWorld), w=new THREE.Vector3().setFromMatrixPosition(l.obj.matrixWorld); g.attributes.uv.array.fill(0.5);
+    return {g,world:w,fixY:w.y,tubeMat:{color:l.lining}};
+  });
+  for(const L of strips){
+    M.makeRotationY(L.alongZ?Math.PI/2:0).setPosition(L.world.x,L.fixY+0.35,L.world.z);
+    for(const tz of[-0.09,0.09]) tube.push((L.fixY>7?far:tubeGeo2).clone().translate(0,-0.02,tz).applyMatrix4(M));
+    const p=TROUGH_GEO.clone(); p.setAttribute("normal",p.attributes.position.clone()); tro.push(p.applyMatrix4(M));
+  }
+  tube.push(...glass.map(q=>q.g));
+  for(const[gs,mat,key,set]of[[tube,tubes,"tubeMat",[...strips,...glass]],[tro,troughs,"glowMat",strips]]){
+    /* where each strip's vertices start: a strip is two tubes and one trough, a lamp one lining */
+    const at=[0]; { let o=0; gs.forEach((g,i)=>{ o+=g.attributes.position.count; if(key!=="tubeMat"||i%2===1||i>=strips.length*2) at.push(o); }); }
+    const geo=concatGeos(gs), n=geo.attributes.position.count, col=new THREE.BufferAttribute(new Float32Array(n*3),3);
+    geo.deleteAttribute("normal"); col.setUsage(THREE.DynamicDrawUsage); geo.setAttribute("color",col); gs.forEach(g=>g.dispose());
+    /* each strip's own triangles, so stripGlass can deal out only the ones in view */
+    const all=geo.index? Array.from(geo.index.array) : Array.from({length:n},(_,i)=>i), idx=set.map(()=>[]);
+    for(let i=0,s=0;i<all.length;i+=3){ while(all[i]>=at[s+1]) s++; while(all[i]<at[s]) s--; idx[s].push(all[i],all[i+1],all[i+2]); }
+    const ix=new THREE.BufferAttribute(n>65535? new Uint32Array(all.length) : new Uint16Array(all.length),1);
+    ix.setUsage(THREE.DynamicDrawUsage); geo.setIndex(ix);
+    out.push({mesh:roomMesh(geo,mat),geo,ix,idx,seen:set.map(()=>0),col,key,at,set});
+  }
+  far.dispose();
+  return out;
+}
+function buildRoomLight(){
+  scene.updateMatrixWorld(true);
+  const V=new THREE.Vector3(), add=(o,x,y,z,p)=>{ o.localToWorld(V.set(x,y,z)); LIB.practicals.push(Object.assign({x:V.x,y:V.y,z:V.z,cold:true,I:0,k:0},p)); };
+  for(const l of LIB.lamps) if(l.lit){ l.lining=new THREE.Color(0x000000); add(l.obj,0,0.35,0.03,{poolCol:[1,0.62,0.27],power:1.7,reach:1.2,lamp:l}); }
+  for(const o of scene.children) o.traverse(c=>{ if(c.userData.screen) add(c,0,0.40,0.62,{poolCol:[0,0,0],power:0.5,reach:1.7,screen:c.userData.screen}); });
+  LIB.strips=litStrips();
+}
+/* the practicals near enough to burn, nearest first. Called by lights.js
+   before the strips are dealt their pool lights. */
+const _near=[];
+export function practicalLights(){
+  _near.length=0;
+  for(const p of LIB.practicals){
+    let k=STATE.libDim?0.80:1;
+    if(p.screen){ const g=p.screen.glow; k=Math.max(g[0],g[1],g[2]); if(k>0) for(let i=0;i<3;i++) p.poolCol[i]=g[i]/k; }
+    p.d=Math.hypot(p.x-STATE.pos.x,p.z-STATE.pos.z);
+    p.k=k*clamp((14-p.d)/5,0,1); p.I=p.power*p.k;
+    if(p.lamp) p.lamp.lining.setRGB(p.k,0.70*p.k,0.38*p.k);
+    if(p.I>0.004) _near.push(p);
+  }
+  return _near.sort((a,b)=>a.d-b.d);
+}
+const _fr=new THREE.Frustum(), _sp=new THREE.Sphere(), _pv=new THREE.Matrix4();
+const inView=(x,y,z,r)=>{ _sp.center.set(x,y,z); _sp.radius=r; return _fr.intersectsSphere(_sp); };
+/* the strips' own glass, fogged here because the program it shares has no fog */
+export function stripGlass(t){
+  if(!LIB.strips) return;
+  /* eyes that have a lamp in them see less of the dark round it */
+  let by=0; for(const p of LIB.practicals) if(p.lamp) by=Math.max(by,clamp((7-p.d)/4,0,1));
+  amb.intensity=0.03*(1-0.32*by);
+  camera.updateMatrixWorld(); _fr.setFromProjectionMatrix(_pv.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse));
+  const cx=camera.position.x, cy=camera.position.y, cz=camera.position.z, F=scene.fog, h=F.color;
+  for(const s of LIB.strips){
+    const a=s.col.array, tube=s.key==="tubeMat"; let dirty=false, moved=false;
+    for(let i=0;i<s.set.length;i++){
+      const L=s.set[i];
+      /* a tube that has just gone out holds a breath of green in its coating */
+      if(tube&&L.blackMul<0.1){ if(!(L.outAt>0)) L.outAt=t; } else if(tube) L.outAt=0;
+      const see=inView(L.world.x,L.fixY+0.35,L.world.z,1.3)? 1 : 0;
+      if(see!==s.seen[i]){ s.seen[i]=see; moved=true; }
+      if(!see) continue;
+      const d=Math.hypot(L.world.x-cx,L.fixY-cy,L.world.z-cz), u=clamp((d-F.near)/(F.far-F.near),0,1), f=1-u*u*(3-2*u), q=L[s.key].color, o=s.at[i]*3;
+      const e=L.outAt>0? (tube?0.075:0.03)*Math.exp((L.outAt-t)/0.6)*clamp((15-d)/5,0,1) : 0;
+      const r=(q.r+e*0.45)*f+h.r*(1-f), g=(q.g+e)*f+h.g*(1-f), b=(q.b+e*0.85)*f+h.b*(1-f);
+      if(Math.abs(a[o]-r)+Math.abs(a[o+1]-g)+Math.abs(a[o+2]-b)<0.006) continue;
+      for(let k=o;k<s.at[i+1]*3;k+=3){ a[k]=r; a[k+1]=g; a[k+2]=b; }
+      dirty=true;
+    }
+    if(dirty) s.col.needsUpdate=true;
+    if(moved){ let n=0; s.idx.forEach((t,i)=>{ if(s.seen[i]) for(const v of t) s.ix.array[n++]=v; }); s.ix.needsUpdate=true; s.geo.setDrawRange(0,n); s.mesh.visible=n>0; }
+  }
+}
 export function updateLibrary(dt){
   /* the intro's wake-up wave clock */
   if(STATE.libWakeT>=0){
@@ -4288,10 +4391,10 @@ export function updateLibrary(dt){
        deep red */
     for(const L of lights)
       L.burnW = Math.random()<0.4? rand(1.45,1.8) : rand(0.9,1.1);
+    hemi.color.setHex(0xff9a62); hemi.groundColor.setHex(0x190a06);
+    amb.color.setHex(0x5a3018);
     sfxLightsOut();
     escalateLibraryAmbience();
-    hemi.color.setHex(0xffc890); hemi.groundColor.setHex(0x191008);
-    amb.color.setHex(0x584024);
   }
   /* post-drop: an almost unnoticeable, slow sway in the world */
   STATE.shakeAmp=lerp(STATE.shakeAmp, STATE.libDim?0.013:0, Math.min(1,dt*0.5));
@@ -4385,15 +4488,15 @@ markShared(texLibWall,texLibCarpet,texLibCeil,texShelfWood,texDeskWood,texPages,
 markShared(shelfMat,shelfMatIn,deskMat,deskMatH,texDeskWoodH,texBeige,
            darkMetalMat,beigePlastic,beigePlasticDark,plasticWrap,
            bookendMat,accentWood,accentBrass,mannequinMat,mannequinDark,silkMat);
-markShared(jarGlassMat,jarDregsMat,hourGlassMat,sandMat,candleMat,JAR_GEO,JAR_LID_GEO,JAR_DREGS_GEO,...HOUR_GEO,STICK_GEO);
+markShared(jarGlassMat,mattMat,mattMat.map,hourGlassMat,candleMat,JAR_GEO,JAR_LID_GEO,JAR_DREGS_GEO,...HOUR_GEO,STICK_GEO);
 markShared(spillRamp);
 markShared(wainPanelMat,wireMat,ghostMat,corkMat,clockFaceMat,bakeliteMat,exitSignMat,
-           staffSignMat,darkWoodMat,doorGlassMat,...pinMats,
+           staffSignMat,darkWoodMat,doorGlassMat,plasticMat,plasticMat.map,
            texCork,texGhost,texClockFace,texExitSign,texStaffSign);
 markShared(deskShadeMat,closedCardMat,closedCardMat.map,MOUSE_GEO,MOUSE_KEY_GEO,texShadeGlow,pcBadgeMat,pcBadgeMat.map,returnsMat,returnsMat.map,filmBack,filmFront,texStretchFilm);
 markShared(ironMat,masonryMat,stepMat,earthMat,slabMat,dustMat,wellMat,CLOD,texShaftMasonry,texShaftMasonryBump,texSpoil,texSlabSection,texDigDust,texWellGlow);
-markShared(drawerHoleMat,cardMat,wetFloorMat,ropeMat,paperMat,greenGlassMat,pencilMat,...LAMP_GEO,
-           texWetFloor,texPaperSheets);
+markShared(drawerHoleMat,wetFloorMat,ropeMat,paperMat,greenGlassMat,...LAMP_GEO,
+           texWetFloor,texPaperSheets,texBlank);
 markShared(texWrapFilm,texTape,texCartPaint,texMannequin,             // the graphics pass's own
            wrapTapeMat,cartRubberMat,cartSteelMat,mannequinIron,
            ...cartPaintMats, frameGiltMat,frameEbonyMat,frameOakMat,artGlassMat,artMatMat,artBackMat);

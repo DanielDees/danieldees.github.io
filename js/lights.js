@@ -7,6 +7,7 @@ import { STATE, monster, spider } from "./state.js";
 import { lights, lightPool, hemi, LIGHT_BIND_RADIUS, LIGHT_FADE_START } from "./scene.js";
 import { AU, panTo, sfxFlickTick } from "./audio.js";
 import { WALL_H } from "./map.js";
+import { practicalLights, stripGlass } from "./library.js";
 
 const FLICKER_PATTERNS=5;
 /* the breaker's power-on: SURGE_DIP of brown-out as the load comes on, then
@@ -202,7 +203,9 @@ export function updateLights(dt,t){
       L.glowMat.color.setRGB(vb*bp,
         lerp(lerp(0.97,0.90,L.dimY),0.60,warmth)*vb*bp,
         lerp(lerp(0.88,0.62,L.dimY),0.26,warmth)*vb*bp);
-      if(L.warm) L.tubeMat.color.setRGB(v,v,v);   // gradient map supplies the hue
+      /* a dying troffer wears the warm filament map; THE END's strips all wear
+         the plain one, so a dying strip takes its orange from the colour below */
+      if(L.warm&&STATE.level!==1) L.tubeMat.color.setRGB(v,v,v);
       else L.tubeMat.color.setRGB(vb,
         lerp(lerp(0.965,0.89,L.dimY),0.60,warmth)*vb,
         lerp(lerp(0.81,0.56,L.dimY),0.26,warmth)*vb);
@@ -245,6 +248,8 @@ export function updateLights(dt,t){
   const TUBE_SPLIT_D=10;
   const setJob=(n,x,z,y,I,L)=>{ const j=_jobs[n]||(_jobs[n]={}); j.x=x; j.z=z; j.y=y; j.I=I; j.L=L; };
   let jobsN=0;
+  const lib=STATE.level===1;
+  if(lib) for(const p of practicalLights()) if(jobsN<lightPool.length) setJob(jobsN++, p.x,p.z,p.y, p.I, p);
   for(let ci=0; ci<candN; ci++){
     if(jobsN>=lightPool.length) break;
     const L=_cand[ci].L, dist=Math.sqrt(_cand[ci].d2);
@@ -265,6 +270,7 @@ export function updateLights(dt,t){
       const j=_jobs[i];
       pl.position.x=j.x; pl.position.z=j.z; pl.position.y=j.y;
       pl.intensity=j.I;
+      pl.distance=j.L.reach||11;
       /* warmth >1 (shockwave) extrapolates the gradient into red — clamp so
          the channels never go negative and subtract light */
       if(j.L.cold){                                // fungus glow: the colony's own cold color
@@ -300,4 +306,5 @@ export function updateLights(dt,t){
                  : STATE.level===1? (STATE.libDim? 0.032:0.048)
                  : (STATE.powerOn? 0.10:0.08)) * STATE.ambDim;
   hemi.intensity = lerp(hemi.intensity, hemiTgt, 0.1);
+  if(lib) stripGlass(t);
 }
