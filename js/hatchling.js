@@ -7,214 +7,301 @@
 import { clamp, lerp, rand } from "./utils.js";
 import { STATE, spider } from "./state.js";
 import { CELL } from "./map.js";
-import { scene, markShared, mergeStatic } from "./scene.js";
+import { scene, camera, markShared } from "./scene.js";
 import { CAVE, cellAt3, hatchBlocked, worldToCell3, cellToWorld3, surfaceNoiseGain,
          floorYAt } from "./cave.js";
 import { inBeam } from "./lantern.js";
 import { AU, panTo, sfxHatchTap, startLatchScreech } from "./audio.js";
-import { texSpiderAbd, texSpiderCarapace, texSpiderLimb, makeCanvas, lazyTexture, texFor } from "./textures.js";
+import { makeCanvas, texFor } from "./textures.js";
+import * as HER from "./spider.js";
 
 export const HATCH=[];
-/* pale, not white: their mother's chitin maps under a bone-white tint, so
-   the markings and the pores of her body are there, washed out; a waxy
-   sheen, since they are new. The legs darken toward the tips in vertex
-   colour, the way hers do. */
-/* her maps are near-black; theirs are the same drawing screened up to bone,
-   so the pattern survives the bleaching instead of being tinted into mud */
-/* a promise like every other module-scope map (see makeCanvas): reading her
-   image here would paint the spider at page load, two floors early */
+/* What her young are: her own shape — the domed head, the two rows of eyes,
+   the pear of a body, eight knees standing over it — with an infant's
+   proportions, and pale. The skin is thin and nearly unpigmented, the dark
+   coming in first where hers is darkest, and her coat is only starting: a
+   sparse down of the mother's own pelt (PELT, spider.js) you see the skin
+   through.
+   The whole animal is ONE skinned mesh, one draw, on a bone for each part
+   that moves. Everything is built the first time a brood is needed: the
+   builders are spider.js's, and that module evaluates after this one. */
 texFor(2);
-const bleach=(src,lift)=>{
-  const t=lazyTexture(()=>{
-    const im=src.image, c=document.createElement("canvas"); c.width=im.width; c.height=im.height;
-    const g=c.getContext("2d"); g.drawImage(im,0,0);
-    g.globalCompositeOperation="screen"; g.fillStyle=lift; g.fillRect(0,0,c.width,c.height);
-    return c; });
-  t.wrapS=src.wrapS; t.wrapT=src.wrapT; return t; };
-const paleMat=new THREE.MeshPhongMaterial({map:bleach(texSpiderAbd,"rgb(168,158,140)"), color:0xd6ccb8,
-  specular:0x2e2a24, shininess:48});
-const paleCar=new THREE.MeshPhongMaterial({map:bleach(texSpiderCarapace,"rgb(160,150,132)"), color:0xcac0aa,
-  specular:0x2a261e, shininess:40});
-const paleDark=new THREE.MeshPhongMaterial({color:0x9a9080, specular:0x2a261e, shininess:14});
-const paleLeg=new THREE.MeshPhongMaterial({map:bleach(texSpiderLimb,"rgb(160,150,132)"), color:0xcfc4ae,
-  specular:0x2a261e, shininess:34, vertexColors:true});
-markShared(paleMat,paleCar,paleDark,paleLeg,paleMat.map,paleCar.map,paleLeg.map);
+let _s=7;
+const srnd=()=>{ _s=(_s+0x6D2B79F5)|0; let t=Math.imul(_s^(_s>>>15),1|_s);
+  t=(t+Math.imul(t^(t>>>7),61|t))^t; return ((t^(t>>>14))>>>0)/4294967296; };
+const sr=(a,b)=>a+srnd()*(b-a);
+const TAU=Math.PI*2;
+/* one skin for the whole animal, front (or hip) at the canvas's top, which is
+   v=1: abdomen in the left half (u=0.5 the back), then the carapace, then the
+   limbs. Seeded: a painter that drew from Math.random would move the brood. */
+const SKIN={abd:[0,0.5], car:[0.5,0.25], limb:[0.75,0.25]};
+const texHatch=makeCanvas(1024,512,(g,w,h)=>{
+  _s=4711;
+  g.fillStyle="#a29c93"; g.fillRect(0,0,w,h);
+  /* a mark kept inside its own strip and carried round the strip's seam */
+  const strip=(x0,sw,fn)=>{ g.save(); g.beginPath(); g.rect(x0,0,sw,h); g.clip();
+    for(const o of[-sw,0,sw]){ g.save(); g.translate(x0+o,0); fn(sw); g.restore(); } g.restore(); };
+  const each=(x0,sw,n,fn)=>{ for(let i=0;i<n;i++){ const s0=_s; let s1=s0; strip(x0,sw,a=>{ _s=s0; fn(a,i); s1=_s; }); _s=s1; } };
+  const blot=(x,y,rx,ry,c,a)=>{ g.save(); g.translate(x,y); g.scale(rx,ry);
+    const gr=g.createRadialGradient(0,0,0,0,0,1); gr.addColorStop(0,`rgba(${c},${a})`); gr.addColorStop(0.5,`rgba(${c},${a*0.55})`); gr.addColorStop(1,`rgba(${c},0)`);
+    g.fillStyle=gr; g.fillRect(-1,-1,2,2); g.restore(); };
+  const DUSK="38,33,34", MILK="214,208,196", BLOOD="104,66,60";
+  for(const [x0,sw] of[[0,512],[512,256],[768,256]])
+    each(x0,sw,70,a=>{ const lt=srnd()<0.5; blot(sr(0,a),sr(0,h),sr(14,60),sr(14,60),lt?MILK:DUSK,sr(0.05,0.16)); });
+  /* ---- the abdomen: her folium in negative, dusk either side of a chain of
+     milk chevrons; what is in the gut shows dark through the flanks */
+  strip(0,512,a=>{
+    const c=a/2;
+    blot(c,h*0.5,a*0.30,h*0.50,DUSK,0.42);
+    for(const s of[-1,1]) blot(c+s*a*0.27,h*0.55,a*0.10,h*0.30,BLOOD,0.34);
+    blot(c,h*0.99,a*0.5,h*0.10,DUSK,0.7); blot(c,h*0.0,a*0.5,h*0.07,DUSK,0.5);
+    for(let i=0;i<7;i++) for(const s of[-1,1]){           // obliques sweeping back off the folium
+      const y=h*(0.17+i*0.105); g.lineCap="round";
+      for(let k=0;k<5;k++){ g.strokeStyle=`rgba(${DUSK},0.055)`; g.lineWidth=3+k*3.2;
+        g.beginPath(); g.moveTo(c+s*a*0.12,y); g.quadraticCurveTo(c+s*a*0.20,y+h*0.02,c+s*a*(0.27+0.01*(i%3)),y+h*0.085); g.stroke(); } }
+  });
+  _s=99;
+  for(let i=0;i<11;i++){ const t=i/10, y=h*(0.13+t*0.72), hf=512*(0.085*Math.sin(Math.PI*(0.16+t*0.78))+0.012);
+    for(let q=0;q<130;q++){ const s=srnd()*2-1, x=256+s*hf*1.1, y0=y+h*0.030*Math.abs(s)+sr(-3,3);
+      g.strokeStyle=`rgba(${MILK},${sr(0.16,0.55)*(1-t*0.35)})`; g.lineWidth=sr(0.8,2); g.beginPath(); g.moveTo(x,y0); g.lineTo(x+s*4,y0+sr(5,15)); g.stroke(); }
+    for(const s of[-1,1]) blot(256+s*hf*1.25,y+h*0.038,17,13,DUSK,0.6); }
+  /* ---- the carapace: a pale stripe opening behind the eyes, dusk each side
+     of it in rays that run out toward the legs, the fovea, a dark eye field */
+  strip(512,256,a=>{
+    const c=a/2;
+    for(const s of[-1,1]) blot(c+s*a*0.15,h*0.60,a*0.13,h*0.42,DUSK,0.62);
+    blot(c,h*0.0,a*0.5,h*0.20,DUSK,0.95);
+  });
+  _s=1234;
+  each(512,256,150,a=>{ const s=srnd()<0.5?-1:1, x=a/2+s*a*sr(0.03,0.25), y=h*sr(0.34,0.62), l=h*sr(0.10,0.30), dk=srnd()<0.6;
+    g.strokeStyle=`rgba(${dk?DUSK:MILK},${sr(0.08,0.24)})`; g.lineWidth=sr(1,3.4); g.lineCap="round";
+    g.beginPath(); g.moveTo(x,y); g.quadraticCurveTo(x+s*5,y+l*0.5,x+s*sr(4,22),y+l); g.stroke(); });
+  strip(512,256,a=>{ blot(a/2,h*0.60,8,34,DUSK,0.9); });
+  /* ---- the limbs: nearly clear, a dark thread of blood down the inside, two
+     pale lines along the top as hers have */
+  strip(768,256,a=>{ blot(a*0.5,h*0.45,a*0.16,h*0.75,BLOOD,0.30);
+    for(const s of[0.11,0.89]) blot(a*s,h*0.5,a*0.05,h*0.6,MILK,0.5);
+    blot(0,h*0.5,a*0.06,h*0.7,DUSK,0.35); });
+  _s=555;
+  /* pores and the finest creases, over everything */
+  for(let i=0;i<5200;i++){ const x=srnd()*w, y=srnd()*h, l=sr(1.5,6), lt=srnd()<0.45;
+    g.strokeStyle=`rgba(${lt?MILK:DUSK},${sr(0.05,0.20)})`; g.lineWidth=sr(0.6,1.4);
+    g.beginPath(); g.moveTo(x,y); g.lineTo(x+sr(-1.5,1.5),y+l); g.stroke(); }
+});
+texHatch.anisotropy=4;
+markShared(texHatch);
 
+/* ---- the animal ----
+   Metres, feet on y=0, +z its front. BODY_Y is the pedicel. */
 const BODY_Y=0.19;
-/* A spider leg is a KNEE, not a stick: the femur rises out of the hip, the
-   tibia comes back down and the foot ends ON THE GROUND. The old leg was a
-   single straight cylinder rotated +0.55 about z — positive z is UP, so
-   every leg pointed at the vault and the walk cycle only ever raised them
-   further. The whole brood was swimming on its back.
-   Built as ONE geometry (a cylinder bent along a two-segment polyline) so a
-   leg is still a single draw: 10 per hatchling, same as before. */
-const FEM_L=0.20, FEM_A=0.50;                 // femur: length, radians ABOVE horizontal
-const KNEE_H=Math.cos(FEM_A)*FEM_L, KNEE_V=Math.sin(FEM_A)*FEM_L;
-const TIB_L=0.32, TIB_A=-Math.asin(Math.min(1,(BODY_Y+KNEE_V-0.017)/TIB_L));
-function hatchLegGeo(){
-  const L=FEM_L+TIB_L;
-  const g=new THREE.CylinderGeometry(1,1,L,6,18);
-  const pos=g.attributes.position, col=[];
-  const d1=[Math.cos(FEM_A),Math.sin(FEM_A)], d2=[Math.cos(TIB_A),Math.sin(TIB_A)];
-  /* the section: thick at the hip, a swelling at the knee, a fine claw */
-  const rad=s=>{ const k=s/L;
-    let r=0.0135-0.004*k-0.0065*Math.pow(k,2.5);
-    r+=0.0035*Math.exp(-Math.pow((s-FEM_L)/0.018,2));
-    return Math.max(0.0018,r); };
-  for(let i=0;i<pos.count;i++){
-    const x0=pos.getX(i), y=pos.getY(i)+L/2, z0=pos.getZ(i);
-    const s=clamp(y,0,L), r=rad(s), x=x0*r, z=z0*r;
-    const k=s/L, dk=0.95-0.5*Math.pow(k,1.6)-0.12*Math.exp(-Math.pow((s-FEM_L)/0.02,2));
-    col.push(dk,dk*0.97,dk*0.93);
-    /* walk the polyline: out along the femur, then down the tibia */
-    let h,v,d;
-    if(s<=FEM_L){ h=d1[0]*s; v=d1[1]*s; d=d1; }
-    else { const k=s-FEM_L; h=KNEE_H+d2[0]*k; v=KNEE_V+d2[1]*k; d=d2; }
-    /* the radial offset rides the segment's own normal, so the tube keeps
-       its section through the bend instead of pinching at the knee */
-    pos.setXYZ(i, h+x*d[1], v-x*d[0], z);
-  }
-  g.setAttribute("color",new THREE.Float32BufferAttribute(col,3));
-  const uv=g.attributes.uv; for(let i=0;i<uv.count;i++) uv.setY(i,uv.getY(i)*0.35);  // 0.5m of leg, not 1.5
-  g.computeVertexNormals();
-  return g;
-}
-/* module-level and reused by every hatchling of every visit — clearLevelScene
-   disposes anything it isn't told to keep */
-const LEG_GEO=markShared(hatchLegGeo());
+/* front to back: splay, length, hip — all eight on the prosoma, as hers */
+const ROWS=[{phi:1.02,k:1.08,x:0.060,z:0.150},{phi:0.40,k:1.0,x:0.076,z:0.112},
+            {phi:-0.26,k:0.90,x:0.077,z:0.070},{phi:-0.92,k:1.10,x:0.062,z:0.030}];
+const HIP_Y=BODY_Y-0.022, FEM_L=0.205, FEM_A=0.80, FOOT_R=0.335;
+const B_BODY=0, B_ABD=1, B_JAW=2, B_PALP=4, B_LEG=6, B_N=22;   // jaws, palps by side; two bones a leg
+/* flags in aPelt.z the shader reads: −1 a hair (the pelt's own), −2 a lens,
+   −3 bare horn */
+const LENS=-2, HORN=-3;
 
-/* ---- the face ----------------------------------------------------------
-   They used to be built with nothing where eyes should be, and at hatchling
-   scale that left two pale spheres with legs: a blob. They have their
-   mother's eight eyes now, in her two rows, scaled down — and the eight of
-   them are what makes a shape in the dark resolve as an ANIMAL. It costs
-   the lore nothing: the eyes are why the light hurts, and a spider that
-   hunts by sound in a cave 60m down has no more use for them than it ever
-   did. They still catch the lantern from across a chamber, which is the
-   point — a faint eyeshine emissive so a distant one is eight pinpricks
-   before it is anything else.
+/* pour one of spider.js's PartAccs into the body: through matrix m, its uv
+   into strip `s` of the skin, its strand coordinates and coat depth scaled,
+   and every vertex tied to bones by bind(i) → [a, b, weight of b] */
+function pour(dst,src,m,o){
+  const nm=new THREE.Matrix3().getNormalMatrix(m), v=new THREE.Vector3(), n=new THREE.Vector3();
+  const base=dst.n, [u0,uw]=o.s||SKIN.limb, vk=o.vk||1, ks=o.ks||1, kf=o.kf||1;
+  for(let i=0;i<src.n;i++){
+    v.fromArray(src.P,i*3).applyMatrix4(m); n.fromArray(src.N,i*3).applyMatrix3(nm).normalize();
+    const f=src.F[i*4+2];
+    dst.vert(v.x,v.y,v.z,n.x,n.y,n.z, u0+uw*clamp(src.U[i*2],0.004,0.996), o.flip? 1-src.U[i*2+1]*vk : src.U[i*2+1]*vk,
+      src.C[i*3], src.F[i*4]*kf, src.F[i*4+1]*kf, o.flag!==undefined? o.flag : f>0? f*ks:f, src.F[i*4+3]);
+    const [a,b,w]=o.bind(i); dst.SI.push(a,b,0,0); dst.SW.push(1-w,w,0,0);
+  }
+  for(const i of src.I) dst.I.push(base+i);
+}
 
-   Head parts are placed by a POINT and a DIRECTION, the same rule the
-   matriarch's face follows: an eye is seated by projecting its direction
-   onto the cephalothorax ellipsoid (p = c + R·d̂), never by hand-picked
-   xyz, and every spike is built along +Y from its base and then aimed — so
-   a part cannot come out inside-out or buried under the skin.
-   All of it merges into TWO geometries (one per material), so the whole
-   face costs 2 draws, not 14. */
-const eyeMat=new THREE.MeshPhongMaterial({color:0x14100e, emissive:0x1c0a05,
-  specular:0xe8dcc4, shininess:110});
-markShared(eyeMat);
-const CEPH_C=[0,BODY_Y,0.08], CEPH_R=[0.09,0.072,0.09];
-/* [dx,dy,dz, radius] — anterior median pair biggest, then the laterals,
-   then the posterior row set higher and further back on the dome */
-const EYES=[[0.22,0.16,0.96,0.017],[-0.22,0.16,0.96,0.017],
-            [0.62,0.10,0.78,0.012],[-0.62,0.10,0.78,0.012],
-            [0.28,0.62,0.74,0.013],[-0.28,0.62,0.74,0.013],
-            [0.70,0.52,0.50,0.011],[-0.70,0.52,0.50,0.011]];
-const _v=(a)=>new THREE.Vector3(a[0],a[1],a[2]);
-/* the ellipsoid surface point in the direction d, and its outward normal */
-function onCeph(d){
-  const u=_v(d).normalize();
-  return new THREE.Vector3(CEPH_C[0]+u.x*CEPH_R[0], CEPH_C[1]+u.y*CEPH_R[1],
-                           CEPH_C[2]+u.z*CEPH_R[2]);
+/* the carapace: her dome, rounder and shorter, on a grid too coarse for her
+   grooves — those are painted. Returned in metres round the body's origin. */
+const CAR_HL=0.108, CAR_CZ=0.090;
+function cephAt(X,t,a){
+  const r=X.profAt(X.CAR_PROF,t)*0.094; let x=r*Math.sin(a), y=r*Math.cos(a); const z=CAR_HL*(1-2*t), k=X.sstep;
+  const up=k(-0.02,0.05,y);
+  y=y>0? y*0.70 : y*0.42;
+  y+=up*(0.030*k(-0.5,0.45,z/CAR_HL)-0.008*Math.exp(-(x*x)/(0.012*0.012)-((z+0.020)*(z+0.020))/(0.018*0.018)));
+  x*=0.95-0.13*k(0.05,0.7,z/CAR_HL);
+  return [x,y,z];
 }
-/* a tapered spike: built along +Y with its BASE at the origin, then aimed
-   down `dir` — so it can only ever grow outward from where it is rooted */
-function spike(r0,r1,len,from,dir){
-  const geo=new THREE.CylinderGeometry(r1,r0,len,6);
-  geo.translate(0,len/2,0);
-  const m=new THREE.Mesh(geo);
-  m.position.copy(from);
-  m.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0),_v(dir).normalize());
-  return m;
+/* the abdomen: a full soft drop, creased down the back, folded a little */
+const ABD_L=0.30;
+function abdAt(X,t,a){
+  const R=X.profAt(X.ABD_PROF,t)*0.124, mid=X.sstep(0.05,0.3,t)*(1-X.sstep(0.8,0.98,t));
+  const r=R+mid*(0.0045*Math.sin(a*2+t*7+0.6)*Math.sin(t*8+1.3)-0.004*Math.exp(-(a*a)/(0.2*0.2)));
+  const y=Math.cos(a)*r;
+  return [Math.sin(a)*r, y<0? y*0.86 : y*0.98, -t*ABD_L];
 }
-function buildFace(){
-  /* the dark set: eight lenses + the fang tips */
-  const dark=[];
-  const lensGeo=new THREE.SphereGeometry(1,7,6);
-  for(const[dx,dy,dz,r]of EYES){
-    const p=onCeph([dx,dy,dz]);
-    const m=new THREE.Mesh(lensGeo);
-    m.position.copy(p);
-    m.lookAt(p.clone().add(_v([dx,dy,dz]).normalize()));   // local +z = the surface normal
-    m.scale.set(r,r*0.86,r*0.5);                           // a flattened lens, not a bead
-    dark.push(m);
+function buildHatch(X){
+  _s=2024;
+  const out=new X.PartAcc(); out.SI=[]; out.SW=[];
+  const at=(x,y,z)=>new THREE.Matrix4().makeTranslation(x,y,z), one=b=>()=>[b,b,0];
+  const V=(x,y,z)=>new THREE.Vector3(x,y,z), d=V(), p=V();
+  /* ---- prosoma */
+  let acc=new X.PartAcc();
+  /* her two rows, set wider down the face and large for the head, as an infant's are */
+  const E=[[0.020,0.80,0.0105],[0.046,1.22,0.0085],[0.058,0.37,0.0150],[0.120,0.86,0.0110]], eyes=[];
+  for(const[t,a,r]of E) for(const s of[-1,1]){ const c=cephAt(X,t,s*a), n=X.surfNormal((q,b)=>cephAt(X,q,b),t,s*a,0.004,0.02); eyes.push({c:V(...c),n,r}); }
+  const eyeD=q=>{ let m=9; for(const e of eyes) m=Math.min(m,Math.hypot(q[0]-e.c.x,q[1]-e.c.y,q[2]-e.c.z)/e.r); return m; };
+  const CT=[0,0.02,0.05,0.09,0.14,0.2,0.28,0.38,0.50,0.63,0.77,0.89,0.96,1], NU=18;
+  const cAt=(u,j)=>cephAt(X,CT[j],(u-0.5)*TAU);
+  acc.skin(NU,CT.length-1,cAt,{poles:true, tuAt:j=>5*Math.max(0.1,X.profAt(X.CAR_PROF,CT[j])), tv:j=>CT[j]*2, vAt:j=>1-CT[j],
+    len:()=>0.0055, tone:(u,j)=>{ const q=cAt(u,j); return lerp(0.16,1,X.sstep(0.9,1.9,eyeD(q)))*(q[1]<0? 0.72:1); },
+    cover:(u,j)=>{ const q=cAt(u,j); return 0.80*X.sstep(1.2,2.2,eyeD(q))*(q[1]<-0.01? 0.5:1); }});
+  const f=(q,b)=>cephAt(X,q,b);
+  const grow=(n,t0,t1,a0,a1,l0,l1,aim)=>{ for(let i=0;i<n;i++){ const t=sr(t0,t1), a=sr(a0,a1)*(srnd()<0.5?-1:1), q=f(t,a);
+    if(eyeD(q)<1.25) continue; const m=X.surfNormal(f,t,a,0.004,0.02); aim(d,m); acc.hair(p.set(...q),d.normalize(),sr(l0,l1),0.0009,0.6,1.3,m,[a/TAU+0.5,1-t]); } };
+  grow(34,0.18,0.95,0,1.7,0.014,0.030,(e,m)=>e.set(m.x*0.8,m.y*0.8,m.z*0.4-0.7));
+  grow(24,0.03,0.22,0,1.1,0.014,0.034,(e,m)=>e.set(m.x*0.7,m.y*0.7+0.35,m.z*0.5+0.4));     // the brow
+  pour(out,acc,at(0,BODY_Y,CAR_CZ),{s:SKIN.car,bind:one(B_BODY)});
+  /* the lenses: only the dome that stands clear of the skin */
+  const Y=V(0,1,0);
+  for(const e of eyes){
+    acc=new X.PartAcc(); const g=new THREE.SphereGeometry(e.r,8,3,0,TAU,0,Math.PI*0.56);
+    acc.add(g,new THREE.Matrix4().compose(e.c.clone().addScaledVector(e.n,-e.r*0.12),new THREE.Quaternion().setFromUnitVectors(Y,e.n),V(1,0.85,1)),0.05); g.dispose();
+    pour(out,acc,at(0,BODY_Y,CAR_CZ),{flag:LENS,bind:one(B_BODY)});
   }
-  /* the pale set: chelicerae under the front eyes, a pedipalp either side,
-     and the low dorsal ridge that breaks the abdomen's bare sphere */
-  const pale=[];
-  for(const s of[-1,1]){
-    const ch=spike(0.015,0.006,0.052,onCeph([s*0.28,-0.35,0.90]),[s*0.10,-0.86,0.50]);
-    pale.push(ch);
-    /* the fang hangs off the chelicera's tip, curling back under the mouth */
-    const tip=ch.position.clone().add(_v([s*0.10,-0.86,0.50]).normalize().multiplyScalar(0.052));
-    dark.push(spike(0.0055,0.0012,0.022,tip,[s*0.05,-0.93,0.36]));
-    pale.push(spike(0.011,0.0065,0.088,onCeph([s*0.72,-0.20,0.64]),[s*0.52,-0.50,0.69]));
+  /* the sternum closes the underside between the hips */
+  acc=new X.PartAcc();
+  acc.skin(8,4,(u,j)=>{ const a=(u-0.5)*TAU, q=j/4*Math.PI, r=Math.max(Math.sin(q),0.002); return [Math.sin(a)*r*0.052,Math.cos(a)*r*0.020,Math.cos(q)*0.070]; },
+    {poles:true, vAt:j=>0.3+j*0.05, tone:()=>0.62});
+  pour(out,acc,at(0,HIP_Y-0.016,CAR_CZ),{bind:one(B_BODY)});
+  /* ---- abdomen, its fur and its long pale-rooted guard hairs */
+  acc=new X.PartAcc();
+  const AT=[0,0.015,0.045,0.1,0.18,0.28,0.40,0.53,0.66,0.78,0.88,0.95,0.985,1];
+  acc.skin(18,AT.length-1,(u,j)=>abdAt(X,AT[j],(u-0.5)*TAU),{poles:true, tuAt:j=>7, tv:j=>AT[j]*3, vAt:j=>1-AT[j],
+    len:j=>lerp(0.006,0.0105,X.sstep(0,0.35,AT[j])), tone:(u)=>1-0.25*X.sstep(0.3,0.5,Math.abs(u-0.5)),
+    cover:(u,j)=>0.85-0.4*X.sstep(0.3,0.46,Math.abs(u-0.5))});
+  const fa=(q,b)=>abdAt(X,q,b);
+  for(let i=0;i<84;i++){ const t=sr(0.04,0.96), a=sr(-2.2,2.2), q=fa(t,a), m=X.surfNormal(fa,t,a,0.004,0.02), up=srnd()<0.35? 1.5:0.7;
+    d.set(m.x*up,m.y*up,m.z*up-0.8).normalize(); acc.hair(p.set(...q),d,sr(0.016,0.042),0.0010,0.7,1.5,m,[a/TAU+0.5,1-t]); }
+  for(const s of[-1,1]) X.tube(acc,V(s*0.012,-0.012,-ABD_L*0.95),V(s*0.35,0.1,-1),0.030,0.0085,0.003,0.5,6);
+  pour(out,acc,at(0,BODY_Y+0.030,-0.018),{s:SKIN.abd,bind:one(B_ABD)});
+  /* ---- the jaws: two swollen basal segments hung under the eyes, a fang
+     folded in across the end of each */
+  [-1,1].forEach((s,i)=>{
+    acc=new X.PartAcc(); const L=0.062, prof=[[0,0.001],[0.06,0.012],[0.25,0.0205],[0.5,0.0205],[0.78,0.0145],[0.94,0.009],[1,0.001]];
+    acc.skin(8,prof.length-1,(u,j)=>{ const a=(u-0.5)*TAU, r=prof[j][1]; let x=Math.sin(a)*r*0.9, z=Math.cos(a)*r; if(x*s>0) x*=0.75; return [x,prof[j][0]*L,z]; },
+      {poles:true, tu:1, tv:j=>prof[j][0]*0.5, vAt:j=>1-prof[j][0]*0.4, len:()=>0.004, tone:(u,j)=>0.86-0.45*X.sstep(0.45,1,prof[j][0]), cover:(u,j)=>0.5*(1-X.sstep(0.6,0.9,prof[j][0]))});
+    for(let q=0;q<18;q++){ const t=sr(0.05,0.85), a=sr(-1.9,1.9), r=X.profAt(prof,t); p.set(Math.sin(a)*r*0.85,t*L,Math.cos(a)*r*0.95); const m=V(Math.sin(a),0,Math.cos(a));
+      d.set(m.x*0.7,sr(0.5,1),m.z*0.7).normalize(); acc.hair(p,d,sr(0.010,0.024),0.0009,0.6,1.3,m,[a/TAU+0.5,1-t*0.4]); }
+    const M=jawFrame(s); pour(out,acc,M,{bind:one(B_JAW+i)});
+    acc=new X.PartAcc(); let x=-s*0.004, y=L*0.92, a=1.05; const pts=[];
+    for(let q=0;q<=4;q++){ pts.push([x,y,lerp(0.0062,0.0005,Math.pow(q/4,0.8))]); x+=s*Math.cos(a)*0.0093; y+=Math.sin(a)*0.0093; a-=0.54; }
+    acc.skin(5,4,(u,j)=>{ const [X0,Y0,r]=pts[j]; return [X0+Math.sin(u*TAU)*r,Y0,0.004+j*0.0012+Math.cos(u*TAU)*r]; },{tone:(u,j)=>lerp(0.10,0.34,j/4)});
+    pour(out,acc,M,{flag:HORN,bind:one(B_JAW+i)});
+  });
+  /* ---- the palps and the legs: her swept limb, one tube through every joint */
+  const limb=(J,rad,o)=>{
+    const S=X.limbPath(J,0.0085).filter((q,i,a)=>i===0||i===a.length-1||Math.min(q.m,q.left)<0.0075||i%o.skip===0), A=new X.PartAcc(), R=[],C=[],D=[],Ln=[];
+    const n=J.length-2;
+    for(const q of S){ const [r0,r1,bul]=rad[q.seg], dj=Math.min(q.m,q.left), jn=q.seg>0||q.m>0.02? Math.exp(-(dj*dj)/(0.0055*0.0055)) : 0;
+      R.push(lerp(r0,r1,q.t)*(1+bul*Math.sin(Math.PI*Math.pow(q.t,0.75)))*(1-0.10*jn)*(q.seg===n? 1-0.6*X.sstep(0.8,1,q.t):1));
+      /* the dark comes in at the far end of every segment, and in the feet */
+      C.push(lerp(1.15,0.62,q.seg/n)-0.55*X.sstep(0.5,0.92,q.t)+(0.22-0.45*q.seg/n)*jn); D.push(o.cover*(1-0.8*jn)); Ln.push(o.coat*lerp(1,0.6,q.seg/n)); }
+    const arc=X.limbSkin(A,S,R,C,D,Ln,o.sides,o.tu), len=arc[arc.length-1];
+    const hairs=(n,t0,t1,th,lie,l,r,c0)=>{ for(let i=0;i<n;i++){ const k=Math.min(S.length-1,Math.round(sr(t0,t1)*(S.length-1))), a=th(), {p,T,rad}=X.limbSite(S,k,a,R[k]), e=sr(lie[0],lie[1]);
+      d.copy(T).multiplyScalar(Math.cos(e)).addScaledVector(rad,Math.sin(e)); A.hair(p,d,sr(l[0],l[1]),r,c0,c0*1.6,rad,[((a/TAU)%1+1)%1,arc[k]/1.5]); } };
+    return {A,S,arc,len,hairs};
+  };
+  [-1,1].forEach((s,i)=>{
+    const J=[V2(-0.018,0),V2(0.022,0.004),V2(0.064,0.026),V2(0.086,0.012),V2(0.116,-0.040),V2(0.128,-0.076)];
+    const L=limb(J,[[0.0030,0.0080,0.5],[0.0078,0.0070,0.2],[0.0070,0.0066,0.1],[0.0062,0.0066,0.1],[0.0076,0.0040,0.2]],{sides:6,skip:6,cover:0.8,coat:0.0042,tu:0.1});
+    L.hairs(16,0.2,1,()=>sr(0,TAU),[0.4,1.1],[0.010,0.024],0.0009,0.55);
+    pour(out,L.A,palpFrame(s),{flip:true,vk:1.5/L.len,kf:10,bind:one(B_PALP+i)});
+  });
+  const rest=[];
+  for(let side=0;side<2;side++) for(let i=0;i<4;i++){
+    const R=ROWS[i], k=R.k, sg=side===0?1:-1, b=B_LEG+rest.length*2;
+    const kx=Math.cos(FEM_A)*FEM_L*k, ky=Math.sin(FEM_A)*FEM_L*k, fx=FOOT_R*k, fy=-HIP_Y+0.003;
+    /* knee to claw: the patella's turn, a bowed shin, the long metatarsus, the foot set down flat */
+    const sx=fx-kx, sy=fy-ky, L=Math.hypot(sx,sy), nx=-sy/L, ny=sx/L, on=(t,o)=>V2(kx+sx*t+nx*o,ky+sy*t+ny*o);
+    const J=[V2(-0.030,0.002),V2(0.026*k,0.018*k),V2(kx,ky),on(0.085,0.014*k),on(0.50,0.021*k),on(0.88,0.006*k),V2(fx,fy)];
+    const Lm=limb(J,[[0.0050,0.0135,0.60],[0.0116,0.0090,0.42],[0.0100,0.0092,0.12],[0.0080,0.0062,0.36],[0.0058,0.0040,0.12],[0.0040,0.0028,0.16]],{sides:6,skip:9,cover:0.80,coat:0.0058,tu:0.1});
+    Lm.hairs(26,0.16,0.97,()=>sr(0,TAU),[0.35,0.9],[0.016,0.036],0.0008,0.6);
+    Lm.hairs(12,0.40,0.92,()=>sr(0,TAU),[0.9,1.35],[0.018,0.040],0.0007,0.6);
+    Lm.hairs(4,0.45,0.85,()=>Math.PI+sr(-0.9,0.9),[0.5,0.8],[0.022,0.034],0.0013,0.35);
+    Lm.hairs(6,0.93,1,()=>Math.PI+sr(-1.3,1.3),[0.6,1.2],[0.007,0.013],0.0009,0.35);
+    const T=V(0,1,0); for(const s of[-1,1]) Lm.A.hair(p.set(fx-0.003,fy+0.003,s*0.002),d.set(0.8,-0.35,s*0.45).normalize(),0.012,0.0014,0.12,0.12,T);
+    /* the knee's bend is spread over a little of its arc, or the tube folds flat on the inside */
+    const M=new THREE.Matrix4().makeRotationY(-(side===0? R.phi : Math.PI-R.phi)); M.setPosition(sg*R.x,HIP_Y,R.z);
+    const P=Lm.A.P, ux=sx/L, uy=sy/L;
+    pour(out,Lm.A,M,{flip:true,vk:1.5/Lm.len,kf:10,bind:q=>[b,b+1,X.sstep(-0.013,0.013,((P[q*3]-kx)*(ux+Math.cos(FEM_A))+(P[q*3+1]-ky)*(uy+Math.sin(FEM_A)))*0.6)]});
+    const Lf=FEM_L*k, Lt=L, a0=FEM_A, b0=Math.atan2(sy,sx), phi=side===0? R.phi : Math.PI-R.phi;
+    /* tetrapods, and the pairs a hair out of step with each other */
+    rest.push({x:sg*R.x,z:R.z,phi,k,row:i,sg,Lf,Lt,a0,b0,kx,ky,
+      fx:sg*R.x+Math.cos(phi)*fx, fz:R.z+Math.sin(phi)*fx, off:((i%2===0)===(side===0)?0:0.5)+i*0.045});
   }
-  const ridge=new THREE.Mesh(new THREE.SphereGeometry(1,8,6));
-  ridge.scale.set(0.062,0.030,0.115); ridge.position.set(0,BODY_Y+0.115,-0.145);
-  pale.push(ridge);
-  const dg=mergeStatic(dark,eyeMat).geometry, pg=mergeStatic(pale,paleDark).geometry;
-  /* the eight lenses all share lensGeo — dedupe or it gets disposed nine times */
-  const src=new Set(); for(const m of[...dark,...pale]) src.add(m.geometry);
-  for(const s of src) s.dispose();
-  return [markShared(dg),markShared(pg)];
+  const geo=out.geometry();
+  geo.setAttribute("skinIndex",new THREE.Uint16BufferAttribute(out.SI,4));
+  geo.setAttribute("skinWeight",new THREE.Float32BufferAttribute(out.SW,4));
+  geo.boundingSphere=new THREE.Sphere(new THREE.Vector3(0,0.17,0.02),0.62);     // every pose, legs thrown out included
+  return {geo:markShared(geo),legs:rest};
 }
-const [EYE_GEO,FACE_GEO]=buildFace();
+const V2=(x,y)=>new THREE.Vector2(x,y);
+/* where the mouthparts hang, shared by the geometry and its bones */
+const jawFrame=s=>{ const y=new THREE.Vector3(s*0.10,-1,0.50).normalize(), x=new THREE.Vector3(1,0,0).addScaledVector(y,-y.x).normalize(), z=new THREE.Vector3().crossVectors(x,y).negate();
+  /* +y down the jaw, +z out of its face */
+  const X0=new THREE.Vector3().crossVectors(y,z);
+  return new THREE.Matrix4().makeBasis(X0,y,z).setPosition(s*0.0185,BODY_Y+0.004,CAR_CZ+CAR_HL-0.016); };
+const palpFrame=s=>new THREE.Matrix4().makeRotationY(Math.atan2(-Math.cos(0.42),s*Math.sin(0.42))).setPosition(s*0.042,BODY_Y-0.016,CAR_CZ+0.070);
 
-/* the abdomen is a LATHE along the body — narrow at the waist, full behind
-   it, drawn to the spinnerets — not a sphere; mapped front-to-rear with u=0.5
-   on the back, the contract the matriarch's maps are drawn to. A coat of
-   short bristles leans back along it. */
-function hatchAbdGeo(){
-  const pr=[[0.0,0.028],[0.03,0.07],[0.08,0.112],[0.14,0.13],[0.20,0.126],[0.26,0.10],[0.30,0.064],
-            [0.325,0.030],[0.335,0.012],[0.338,0.001]];
-  const g=new THREE.LatheGeometry(pr.map(([y,r])=>new THREE.Vector2(Math.max(r,0.001),y)),18,Math.PI);
-  g.rotateX(-Math.PI/2); g.scale(1,0.86,1);
-  g.translate(0,BODY_Y+0.03,-0.02);
-  const hair=[];
-  const P=g.attributes.position, N=g.attributes.normal;
-  g.computeVertexNormals();
-  for(let i=0;i<46;i++){
-    const k=Math.floor(Math.random()*P.count);
-    const n=new THREE.Vector3(N.getX(k),N.getY(k),N.getZ(k));
-    if(n.y<-0.3) continue;                          // the belly is bare
-    const p=new THREE.Vector3(P.getX(k),P.getY(k),P.getZ(k));
-    const dir=n.clone().add(new THREE.Vector3(0,0,-0.8)).normalize();
-    const len=0.012+Math.random()*0.014;
-    const sp=new THREE.Mesh(new THREE.CylinderGeometry(0.0004,0.0016,len,3));
-    sp.geometry.translate(0,len/2,0);
-    sp.position.copy(p); sp.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0),dir);
-    hair.push(sp);
-  }
-  const hg=mergeStatic(hair,paleMat).geometry;
-  for(const h of hair) h.geometry.dispose();
-  return [g,hg];
+/* her pelt program, on bones, with two things of its own: lenses that are
+   glass and throw the light back at whoever holds it, and skin thin enough
+   that a limb's edge lights up from inside */
+const SKIN_SHADER=(PELT,bones)=>sh=>{
+  PELT(sh);
+  sh.uniforms.uShine=SHINE; sh.uniforms.uBones=bones;
+  /* the bones go up as uniforms: three's float texture of them, rewritten for
+     every animal every frame, cost more than drawing the animal */
+  sh.vertexShader=sh.vertexShader.replace("#include <skinning_pars_vertex>",`uniform mat4 bindMatrix, bindMatrixInverse, uBones[${B_N}];
+mat4 getBoneMatrix(const in float i){ return uBones[int(i)]; }`);
+  sh.fragmentShader=sh.fragmentShader
+    /* down, not fur: near the skin's own tone, where hers is black over black */
+    .replace("mix(1.0-0.62*vPelt.w,mix(0.16,1.5,high)*(0.35+1.35*strand.g),isShell)","mix(1.0-0.45*vPelt.w,mix(0.42,1.30,high)*(0.55+0.80*strand.g),isShell)")
+    .replace("uniform sampler2D uFur;","uniform sampler2D uFur;\nuniform vec3 uShine;")
+    .replace("#include <emissivemap_fragment>",`#include <emissivemap_fragment>
+  float lens=step(vPelt.z,-1.5)*step(-2.5,vPelt.z), facing=max(dot(normal,normalize(vViewPosition)),0.0);
+  totalEmissiveRadiance+=uShine*(lens*pow(facing,6.0));`)
+    .replace("#include <lights_phong_fragment>",`#include <lights_phong_fragment>
+  material.specularStrength=mix(material.specularStrength,1.0,lens);
+  material.specularShininess=mix(material.specularShininess,150.0,lens);
+  material.specularColor=mix(material.specularColor,vec3(0.85),lens);`);
+};
+const SHINE={value:new THREE.Color(0x3a1408)};
+let KIT=null;
+const hatchKit=()=>KIT||(KIT=buildHatch(HER));
+/* one a hatchling, all on one program: a material is where its bones travel */
+function hatchMat(bones){
+  const mat=new THREE.MeshPhongMaterial({map:texHatch, vertexColors:true, specular:0x1c1d1f, shininess:30, skinning:true});
+  mat.color.setRGB(1.38,1.50,1.62);          // cool of bone: the lantern's orange over a warm pale skin is brass
+  mat.extensions={derivatives:true};
+  mat.onBeforeCompile=SKIN_SHADER(HER.PELT,bones);
+  return mat;
 }
-const [ABD_GEO,ABD_HAIR]=hatchAbdGeo();
-const CEPH_GEO=new THREE.SphereGeometry(0.09,14,10).rotateX(-Math.PI/2);
-markShared(ABD_GEO,ABD_HAIR,CEPH_GEO);
 function makeHatchMesh(){
-  const g=new THREE.Group();
-  g.add(new THREE.Mesh(ABD_GEO,paleMat), new THREE.Mesh(ABD_HAIR,paleMat));
-  const ceph=new THREE.Mesh(CEPH_GEO,paleCar);
-  ceph.scale.set(1,0.8,1); ceph.position.set(0,BODY_Y,0.08); g.add(ceph);
-  g.add(new THREE.Mesh(EYE_GEO,eyeMat));
-  g.add(new THREE.Mesh(FACE_GEO,paleDark));
-  const legs=[];
-  const PHI=[0.9,0.35,-0.25,-0.8];
-  for(let side=0;side<2;side++)for(let i=0;i<4;i++){
-    const phi=side===0? PHI[i] : Math.PI-PHI[i];
-    const hip=new THREE.Group();
-    hip.position.set((side===0?1:-1)*0.07, BODY_Y, 0.09-i*0.065);
-    hip.rotation.y=-phi;
-    /* the pose lives in the geometry now; fem only lifts the foot clear */
-    const fem=new THREE.Group(); hip.add(fem);
-    fem.add(new THREE.Mesh(LEG_GEO,paleLeg));
-    g.add(hip);
-    legs.push({hip,fem,basePhi:phi,phase:(i%2===0)===(side===0)?0:Math.PI});
-  }
-  g.userData={legs, BODY_Y, animated:true};
+  const K=hatchKit(), g=new THREE.Group(), bones=[], pose={value:null};
+  const bone=(par,x,y,z)=>{ const b=new THREE.Bone(); b.position.set(x,y,z); par.add(b); bones.push(b); return b; };
+  const body=bone(g,0,BODY_Y,0), abd=bone(body,0,0.030,-0.018);
+  const q=new THREE.Matrix4(), un=new THREE.Vector3(), jaws=[], palps=[];
+  for(const [list,frame] of[[jaws,jawFrame],[palps,palpFrame]]) for(const s of[-1,1]){
+    const b=bone(body,0,0,0); q.copy(frame(s)); q.decompose(b.position,b.quaternion,un); b.position.y-=BODY_Y;
+    list.push({b,s,q0:b.quaternion.clone()}); }
+  const legs=K.legs.map(R=>{ const hip=bone(body,R.x,HIP_Y-BODY_Y,R.z); hip.rotation.y=-R.phi; const knee=bone(hip,R.kx,R.ky,0); return {R,hip,knee}; });
+  const mesh=new THREE.SkinnedMesh(K.geo,hatchMat(pose));
+  mesh.renderOrder=-3;                    // before the rock: on your shoulder it hides a quarter of the frame
+  g.add(mesh); g.updateMatrixWorld(true);
+  mesh.bind(new THREE.Skeleton(bones));
+  pose.value=mesh.skeleton.boneMatrices;
+  mesh.onBeforeRender=()=>{ pose.value=mesh.skeleton.boneMatrices; };      // three swaps the array on the first draw
+  g.userData={legs,body,abd,jaws,palps,animated:true,
+    P:{on:false,x:0,z:0,vx:0,vz:0,yaw:0,ph:0,amp:0,low:0,flinch:0,lit:false,swing:0,lookYaw:0,stun:9,from:new THREE.Vector3(),up:new THREE.Vector3(0,1,0)}};
   return g;
 }
 
@@ -263,6 +350,129 @@ function hatchMove(h,dx,dz,dt,spd){
   }
   if(Math.abs(dx)>1e-4||Math.abs(dz)>1e-4) h.faceAng=Math.atan2(dx,dz);
   return Math.hypot(h.pos.x-x0, h.pos.z-z0);
+}
+/* ---- how one carries itself ----
+   Nothing here decides anything: it reads where the state machine put the
+   animal and works out what its body is doing about it. Feet are planted —
+   the gait is clocked by ground covered and each leg is solved to its foot,
+   so they never skate — and the knee is always the upper of the two answers,
+   so no pose can turn a leg over. */
+const _qa=new THREE.Quaternion(), _qb=new THREE.Quaternion(), _qi=new THREE.Quaternion(), _e=new THREE.Euler(),
+      _f=new THREE.Vector3(), _u=new THREE.Vector3(), _r=new THREE.Vector3(), _z=new THREE.Vector3(), _m=new THREE.Matrix4(), _Y=new THREE.Vector3(0,1,0);
+const wrapA=a=>Math.atan2(Math.sin(a),Math.cos(a));
+const ease=(dt,k)=>1-Math.exp(-dt*k);
+/* the foot at (x,y,z) in the animal's own frame, whatever the body is doing */
+function setFoot(u,leg,x,y,z){
+  const R=leg.R, b=u.body;
+  _f.set(x,y,z).sub(b.position).applyQuaternion(_qi);
+  const hx=_f.x-R.x, hy=_f.y-(HIP_Y-BODY_Y), hz=_f.z-R.z;
+  const r=Math.hypot(hx,hz), D=clamp(Math.hypot(r,hy),Math.abs(R.Lt-R.Lf)+0.004,R.Lt+R.Lf-0.002);
+  const a=Math.atan2(hy,r)+Math.acos(clamp((R.Lf*R.Lf+D*D-R.Lt*R.Lt)/(2*R.Lf*D),-1,1)), e=Math.atan2(hy,r);
+  const s=Math.atan2(Math.sin(e)*D-R.Lf*Math.sin(a), Math.cos(e)*D-R.Lf*Math.cos(a));
+  leg.hip.rotation.set(0,-Math.atan2(hz,hx),a-R.a0);
+  leg.knee.rotation.z=wrapA(s-R.b0-(a-R.a0));
+}
+function poseHatch(h,dt,beamed){
+  const u=h.mesh.userData, P=u.P, latched=h.state==="latched", stunned=h.state==="stun";
+  const t=h.anim;
+  let dx=h.pos.x-P.x, dz=h.pos.z-P.z; P.x=h.pos.x; P.z=h.pos.z;
+  if(!P.on||Math.hypot(dx,dz)>0.8){ dx=dz=0; if(!P.on) P.yaw=h.faceAng; P.on=true; }
+  const go=ease(dt,14);
+  if(dt>0){ P.vx+=(dx/dt-P.vx)*go; P.vz+=(dz/dt-P.vz)*go; }
+  const v=latched||stunned? 0 : Math.hypot(P.vx,P.vz);
+  /* caught in the light: it throws up its front legs and backs off looking at
+     you, and only then turns and runs */
+  if(beamed&&!P.lit&&P.flinch<0.1) P.flinch=1;
+  P.lit=beamed; P.flinch=Math.max(0,P.flinch-dt/0.75);
+  const fl=P.flinch*P.flinch*(3-2*P.flinch);
+  const want=P.flinch>0.3? Math.atan2(STATE.pos.x-h.pos.x,STATE.pos.z-h.pos.z) : h.faceAng;
+  const turn=clamp(wrapA(want-P.yaw)*ease(dt,16),-13*dt,13*dt); P.yaw+=turn;
+  const hunt=h.state==="approach";
+  P.low+=((hunt||beamed?1:0)-P.low)*ease(dt,6);
+  P.amp+=(clamp(v/0.5+Math.abs(turn)/(dt||1)*0.12,0,1)-P.amp)*ease(dt,12);
+  const cyc=0.27+0.055*v; P.ph=(P.ph+Math.hypot(dx,dz)/cyc+Math.abs(turn)*0.22)%1;
+
+  let pitch=0, roll=0, by=BODY_Y, grip=0, curl=0, slip=0, burn=0;
+  const breath=Math.sin(t*2.3);
+  if(latched){
+    /* your left shoulder — the lantern hand has the right. It hangs on facing
+       you, swings out when you whip round, and cringes from a lit lamp */
+    let dy=dt>0? wrapA(STATE.yaw-P.lookYaw)/dt : 0; if(!P.grip){ dy=0; P.swing=0; P.grip=true; } P.lookYaw=STATE.yaw;
+    P.swing+=(clamp(dy*0.10,-1,1)-P.swing)*ease(dt,9);
+    slip=clamp(h.shake/5.5,0,1); burn=clamp(h.burnT/1.1,0,1); grip=1;
+    const sy=Math.sin(STATE.yaw), cy=Math.cos(STATE.yaw), jit=(1+2*slip+3*burn)*0.0035;
+    const R=-0.27+P.swing*0.10-0.05*burn, F=0.43+0.05*slip+0.05*burn, U=-0.40-0.05*slip-0.07*burn+breath*0.004;
+    h.mesh.position.set(camera.position.x+cy*R-sy*F+Math.sin(t*31)*jit, camera.position.y+U+Math.sin(t*37+1)*jit, camera.position.z-sy*R-cy*F+Math.sin(t*29+2)*jit);
+    /* its back is to the room, its face to yours */
+    _z.set(camera.position.x-h.mesh.position.x,camera.position.y-0.02-h.mesh.position.y,camera.position.z-h.mesh.position.z).normalize();
+    _z.y*=0.35; _z.normalize();
+    _u.set(-sy*0.45-cy*0.25,1,-cy*0.45+sy*0.25); _r.crossVectors(_u,_z).normalize(); _u.crossVectors(_z,_r);
+    h.mesh.quaternion.setFromRotationMatrix(_m.makeBasis(_r,_u,_z)).multiply(_qa.setFromEuler(_e.set(0.10*Math.sin(t*5.3)*(0.4+slip)+burn*0.25,0.16*Math.sin(t*2.9),-P.swing*0.5+0.06*Math.sin(t*4.1))));
+    P.from.copy(h.mesh.position);
+  } else {
+    P.grip=false;
+    const y=floorYAt(h.pos.x,h.pos.z), q=0.24;
+    _u.set(floorYAt(h.pos.x-q,h.pos.z)-floorYAt(h.pos.x+q,h.pos.z),2*q,floorYAt(h.pos.x,h.pos.z-q)-floorYAt(h.pos.x,h.pos.z+q)).normalize();
+    P.up.lerp(_u,ease(dt,10)).normalize();
+    h.mesh.position.set(h.pos.x,y,h.pos.z);
+    h.mesh.quaternion.setFromUnitVectors(_Y,P.up).multiply(_qa.setFromAxisAngle(_Y,P.yaw));
+    if(stunned){
+      /* thrown off: down on its back, legs folded in over it and twitching,
+         and over again just before it bolts */
+      P.stun+=dt; const drop=clamp(1-P.stun/0.34,0,1), over=1-clamp(1-h.stunT/0.45,0,1);
+      curl=over; roll=Math.PI*over;
+      by=lerp(BODY_Y,0.150,over);             // its back on the rock, not under it
+      if(drop>0&&P.from.y){ h.mesh.position.lerp(P.from,drop); h.mesh.position.y=lerp(y,P.from.y,1-(1-drop)*(1-drop)); }
+    } else {
+      P.stun=0;
+      const b2=Math.sin(P.ph*TAU*2);
+      by=BODY_Y+0.007*b2*P.amp+0.0025*breath-0.030*P.low-0.030*fl;
+      pitch=-0.42*fl+0.05*P.low+0.03*b2*P.amp+0.02*Math.sin(t*1.1)*(1-P.amp);
+      roll=0.035*Math.sin(P.ph*TAU)*P.amp;
+    }
+  }
+  u.body.position.set(0,by,0);
+  u.body.quaternion.setFromEuler(_e.set(pitch,0,roll));
+  _qi.copy(u.body.quaternion).invert();
+
+  /* ---- the feet */
+  const cs=Math.cos(P.yaw), sn=Math.sin(P.yaw), lx=v>0.02? (P.vx*cs-P.vz*sn)/v : 0, lz=v>0.02? (P.vx*sn+P.vz*cs)/v : 0;
+  for(let i=0;i<8;i++){
+    const leg=u.legs[i], R=leg.R, c=(P.ph+R.off)%1;
+    let x=R.fx, z=R.fz, y=0;
+    if(grip){
+      /* wrapped over the edge of you, the front pair feeling for your face */
+      const w=Math.sin(t*(3.1+i*0.37)+i*2.1), flail=slip*Math.sin(t*17+i*1.9);
+      if(R.row===0){ x=x*0.62+0.035*w+0.05*flail; z=z*0.98+0.030*Math.sin(t*4.3+i)-0.10*burn; y=0.075+0.055*Math.max(0,Math.sin(t*2.6+i*1.3))+0.05*flail-0.02*burn; }
+      else { const k=0.80-0.20*burn; x*=k; z*=k; y=-0.085+0.012*w+(R.row===1?0.05:0.09)*Math.max(0,flail); }
+    } else if(curl>0){
+      const tw=Math.pow(Math.max(0,Math.sin(t*9+i*2.4)),6)*0.05+0.008*Math.sin(t*23+i*3), r=lerp(1,0.36,curl);
+      /* rolled over, the frame's own up is under its back: the feet close in above */
+      x=lerp(x,-(R.fx*0.34)-R.sg*(0.02+tw),curl); z=lerp(z,R.z+(R.fz-R.z)*r*0.9,curl); y=lerp(0,0.310+tw*0.8,curl);
+    } else {
+      const half=cyc*0.31*P.amp;
+      let s, up=0;
+      if(c<0.62) s=1-2*c/0.62; else { const q=(c-0.62)/0.38; s=-1+2*q*q*(3-2*q); up=Math.sin(Math.PI*q); }
+      x+=lx*half*s; z+=lz*half*s; y=up*(0.040+0.010*Math.min(v,3))*P.amp;
+      if(R.row===0){
+        /* the front pair are its feelers: tapping while it waits, held out ahead when it comes */
+        const tap=Math.pow(Math.max(0,Math.sin(t*1.9+(R.sg>0?0:2.2))),4)*(1-P.amp);
+        y+=0.050*tap+0.030*P.low*(0.6+0.4*Math.sin(t*8+R.sg)); z+=0.030*tap+0.035*P.low;
+      }
+      if(fl>0&&R.row<2){ const k=R.row===0? 1:0.35; y+=fl*0.26*k; x-=x*fl*0.12*k; z+=fl*0.03*k; }
+    }
+    setFoot(u,leg,x,y,z);
+  }
+  /* ---- the rest of it: the abdomen lags and pulses, the jaws and palps work */
+  const work=latched? 1 : hunt? 0.6 : 0.2;
+  u.abd.rotation.set(-0.06-0.05*breath*0.4+0.10*fl+0.04*Math.sin(P.ph*TAU*2+0.9)*P.amp+0.10*burn, clamp(-turn/(dt||1)*0.03,-0.25,0.25)+0.05*Math.sin(P.ph*TAU+0.6)*P.amp, 0);
+  const sw=1+0.012*breath; u.abd.scale.set(sw,sw,1);
+  for(const j of u.jaws){
+    const o=work*(0.5+0.5*Math.sin(t*(latched?6.7:2.4)+j.s*0.8));
+    j.b.quaternion.copy(j.q0).multiply(_qb.setFromEuler(_e.set(-0.22*o,0,j.s*-0.16*o)));
+  }
+  for(const p of u.palps)
+    p.b.quaternion.copy(p.q0).multiply(_qb.setFromEuler(_e.set(0,0.12*Math.sin(t*2.1+p.s),0.10+0.16*Math.sin(t*(latched?7.3:3.1)+p.s*1.6)*(0.4+work)+0.3*fl)));
 }
 /* one shared gate across the whole brood: six of them tapping independently
    is what turned the skitter bed into a bag of beads */
@@ -413,30 +623,9 @@ export function updateHatchlings(dt){
       movedSpd=Math.max(movedSpd,3.8);
     }
     /* ---- render ---- */
-    const u=h.mesh.userData;
-    h.anim+=dt*(2+movedSpd*4.5);
-    for(const leg of u.legs){
-      const sw=Math.sin(h.anim+leg.phase);
-      leg.hip.rotation.y=-leg.basePhi+sw*0.4*clamp(movedSpd/2,0,1);
-      /* the stance pose is baked into the leg; this only picks the foot up
-         off the rock on the swing half of the cycle (+z is UP, so it can
-         only ever lift — a resting leg stays planted) */
-      leg.fem.rotation.z=Math.max(0,Math.sin(h.anim+leg.phase+1.2))*0.30*clamp(movedSpd/2,0.06,1);
-    }
-    if(h.state==="latched"){
-      /* clinging at the edge of your vision */
-      const ry=STATE.yaw;
-      h.pos.set(px,0,pz);
-      h.mesh.position.set(
-        px-Math.sin(ry)*0.32+Math.cos(ry)*0.26,
-        STATE.y+1.08+Math.sin(h.anim*3)*0.02,
-        pz-Math.cos(ry)*0.32-Math.sin(ry)*0.26);
-      h.mesh.rotation.set(rand(-0.1,0.1), ry+Math.PI+Math.sin(h.anim*2)*0.2, 0.4);
-    } else {
-      const bob=Math.abs(Math.sin(h.anim*2))*0.02*clamp(movedSpd/2,0,1);
-      h.mesh.position.set(h.pos.x, floorYAt(h.pos.x,h.pos.z)+bob, h.pos.z);
-      h.mesh.rotation.set(h.state==="stun"? 2.8:0, h.faceAng, 0);
-    }
+    h.anim+=dt;
+    if(h.state==="latched") h.pos.set(px,0,pz);
+    poseHatch(h,dt,beamed);
     /* Skitters: at distance, indistinguishable from dripwater — as long as
        they stay SPARSE. This used to accumulate intended speed, so a
        hatchling grinding against rock still "stepped", and it fired every

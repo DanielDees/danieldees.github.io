@@ -119,7 +119,7 @@ const LEG_J=(()=>{
   return J;
 })();
 const STRAND=0.55;                        // metres of coat per repeat of texSpiderFur
-const sstep=(a,b,x)=>{ const t=clamp((x-a)/(b-a),0,1); return t*t*(3-2*t); };
+export const sstep=(a,b,x)=>{ const t=clamp((x-a)/(b-a),0,1); return t*t*(3-2*t); };
 const TAU=Math.PI*2;
 /* the animal's own random stream: it is one individual, the same on both
    floors, and what it draws must not shift whatever is placed after it */
@@ -139,7 +139,7 @@ const rr=(a,b)=>a+rnd()*(b-a);
    (r), tone (g) and lean (b). Hair lit from one side glows along its edges,
    so the lit colour is lifted toward grazing — a multiplier, never an added
    glow: in the dark it is as black as the skin. */
-const PELT=sh=>{
+export const PELT=sh=>{
   sh.uniforms.uFur={value:texSpiderFur};
   sh.vertexShader=sh.vertexShader
     .replace("#include <common>","#include <common>\nattribute vec4 aPelt;\nvarying vec4 vPelt;")
@@ -217,7 +217,7 @@ markShared(texSpiderAbd,texSpiderCarapace,texSpiderLimb,texSpiderFur);
    a grey vertex colour that multiplies the map. */
 const _hA=new THREE.Vector3(), _hB=new THREE.Vector3(),
       _hX=new THREE.Vector3(1,0,0), _hY=new THREE.Vector3(0,1,0);
-class PartAcc{
+export class PartAcc{
   constructor(){ this.P=[]; this.N=[]; this.U=[]; this.C=[]; this.F=[]; this.I=[]; }
   get n(){ return this.P.length/3; }
   vert(x,y,z,nx,ny,nz,u,v,c,fu=0,fv=0,h=0,w=0){
@@ -318,13 +318,13 @@ function smoothProf(pts,n){
   out[0]=[0,0.001]; out[out.length-1]=[1,0.001];
   return out;
 }
-function profAt(prof,t){
+export function profAt(prof,t){
   let i=0; while(i<prof.length-2 && prof[i+1][0]<t) i++;
   const [t0,r0]=prof[i], [t1,r1]=prof[i+1];
   return r0+(r1-r0)*clamp((t-t0)/Math.max(t1-t0,1e-6),0,1);
 }
 /* a straight tapered tube from p along d (a spinneret, a claw) */
-function tube(acc,p,d,len,r0,r1,c,radial=8,w=0.6){
+export function tube(acc,p,d,len,r0,r1,c,radial=8,w=0.6){
   const geo=new THREE.CylinderGeometry(r1,r0,len,radial,1);
   geo.translate(0,len/2,0);
   const m=new THREE.Matrix4().compose(p,new THREE.Quaternion().setFromUnitVectors(_hY,d.clone().normalize()),
@@ -332,7 +332,7 @@ function tube(acc,p,d,len,r0,r1,c,radial=8,w=0.6){
   acc.add(geo,m,c,w); geo.dispose();
 }
 /* an outward normal at a surface point, from the surface function itself */
-function surfNormal(f,a,b,ea,eb){
+export function surfNormal(f,a,b,ea,eb){
   const p=f(a,b), q=f(a+ea,b), r=f(a,b+eb);
   _hA.set(q[0]-p[0],q[1]-p[1],q[2]-p[2]); _hB.set(r[0]-p[0],r[1]-p[1],r[2]-p[2]);
   const n=new THREE.Vector3().crossVectors(_hB,_hA).normalize();
@@ -346,7 +346,7 @@ function surfNormal(f,a,b,ea,eb){
    the margin it is only a shallow pan: the sternum and the coxae are what
    an underside is made of. ---- */
 const CAR_N=52;
-const CAR_PROF=smoothProf([[0,0.001],[0.015,0.24],[0.05,0.44],[0.11,0.60],[0.2,0.74],[0.3,0.87],
+export const CAR_PROF=smoothProf([[0,0.001],[0.015,0.24],[0.05,0.44],[0.11,0.60],[0.2,0.74],[0.3,0.87],
   [0.42,0.97],[0.55,1],[0.68,0.97],[0.8,0.86],[0.9,0.66],[0.96,0.42],[1,0.001]],CAR_N);
 const _dSeg=(px,pz,ax,az,bx,bz)=>{
   const vx=bx-ax, vz=bz-az, t=clamp(((px-ax)*vx+(pz-az)*vz)/(vx*vx+vz*vz),0,1);
@@ -502,7 +502,7 @@ function buildEyes(M){
 /* ---- a limb: joints in the part's own xy-plane, swept through a
    centripetal spline that runs straight down each segment and turns tight
    at each joint. Returns the samples with their segment and fraction. ---- */
-function limbPath(J,step){
+export function limbPath(J,step){
   const ctrl=[J[0]];
   for(let i=0;i<J.length-1;i++){
     const a=J[i], b=J[i+1];
@@ -521,7 +521,7 @@ function limbPath(J,step){
 }
 /* where on the limb a hair grows: the surface point for a sample and an
    angle round it (0 = dorsal), plus the tangent and outward radial there */
-function limbSite(S,i,th,R){
+export function limbSite(S,i,th,R){
   const a=S[Math.max(0,i-1)].p, b=S[Math.min(S.length-1,i+1)].p;
   const tl=Math.hypot(b.x-a.x,b.y-a.y)||1, T=new THREE.Vector3((b.x-a.x)/tl,(b.y-a.y)/tl,0);
   const rad=new THREE.Vector3(-T.y*Math.cos(th),T.x*Math.cos(th),Math.sin(th));
@@ -530,7 +530,7 @@ function limbSite(S,i,th,R){
 }
 /* the skin and coat of a swept limb: S the samples, R/C/D/L their radius,
    tone, cover and coat length. The map's v runs 1.5m a repeat, u=0 dorsal. */
-function limbSkin(acc,S,R,C,D,L,sides,tu){
+export function limbSkin(acc,S,R,C,D,L,sides,tu){
   const n=S.length-1, arc=[0], fr=[];
   for(let i=0;i<=n;i++){
     if(i) arc.push(arc[i-1]+S[i].p.distanceTo(S[i-1].p));
@@ -669,7 +669,7 @@ function buildFang(M){
 /* ---- the abdomen: narrow at the waist, heaviest behind the middle, the
    back dimpled where the muscles tie in and the flanks folded ---- */
 const ABD_N=40;
-const ABD_PROF=smoothProf([[0,0.001],[0.02,0.17],[0.06,0.34],[0.13,0.56],[0.24,0.79],[0.38,0.94],
+export const ABD_PROF=smoothProf([[0,0.001],[0.02,0.17],[0.06,0.34],[0.13,0.56],[0.24,0.79],[0.38,0.94],
   [0.53,1],[0.68,0.97],[0.8,0.85],[0.89,0.66],[0.95,0.44],[0.985,0.2],[1,0.001]],ABD_N);
 function abdShape(t,r,th){
   const c=Math.cos(th), s=Math.sin(th), a=Math.abs(th), mid=sstep(0.05,0.3,t)*(1-sstep(0.8,0.98,t));
