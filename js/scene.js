@@ -1,8 +1,8 @@
 /* ---------------- three.js scene & level geometry ---------------- */
 import { rand, clamp } from "./utils.js";
-import { W, H, CELL, WALL_H, grid, genMap, cellToWorld, isWall } from "./map.js";
-import { texWall, texCarpet, texCarpetPile, texStains, texCeil, texCeilBump, texCeilStains, texCeilFoam, texMoldGrain,
-         makeMoldTextures, makeDripTextures, sliceTexture, makeSpillTexture,
+import { W, H, CELL, WALL_H, grid, genMap, cellToWorld, isWall, bfsPath } from "./map.js";
+import { texWall, texCarpet, texCarpetPile, texCeil, texCeilBump, texCeilFoam, texMoldGrain,
+         makeMoldTextures, makeDripTextures, sliceTexture, makeSpillTexture, makeWearTexture,
          makeTubeTexture, texGalv, texReflector, texLouvre, scaleBoxUV, texFor,
          freeCanvas, ownedCanvases } from "./textures.js";
 import { $ } from "./utils.js";
@@ -122,11 +122,11 @@ for(const o of scene.children) o.userData.persist=true;
 export const SHARED=new Set();
 export function markShared(...res){ for(const r of res) if(r) SHARED.add(r); return res[0]; }
 // level-0 tileable textures (repeat is mutated per build, and they're reused)
-markShared(texWall,texCarpet,texCarpetPile,texStains,texCeil,texCeilBump,texCeilStains,texCeilFoam,texMoldGrain);
+markShared(texWall,texCarpet,texCarpetPile,texCeil,texCeilBump,texCeilFoam,texMoldGrain);
 /* the walls and ceiling are mostly seen at a grazing angle, which is
    exactly where an isotropic mip chain smears a 1024² map into mud */
 const ANISO=Math.min(_lowQ?4:8, renderer.capabilities.getMaxAnisotropy());
-for(const t of[texWall,texCarpetPile,texCeil,texCeilBump,texCeilStains,texCeilFoam,texMoldGrain]) t.anisotropy=ANISO;
+for(const t of[texWall,texCarpetPile,texCeil,texCeilBump,texCeilFoam,texMoldGrain]) t.anisotropy=ANISO;
 const _MAT_MAPS=["map","alphaMap","aoMap","bumpMap","displacementMap","emissiveMap",
   "envMap","lightMap","metalnessMap","normalMap","roughnessMap","specularMap","gradientMap"];
 /* the material itself is NOT disposed. Disposing releases its shader
@@ -542,6 +542,7 @@ const FLANGE=0.035;                  // the trim's reach onto the tile (was 0.05
 const OPEN_C=0.006;                  // clearance the ceiling opening is cut with
 const TUBE_Y=-0.068, TUBE_Z=FD/6, TUBE_L=CELL*0.55, TUBE_R=0.042;
 const ROD_R=0.008, ROD_Y=-HOUSE_D+0.005+ROD_R;
+const TEE=0.035;                      // the ceiling grid's half width
 const SHEET=0.014;                   // the steel's thickness
 /* the tubes themselves are the shared filament asset (textures.js): burnt
    electrodes, worn phosphor, and — on the dying ones — the end-of-life hue
@@ -685,7 +686,7 @@ function makeTroffer(warm){
      there lit under a dead one */
   const louvMat=new THREE.MeshPhongMaterial({map:texLouvre,
     color:0x33322d,emissive:0x000000,specular:0x8e8b80,shininess:70});
-  louvMat.onBeforeCompile=wallCompile;
+  louvMat.onBeforeCompile=wallCompile; louvMat.extensions={derivatives:true};
   const fix=new THREE.Group();
   /* the whole fixture rides up by RISE — see the header: the ceiling has a
      hole cut for it, so everything above WALL_H is seen THROUGH that hole */
@@ -699,33 +700,85 @@ function makeTroffer(warm){
 }
 /* ---------------- the ceiling field ----------------
    One plane with a texture on it can't hold a recessed fixture: the plane is
-   opaque and 8cm of the troffer lives above it. So the field is emitted as a
-   quad grid — one quad per cell, and the cells carrying a fixture emit the
-   four border strips around a cut opening instead. UVs come straight from
-   world position, so the tiling runs across the joins exactly as the single
-   plane's did, and the whole thing is still one draw call.
-   Winding: (B−A)×(C−A) has to come out (0,−1,0) or the field faces up into
-   the void and the level has no ceiling at all. */
-function ceilingGeometry(SZ,openings){
-  const pos=[],uv=[],nor=[],idx=[];
-  const quad=(x0,z0,x1,z1)=>{
-    const b=pos.length/3;
-    for(const[x,z]of[[x0,z0],[x1,z0],[x1,z1],[x0,z1]]){
-      pos.push(x,0,z); nor.push(0,-1,0);
-      uv.push((x+SZ/2)/SZ,(z+SZ/2)/SZ);
-    }
-    idx.push(b,b+1,b+2, b,b+2,b+3);
+   opaque and 8cm of the troffer lives above it. So the field is emitted in
+   pieces: rows of cells run together into long quads round the openings cut
+   for the fixtures (straight over the walls, which hide them), and a cell with
+   a tile gone, hanging or sagging (planTiles) is laid tile by tile. No cell
+   has both. UVs come straight from world position, so the tiling runs across
+   the joins exactly as the single plane's did, and the whole thing is still one
+   draw call.
+   Winding: a face is turned to agree with the normal it is given, or the field
+   faces up into the void and the level has no ceiling at all. */
+function ceilingGeometry(SZ,openings,tiles){
+  const pos=[],uv=[],nor=[],idx=[], half=SZ/2;
+  const face=(P,n,UV)=>{
+    const b=pos.length/3, [A,B,C]=P;
+    const u=[B[0]-A[0],B[1]-A[1],B[2]-A[2]], v=[C[0]-A[0],C[1]-A[1],C[2]-A[2]];
+    const N=n.length===3&&typeof n[0]==="number"? [n,n,n,n] : n, m=N[0];
+    const s=(u[1]*v[2]-u[2]*v[1])*m[0]+(u[2]*v[0]-u[0]*v[2])*m[1]+(u[0]*v[1]-u[1]*v[0])*m[2];
+    P.forEach((p,i)=>{ pos.push(...p); nor.push(...N[i]); const q=UV? UV[i]:[p[0],p[2]]; uv.push((q[0]+half)/SZ,(q[1]+half)/SZ); });
+    if(s>0) idx.push(b,b+1,b+2, b,b+2,b+3); else idx.push(b,b+2,b+1, b,b+3,b+2);
   };
-  const half=SZ/2;
+  const quad=(x0,z0,x1,z1)=>face([[x0,0,z0],[x1,0,z0],[x1,0,z1],[x0,0,z1]],[0,-1,0]);
+  /* the tee that a lifted-out tile leaves standing round its hole */
+  const tee=(x,z)=>{ const a=TEE, b=1-TEE; quad(x,z,x+1,z+a); quad(x,z+b,x+1,z+1); quad(x,z+a,x+a,z+b); quad(x+b,z+a,x+1,z+b); };
   for(let cz=0;cz<H;cz++)for(let cx=0;cx<W;cx++){
-    const x0=-half+cx*CELL, z0=-half+cz*CELL, x1=x0+CELL, z1=z0+CELL;
-    const o=openings.get(cz*W+cx);
-    if(!o){ quad(x0,z0,x1,z1); continue; }
-    const ox0=o.x-o.w/2, ox1=o.x+o.w/2, oz0=o.z-o.d/2, oz1=o.z+o.d/2;
-    quad(x0,z0,x1,oz0);            // the four strips around the hole
-    quad(x0,oz1,x1,z1);
-    quad(x0,oz0,ox0,oz1);
-    quad(ox1,oz0,x1,oz1);
+    const x0=-half+cx*CELL, z0=-half+cz*CELL, z1=z0+CELL, k=cz*W+cx;
+    const T=tiles.get(k);
+    if(!T){
+      /* a run of whole cells: strips above and below its fixtures' openings,
+         and the pieces between them */
+      const O=[]; let e=cx;
+      for(;;e++){ const o=openings.get(k+e-cx); if(o) O.push(o); if(e+1>=W||tiles.has(k+e+1-cx)) break; }
+      const xe=x0+(e-cx+1)*CELL; cx=e;
+      if(!O.length){ quad(x0,z0,xe,z1); continue; }
+      const oz0=O[0].z-O[0].d/2, oz1=O[0].z+O[0].d/2; let x=x0;
+      quad(x0,z0,xe,oz0); quad(x0,oz1,xe,z1);
+      for(const o of O){ quad(x,oz0,o.x-o.w/2,oz1); x=o.x+o.w/2; }
+      quad(x,oz0,xe,oz1);
+      continue;
+    }
+    for(let j=0;j<4;j++)for(let i=0;i<4;i++){
+      const t=T[j*4+i], x=x0+i, z=z0+j;
+      if(!t){ let e=i; while(e<3&&!T[j*4+e+1]) e++; quad(x,z,x0+e+1,z+1); i=e; continue; }
+      tee(x,z);
+      const a=TEE, b=1-TEE;
+      if(t.sag){
+        /* pinned on the tee all round and bellied by the water it has held */
+        const G=[-1,-0.45,0.45,1], c=(a+b)/2, r=(b-a)/2;
+        const pt=(u,v)=>[x+c+u*r,-t.sag*(1-u*u)*(1-v*v),z+c+v*r];
+        const nn=(u,v)=>{ const gx=2*u*(1-v*v)*t.sag/r, gz=2*v*(1-u*u)*t.sag/r, l=Math.hypot(gx,1,gz); return [gx/l,-1/l,gz/l]; };
+        for(let v=0;v<3;v++)for(let u=0;u<3;u++){
+          const Q=[[G[u],G[v]],[G[u+1],G[v]],[G[u+1],G[v+1]],[G[u],G[v+1]]];
+          face(Q.map(q=>pt(...q)),Q.map(q=>nn(...q)));
+        }
+        continue;
+      }
+      /* the hole: four short steel sides, and then nothing */
+      const U=0.26, e0=[x+a,z+a], e1=[x+b,z+b];
+      for(const[A,B,n]of[[[e0[0],e0[1]],[e1[0],e0[1]],[0,0,1]],[[e0[0],e1[1]],[e1[0],e1[1]],[0,0,-1]],
+                         [[e0[0],e0[1]],[e0[0],e1[1]],[1,0,0]],[[e1[0],e0[1]],[e1[0],e1[1]],[-1,0,0]]]){
+        const s=[[A[0]-n[0]*a,A[1]-n[2]*a],[B[0]-n[0]*a,B[1]-n[2]*a]];
+        face([[A[0],0,A[1]],[B[0],0,B[1]],[B[0],U,B[1]],[A[0],U,A[1]]],n,[s[0],s[1],s[1],s[0]]);
+      }
+      if(!t.hang) continue;
+      /* the tile that belongs there, still resting on one side of the frame */
+      const ca=Math.cos(t.hang), sa=Math.sin(t.hang), L=b-a, TH=0.018, c=x+0.5, d=z+0.5;
+      const at=(s,q,up)=>{                                 // s across, q out from the hinge, up through the board
+        const X=-L/2+q*L*ca+up*sa, Y=-q*L*sa+up*ca+0.004, Zz=(s-0.5)*L*0.99;
+        const [px,pz]=t.turn===0? [X,Zz] : t.turn===1? [-X,Zz] : t.turn===2? [Zz,X] : [Zz,-X];
+        return [c+px,Y,d+pz];
+      };
+      const uvAt=(s,q)=>[x+0.05+0.9*s,z+0.05+0.9*q];
+      const C4=[[0,0],[1,0],[1,1],[0,1]], lo=C4.map(p=>at(...p,0)), hi=C4.map(p=>at(...p,TH)), U4=C4.map(p=>uvAt(...p));
+      const dn=[lo[0][0]-hi[0][0],lo[0][1]-hi[0][1],lo[0][2]-hi[0][2]].map(v=>v/TH);
+      face(lo,dn,U4); face(hi,dn.map(v=>-v),U4);
+      const mid=at(0.5,0.5,TH/2);
+      for(let e=0;e<4;e++){
+        const f=(e+1)%4, m=[0,1,2].map(q=>(lo[e][q]+lo[f][q]+hi[e][q]+hi[f][q])/4-mid[q]), l=Math.hypot(...m);
+        face([lo[e],lo[f],hi[f],hi[e]],m.map(v=>v/l),[U4[e],U4[f],U4[f],U4[e]]);
+      }
+    }
   }
   const geo=new THREE.BufferGeometry();
   geo.setAttribute("position",new THREE.Float32BufferAttribute(pos,3));
@@ -848,20 +901,135 @@ function bakeRoomShade(slots){
       D[o]=255*(a+s)/(b+s); D[o+1]=255*(ax+s)/(bx+s); D[o+2]=255*(az+s)/(bz+s); D[o+3]=255*(q+0.25)/2.25;
     }
   }
-  const open=(x,y)=>x>=0&&y>=0&&x<SHADE_W&&y<SHADE_H&&!solid[((y/N)|0)*W+((x/N)|0)];
+  bleedPlan(D,255);
+  shadeTex.needsUpdate=true;
+}
+/* texels inside a wall take the average of the open ones beside them */
+function bleedPlan(D,none){
+  const N=SHADE_N, open=(x,y)=>x>=0&&y>=0&&x<SHADE_W&&y<SHADE_H&&!isWall((x/N)|0,(y/N)|0);
   for(let y=0;y<SHADE_H;y++)for(let x=0;x<SHADE_W;x++){
     if(open(x,y)) continue;
-    const o=(y*SHADE_W+x)*4; let n=0,r=0,g=0,b=0;
-    const i=x%N, j=y%N;
+    const o=(y*SHADE_W+x)*4, i=x%N, j=y%N; let n=0,r=0,g=0,b=0,a=0;
     if(i===0||j===0||i===N-1||j===N-1)
-      for(let v=-1;v<=1;v++)for(let u=-1;u<=1;u++) if(open(x+u,y+v)){ const k=((y+v)*SHADE_W+x+u)*4; r+=D[k]; g+=D[k+1]; b+=D[k+2]; n++; }
-    D[o]=n?r/n:255; D[o+1]=n?g/n:255; D[o+2]=n?b/n:255; D[o+3]=0;
+      for(let v=-1;v<=1;v++)for(let u=-1;u<=1;u++) if(open(x+u,y+v)){ const k=((y+v)*SHADE_W+x+u)*4; r+=D[k]; g+=D[k+1]; b+=D[k+2]; a+=D[k+3]; n++; }
+    D[o]=n?r/n:none; D[o+1]=n?g/n:none; D[o+2]=n?b/n:none; D[o+3]=none||!n? 0 : a/n;
   }
-  shadeTex.needsUpdate=true;
+}
+/* ---------------- what has happened to this floor ----------------
+   A tiling map may only say what is true everywhere, so everything that is
+   true in one place is written here: a second small map over the plan, laid
+   out like the shade map and read at the same point by carpet, paper and tile.
+     R  damp that has come up out of the slab, strongest where the mold is
+     G  the lanes people wore into the carpet, along the ways one would walk
+     B  water that came down through the ceiling, above the drips and tiles
+     A  how badly the place has been let go, over tens of metres
+   It holds only soft shapes at half a metre a texel; texWear's grain gives them
+   their edges in the shaders. All of it runs on its own generator, seeded from
+   the plan, so the game's randoms fall where they always did. */
+const histTex=markShared(new THREE.DataTexture(new Uint8Array(SHADE_W*SHADE_H*4),SHADE_W,SHADE_H,THREE.RGBAFormat));
+histTex.minFilter=histTex.magFilter=THREE.LinearFilter;
+const WEAR_M=3.1;                            // metres a repeat of the grain
+let texWear=null, _hs=1;
+const hr=(a=0,b=1)=>{ _hs=(Math.imul(_hs,1103515245)+12345)&0x7fffffff; return a+(b-a)*((_hs>>>8)&0x3fffff)/0x400000; };
+/* smooth value noise in metres, 0…1 */
+function planNoise(x,z,s,o){
+  x=x/s+o*17.3+500; z=z/s+o*9.1+500;
+  const ix=Math.floor(x), iz=Math.floor(z), f=x-ix, g=z-iz, u=f*f*(3-2*f), v=g*g*(3-2*g);
+  const h=(a,b)=>{ let n=Math.imul(a,374761393)+Math.imul(b,668265263)+_hseed|0; n=Math.imul(n^(n>>>13),1274126177); return ((n^(n>>>16))>>>0)/4294967296; };
+  const p=h(ix,iz), q=h(ix,iz+1);
+  return (p+(h(ix+1,iz)-p)*u)*(1-v)+(q+(h(ix+1,iz+1)-q)*u)*v;
+}
+let _hseed=1;
+const sstep=(a,b,x)=>{ const t=clamp((x-a)/(b-a),0,1); return t*t*(3-2*t); };
+const neglect=(x,z)=>sstep(0.34,0.72,planNoise(x,z,19,1)*0.68+planNoise(x,z,7,2)*0.32);
+function seedHistory(){
+  let h=7; for(const row of grid) for(const c of row) h=(Math.imul(h,31)+c+1)|0;
+  _hs=_hseed=(h&0x7fffffff)||1;
+  if(!texWear){ texWear=markShared(makeWearTexture()); texWear.anisotropy=Math.min(2,ANISO); }
+}
+/* the ceiling's bad patches: a tile or two gone, others hanging or bellied
+   beside them. Never against a wall (the leaks and the breaker's conduit are
+   there) nor in reach of a fixture's spill, which would hang across the hole. */
+function planTiles(slots){
+  const out=new Map(), ok=(gx,gz)=>{
+    const cx=gx>>2, cz=gz>>2, i=gx&3, j=gz&3;
+    if(isWall(cx,cz)||i===0&&isWall(cx-1,cz)||i===3&&isWall(cx+1,cz)||j===0&&isWall(cx,cz-1)||j===3&&isWall(cx,cz+1)) return false;
+    const x=(gx+0.5)-W*2, z=(gz+0.5)-H*2;
+    return slots.every(s=>Math.abs(s.p.x-x)>SPILL_W/2+0.55||Math.abs(s.p.z-z)>SPILL_D/2+0.55);
+  };
+  const list=[];
+  const put=(gx,gz,t)=>{
+    if(!ok(gx,gz)) return false;
+    const k=(gz>>2)*W+(gx>>2), a=out.get(k)||out.set(k,[]).get(k), i=(gz&3)*4+(gx&3);
+    if(a[i]) return false;
+    a[i]=t; list.push({x:(gx+0.5)-W*2,z:(gz+0.5)-H*2,sag:!!t.sag}); return true;
+  };
+  const hang=()=>({hang:hr(0.16,0.42),turn:hr(0,4)|0}), sag=()=>({sag:hr(0.05,0.11)});
+  for(let t=0,n=0;t<900&&n<22;t++){
+    const gx=hr(4,W*4-4)|0, gz=hr(4,H*4-4)|0;
+    if(neglect(gx-W*2,gz-H*2)<hr(0.2,0.9)||list.some(l=>Math.hypot(l.x+W*2-gx,l.z+H*2-gz)<9)) continue;
+    if(!put(gx,gz,{})) continue;
+    n++;
+    for(const[a,b]of[[1,0],[0,1],[-1,0],[0,-1],[1,1]]){
+      const r=hr();
+      if(r<0.16) put(gx+a,gz+b,{}); else if(r<0.34) put(gx+a,gz+b,hang()); else if(r<0.62) put(gx+a,gz+b,sag());
+    }
+  }
+  for(let t=0,n=0;t<600&&n<18;t++) if(put(hr(4,W*4-4)|0,hr(4,H*4-4)|0,hr()<0.25? hang():sag())) n++;
+  out.list=list;
+  return out;
+}
+function bakeHistory(tiles){
+  const D=histTex.image.data, N=SHADE_N, M=CELL/N, n2=SHADE_W*SHADE_H;
+  const R=new Float32Array(n2), G=new Float32Array(n2), B=new Float32Array(n2);
+  /* a soft mark, metres across, pulled out of round: a leak that dries in a
+     true circle is a ring on the carpet from the far end of the hall */
+  const mark=(F,x,z,r,a)=>{
+    const X=x/M+SHADE_W/2, Z=z/M+SHADE_H/2, q=r/M;
+    for(let j=Math.max(0,Math.ceil(Z-q-0.5));j<Math.min(SHADE_H,Z+q-0.5);j++)
+      for(let i=Math.max(0,Math.ceil(X-q-0.5));i<Math.min(SHADE_W,X+q-0.5);i++){
+        const d=Math.hypot(i+0.5-X,j+0.5-Z)/q*(0.80+0.75*planNoise(i*M,j*M,1.15,6)); if(d>=1) continue;
+        const k=j*SHADE_W+i;
+        F[k]+=a*(1-d*d)*(1-d*d)*(1-F[k]);
+      }
+  };
+  for(const m of wallDecals){
+    if(m.rotation.x!==0) continue;
+    const p=m.position, bad=neglect(p.x,p.z);
+    if(m.material.onBeforeCompile===moldCompile){
+      const a=(0.35+0.65*bad)*hr(0.75,1.1), r=hr(2.2,3.6)+bad*1.6;
+      mark(R,p.x,p.z,r,a);
+    } else mark(B,p.x,p.z,hr(1.5,2.4),hr(0.6,0.85)+0.2*bad);
+  }
+  for(const t of tiles.list) mark(B,t.x,t.z,t.sag? hr(1.1,1.7):hr(1.5,2.6),t.sag? hr(0.8,1):hr(0.6,0.95));
+  for(let i=0;i<60;i++) mark(B,hr(-60,60),hr(-60,60),hr(0.7,1.9),hr(0.45,0.9));
+  /* lanes: the walks between places nobody goes to any more, cut across the
+     corners as feet do. Each cell keeps its own offset, so walks share a lane */
+  const open=()=>{ for(;;){ const x=hr(1,W-1)|0, y=hr(1,H-1)|0; if(!isWall(x,y)) return [x,y]; } };
+  for(let w=0;w<20;w++){
+    const path=bfsPath(...open(),...open()); if(!path||path.length<5) continue;
+    let P=path.map(c=>{ const p=cellToWorld(c.cx,c.cy), k=c.cy*W+c.cx;
+      return [p.x+(planNoise(k*3.7,1,1,3)-0.5)*1.3,p.z+(planNoise(k*5.1,2,1,4)-0.5)*1.3]; });
+    for(let r=0;r<2;r++){ const Q=[P[0]]; for(let i=0;i+1<P.length;i++){ const a=P[i],b=P[i+1];
+      Q.push([a[0]*0.75+b[0]*0.25,a[1]*0.75+b[1]*0.25],[a[0]*0.25+b[0]*0.75,a[1]*0.25+b[1]*0.75]); } P=Q; }
+    for(const p of P) mark(G,p[0],p[1],1.25,0.34);
+  }
+  for(let y=0,k=0;y<SHADE_H;y++)for(let x=0;x<SHADE_W;x++,k++){
+    if(isWall((x/N)|0,(y/N)|0)) continue;
+    const wx=(x+0.5-SHADE_W/2)*M, wz=(y+0.5-SHADE_H/2)*M, o=k*4, a=neglect(wx,wz);
+    D[o]=255*clamp(R[k]+(0.16+0.24*a)*planNoise(wx,wz,3.4,5),0,1);
+    D[o+1]=255*clamp(G[k],0,1); D[o+2]=255*clamp(B[k],0,1); D[o+3]=255*a;
+  }
+  bleedPlan(D,0);
+  histTex.needsUpdate=true;
 }
 /* wire the map into a level-0 surface's shader. A wall reads it a quarter
    metre out in front of itself — the centre of the first open texel — where
-   the distance only falls short of 0.25 beside an inside corner. */
+   the distance only falls short of 0.25 beside an inside corner.
+   The surface's own colour and gloss go on after the lamps are summed: carried
+   through the loop over them, they cost a tenth of the frame. Matt unless
+   the surface sets shGloss; a branch on it inside that loop costs more than
+   the highlight does. */
 function shadeCompile(sh){
   sh.uniforms.uShade={value:shadeTex};
   sh.vertexShader=sh.vertexShader
@@ -874,27 +1042,91 @@ function shadeCompile(sh){
     vShSel=vec4(up? (abs(wn.x)>abs(wn.z)? vec2(1.0,0.0):vec2(0.0,1.0)) : vec2(0.0), up?1.0:0.0, wp.y);
   }`);
   sh.fragmentShader=sh.fragmentShader
-    .replace("#include <common>","#include <common>\nuniform sampler2D uShade;\nvarying vec2 vShUv;\nvarying vec4 vShSel;")
+    .replace("#include <common>","#include <common>\nuniform sampler2D uShade;\nvarying vec2 vShUv;\nvarying vec4 vShSel;\nvec4 shS;\nfloat shGloss;")
+    .replace("#include <map_fragment>","shS=texture2D(uShade,vShUv);\nshGloss=0.0;\n#include <map_fragment>")
+    .replace("#include <lights_phong_fragment>","vec3 shCol=diffuseColor.rgb;\ndiffuseColor.rgb=vec3(1.0);\n#include <lights_phong_fragment>")
     .replace("#include <lights_fragment_end>",`#include <lights_fragment_end>
   {
-    vec4 S=texture2D(uShade,vShUv);
+    vec4 S=shS;
     float d=S.a*2.25-0.25, up=vShSel.z, h=vShSel.w, t=${WALL_H.toFixed(2)}-h;
-    float lit=mix(S.r,dot(S.gb,vShSel.xy),up);
-    float flatAo=(1.0-0.50*exp(-max(d,0.0)*1.9))*(1.0-0.45*exp(-max(d,0.0)*14.0));
-    float k=1.0-clamp(d*4.0,0.0,1.0);
-    float wallAo=(1.0-0.46*k*k)*(1.0-0.38*exp(-h*2.0))*(1.0-0.25*exp(-h*22.0))
-      *(1.0-0.55*exp(-t*3.6));
-    float ao=mix(flatAo,wallAo,up);
-    reflectedLight.directDiffuse*=1.08*ao*mix(0.26,1.0,lit);      // the lift keeps the floor's mean level
-    reflectedLight.directSpecular*=ao*lit;
-    reflectedLight.indirectDiffuse*=ao;
+    float lit, ao;
+    if(up>0.5){
+      float k=1.0-clamp(d*4.0,0.0,1.0);
+      vec3 e=exp(vec3(-h*2.0,-h*22.0,-t*3.6));
+      lit=dot(S.gb,vShSel.xy);
+      ao=(1.0-0.46*k*k)*(1.0-0.38*e.x)*(1.0-0.25*e.y)*(1.0-0.55*e.z);
+    } else {
+      vec2 e=exp(-max(d,0.0)*vec2(1.9,14.0));
+      lit=S.r; ao=(1.0-0.50*e.x)*(1.0-0.45*e.y);
+    }
+    reflectedLight.directDiffuse*=shCol*1.08*ao*mix(0.26,1.0,lit);      // the lift keeps the floor's mean level
+    reflectedLight.directSpecular*=ao*lit*shGloss;
+    reflectedLight.indirectDiffuse*=shCol*ao;
   }`);
 }
-/* the paper, the drips and the guard rods share this one program: a drip
-   shades with the wall it is on, and the rods' emissive takes their map */
+/* the history map and its grain, for whichever surface asks */
+function historyCompile(sh){
+  sh.uniforms.uHist={value:histTex};
+  sh.uniforms.uWear={value:texWear};
+  sh.fragmentShader=sh.fragmentShader
+    .replace("#include <common>","#include <common>\nuniform sampler2D uHist;\nuniform sampler2D uWear;\nvec4 hiS;\nvec4 weS;");
+}
+/* ---- the paper ----
+   The print is the tiling map's; what the years did to it is the plan's. Damp
+   climbs from the skirting to a tide line, leaks come down from the ceiling,
+   and where either has been at it long enough the paper has let go and torn,
+   down to the plaster. Behind all of it the plaster was never flat, which only
+   a lamp raking down the wall gives away.
+   The drips and the guard rods share this one program (uPaper 0): a drip
+   shades with the wall it is on, and the rods' emissive takes their map. */
 function wallCompile(sh){
   shadeCompile(sh);
+  historyCompile(sh);
+  sh.uniforms.uPaper={value:this.userData.paper?1:0};
   sh.fragmentShader=sh.fragmentShader
+    .replace("#include <common>","#include <common>\nuniform float uPaper;\nvec2 paperN;")
+    .replace("#include <map_fragment>",`#include <map_fragment>
+  paperN=vec2(0.0);
+  /* everything that needs a derivative stays outside the branches, or the D3D
+     compiler flattens them and every dry wall pays for a wet one */
+  float h=vShSel.w;
+  hiS=texture2D(uHist,vShUv);
+  weS=texture2D(uWear,vec2(dot(vShUv,vShSel.yx)*${(W*CELL).toFixed(1)}+vShSel.x*1.37,h)/${WEAR_M.toFixed(1)});
+  vec2 dn=vec2(dFdx(weS.r),dFdy(weS.r)), dh=vec2(dFdx(h),dFdy(h));
+  if(uPaper>0.5){
+    float n=weS.r-0.5, wet=max(hiS.r,hiS.b), damp=0.0, on=smoothstep(${SKIRT_H.toFixed(3)},${(SKIRT_H+0.02).toFixed(3)},h);
+    float old=smoothstep(0.25,0.9,hiS.a+n*0.5);
+    vec3 c=diffuseColor.rgb;
+    c=mix(c,dot(c,vec3(0.35,0.5,0.15))*vec3(1.10,1.0,0.62),0.45*old)*(1.0-0.22*old);
+    if(wet>0.03){
+      float t=${WALL_H.toFixed(2)}-h;
+      /* metres inside each tide line. A stain is darkest at the line it dried
+         back to and pales behind it: filled evenly it is a bush painted on the wall */
+      float rise=hiS.r*1.25-h+n*0.50, fall=hiS.b*1.9-t+n*0.75;
+      vec3 e=exp(-max(vec3(rise,rise+0.17,fall),0.0)*vec3(7.0,14.0,4.0));
+      float wetR=smoothstep(-0.02,0.025,rise)*(0.40+0.60*e.x)
+        +0.35*smoothstep(-0.02,0.02,rise+0.17+0.1*n)*e.y+0.22*smoothstep(0.25,1.0,rise);
+      wetR*=smoothstep(0.03,0.13,hiS.r);
+      float wetF=smoothstep(-0.05,0.06,fall)*(0.36+0.64*e.z)*smoothstep(0.10,0.30,hiS.b);
+      damp=min(1.0,max(wetR,wetF));
+      c*=mix(vec3(1.0),vec3(0.46,0.40,0.28),damp);
+      float up=rise-0.42-h*0.25-max(0.0,1.0-3.0*hiS.r), down=fall-0.85-max(0.0,1.0-3.0*hiS.b);
+      float gone=max(up,down)*0.8+n*0.75+(hiS.a-0.72)*0.6;
+      float bare=smoothstep(0.0,0.012,gone)*on, lip=smoothstep(-0.022,-0.006,gone)*(1.0-bare)*on;
+      /* light comes from above: the torn edge overhead throws shade on the
+         plaster, the one underneath catches the lamp */
+      vec2 dg=1.15*dn+(up>down? -1.0:0.8)*dh;
+      float over=clamp(-dot(dg,dh)/(length(dg)*length(dh)+1e-7),-1.0,1.0);
+      vec3 plaster=vec3(0.42,0.36,0.215)*(0.70+0.38*weS.r+0.16*weS.g)*(1.0-0.40*damp);
+      plaster*=1.0-(0.40+0.28*over)*(1.0-smoothstep(0.0,0.055+0.03*over,gone));
+      c=mix(c,c*(1.25-0.45*over)+0.012,lip);
+      c=mix(c,plaster,bare);
+    }
+    diffuseColor.rgb=c;
+    paperN=(weS.ba-0.5)*on*(0.07+0.08*old+0.30*damp);
+  }`)
+    .replace("#include <normal_fragment_maps>",`#include <normal_fragment_maps>
+  normal=normalize(normal+mat3(viewMatrix)*vec3(paperN.x*vShSel.y,paperN.y,paperN.x*vShSel.x));`)
     .replace("#include <emissivemap_fragment>","totalEmissiveRadiance*=texelColor.rgb;");
 }
 let wallMat=null;
@@ -907,7 +1139,8 @@ export function buildLevel(){
      which is why huge planes/boxes lit "all or nothing" — the floor's only
      vertices are its corners. Near-black specular keeps it matte. */
   wallMat = new THREE.MeshPhongMaterial({map:texWall, specular:0x0d0c07, shininess:6});
-  wallMat.onBeforeCompile=wallCompile;
+  wallMat.userData.paper=true;
+  wallMat.onBeforeCompile=wallCompile; wallMat.extensions={derivatives:true};
   const wallGeo = new THREE.BoxGeometry(CELL,WALL_H,CELL);
   for(let y=0;y<H;y++)for(let x=0;x<W;x++){
     if(grid[y][x]===1){
@@ -948,12 +1181,10 @@ export function buildLevel(){
     openings.set(y*W+x,{x:p.x,z:p.z,w:FW+2*OPEN_C,d:FD+2*OPEN_C});
   }
   bakeRoomShade(slots);
-  const ceil=new THREE.Mesh(ceilingGeometry(SZ,openings),ceilingMaterial());
+  seedHistory();
+  const tiles=planTiles(slots);
+  const ceil=new THREE.Mesh(ceilingGeometry(SZ,openings,tiles),ceilingMaterial());
   ceil.position.y=WALL_H; scene.add(ceil);
-  /* rare water stains: overlay tiled at a non-integer rate (same trick as
-     the carpet stains) so they never line up with the tile grid. It takes the
-     same openings — a full sheet 12mm under the ceiling would hang across
-     every fixture's mouth as a translucent film. */
 
   /* ---- slime-mold at the baseboards ----
      Each colony is a UNIQUE procedural growth on a paired wall+floor
@@ -1108,6 +1339,8 @@ export function buildLevel(){
     dQuota--;
   }
 
+  bakeHistory(tiles);
+
   /* fluorescent troffers (built by makeTroffer above) into the slots chosen
      up at the top of the build, where the ceiling took its openings from */
   const spill=[];
@@ -1118,7 +1351,9 @@ export function buildLevel(){
     /* healthy panels idle at 85–100% of max; dimY (0 at full, 1 at the
        floor) faintly yellows the dimmer ones — same idea as the dying
        tubes' orange gradient, far subtler */
-    lights.push(makeLightRecord(f.glowMat,f.tubeMat,x,y,p,{warm,louvMat:f.louvMat}));
+    const L=makeLightRecord(f.glowMat,f.tubeMat,x,y,p,{warm,louvMat:f.louvMat});
+    if(!warm){ L.bright*=1-0.09*neglect(p.x,p.z); L.dimY=Math.min(1,(1-L.bright)/0.15); }   // the worst rooms have the oldest tubes
+    lights.push(L);
     spill.push({p,mat:f.tubeMat,warm});
   }
   const sp=spillMesh(spill); sp.renderOrder=LAYER_SPILL; scene.add(sp);
@@ -1129,35 +1364,44 @@ export function buildLevel(){
    fine scale, so the tufts shade as tufts under a lamp. three's maps all
    share the colour map's UVs, so the bump chunk is rewritten to sample the
    pile's own coordinates. Divided by its mean, the pile is a no-op wherever
-   the mip chain has averaged it out. Matte, deliberately: a sheen on carpet
-   is what turns it into sealed concrete. */
+   the mip chain has averaged it out. Matte wherever it is dry: a sheen all
+   over is what turns carpet into sealed concrete. */
 const PILE_REP=16;                           // per carpet tile (8m) → 0.5m of pile
-/* the water stains, floor and ceiling, repeat at non-integer rates across the
-   level so they never line up with the carpet's tile or the ceiling grid. They
-   were transparent sheets laid over both surfaces, which shaded every floor and
-   ceiling pixel twice — about half the frame once the lighting was trimmed —
-   so each is blended into its surface's own shader instead: the same mix, and
-   under a stain the ceiling's faint sheen is covered as the sheet covered it. */
-const STAIN_REP=[5.13,4.71], CSTAIN_REP=[4.07,3.77];
 function carpetMaterial(){
   const m=new THREE.MeshPhongMaterial({map:texCarpet, bumpMap:texCarpetPile, bumpScale:0.0035,
-    specular:0x000000, shininess:1});
+    specular:0x3a3629, shininess:30});
   m.onBeforeCompile=sh=>{
     shadeCompile(sh);
+    historyCompile(sh);
     sh.uniforms.uPile={value:texCarpetPile};
     sh.uniforms.uPileRep={value:PILE_REP};
     sh.uniforms.uPileMean={value:texCarpetPile.mean};
-    sh.uniforms.uStains={value:texStains};
-    sh.uniforms.uStainRep={value:new THREE.Vector2(STAIN_REP[0]/(W/2),STAIN_REP[1]/(H/2))};
     sh.vertexShader=sh.vertexShader
       .replace("#include <common>","#include <common>\nuniform float uPileRep;\nvarying vec2 vPileUv;")
       .replace("#include <uv_vertex>","#include <uv_vertex>\n  vPileUv=vUv*uPileRep;");
     sh.fragmentShader=sh.fragmentShader
-      .replace("#include <common>","#include <common>\nuniform sampler2D uPile;\nuniform float uPileMean;\nuniform sampler2D uStains;\nuniform vec2 uStainRep;\nvarying vec2 vPileUv;")
-      .replace("#include <bumpmap_pars_fragment>",THREE.ShaderChunk.bumpmap_pars_fragment.replace(/vUv/g,"vPileUv"))
+      .replace("#include <common>","#include <common>\nuniform sampler2D uPile;\nuniform float uPileMean;\nvarying vec2 vPileUv;\nfloat pileH;\nfloat pileK;")
+      .replace("#include <bumpmap_pars_fragment>",bumpChunk(`
+  vec2 dx=dFdx(vPileUv), dy=dFdy(vPileUv);
+  return bumpScale*pileK*vec2(texture2D(bumpMap,vPileUv+dx).x-pileH,texture2D(bumpMap,vPileUv+dy).x-pileH);`))
       .replace("#include <map_fragment>",
-        "#include <map_fragment>\n  diffuseColor.rgb*=mix(1.0,texture2D(uPile,vPileUv).r/uPileMean,0.42);\n"+
-        "  { vec4 st=texture2D(uStains,vUv*uStainRep); diffuseColor.rgb=mix(diffuseColor.rgb,st.rgb,st.a); }");
+`#include <map_fragment>
+  {
+    hiS=texture2D(uHist,vShUv); weS=texture2D(uWear,vShUv*${(W*CELL/WEAR_M).toFixed(4)});
+    pileH=texture2D(uPile,vPileUv).r;
+    float d=max(shS.a*2.25-0.25,0.0), n=weS.r-0.5;
+    float lane=smoothstep(0.12,0.85,hiS.g+n*0.30);
+    float wet=max(hiS.r*exp(-d*0.55),hiS.b*0.72)+n*0.17*smoothstep(0.05,0.4,max(hiS.r,hiS.b));
+    float soak=smoothstep(0.33,0.60,wet), rim=smoothstep(0.27,0.33,wet)*(1.0-smoothstep(0.33,0.50,wet));
+    float dirt=exp(-d*2.4)*(0.35+0.65*hiS.a)+0.25*hiS.a*weS.r;
+    vec3 c=diffuseColor.rgb;
+    c=mix(c,dot(c,vec3(0.35,0.5,0.15))*vec3(1.62,1.44,0.92),0.80*lane);
+    c*=1.0-0.58*dirt*(1.0-lane);
+    c*=mix(vec3(1.0),vec3(0.40,0.37,0.30),soak);
+    c*=1.0-0.26*rim;
+    diffuseColor.rgb=c*mix(1.0,pileH/uPileMean,0.42*(1.0-0.5*lane)+0.12*soak);
+    pileK=1.0-0.6*lane; shGloss=soak;
+  }`);
   };
   return m;
 }
@@ -1176,44 +1420,52 @@ const bumpChunk=dH=>{
 const FOAM_REV=0.034;                        // tee + reveal half-width, in tiles
 function ceilingMaterial(){
   const m=new THREE.MeshPhongMaterial({map:texCeil, bumpMap:texCeilBump, bumpScale:0.008,
-    specular:0x050503, shininess:2});
+    specular:0x000000, shininess:1});
   m.onBeforeCompile=sh=>{
     shadeCompile(sh);
+    historyCompile(sh);
     sh.uniforms.uFoam={value:texCeilFoam};
     sh.uniforms.uFoamMean={value:texCeilFoam.mean};
-    sh.uniforms.uStains={value:texCeilStains};
-    sh.uniforms.uStainRep={value:new THREE.Vector2(CSTAIN_REP[0]/W,CSTAIN_REP[1]/H)};
     sh.fragmentShader=sh.fragmentShader
       .replace("#include <common>",`#include <common>
 uniform sampler2D uFoam;
 uniform float uFoamMean;
-uniform sampler2D uStains;
-uniform vec2 uStainRep;
 vec2 foamUv;
 float foamK;
-float stainA;`)
-      .replace("#include <lights_fragment_end>",
-        "#include <lights_fragment_end>\n  reflectedLight.directSpecular*=1.0-stainA;")
+float foamH;`)
       .replace("#include <bumpmap_pars_fragment>",bumpChunk(`
   vec2 dSTdx=dFdx(vUv), dSTdy=dFdy(vUv);
   float Hll=bumpScale*texture2D(bumpMap,vUv).x;
   float dBx=bumpScale*texture2D(bumpMap,vUv+dSTdx).x-Hll;
   float dBy=bumpScale*texture2D(bumpMap,vUv+dSTdy).x-Hll;
   vec2 fx=dFdx(foamUv), fy=dFdy(foamUv);
-  float F=texture2D(uFoam,foamUv).r, fb=0.008*foamK;
+  float F=foamH, fb=0.008*foamK;
   return vec2(dBx+fb*(texture2D(uFoam,foamUv+fx).r-F), dBy+fb*(texture2D(uFoam,foamUv+fy).r-F));`))
-      .replace("#include <map_fragment>",`{
+      .replace("#include <map_fragment>",`float tileK;
+  {
     vec2 t=vUv*4.0, id=floor(t), l=fract(t);
     float hs=fract(sin(dot(id,vec2(12.9898,78.233)))*43758.5453);
     float k=floor(hs*4.0);
     vec2 r=k<1.0? l : k<2.0? vec2(1.0-l.y,l.x) : k<3.0? 1.0-l : vec2(l.y,1.0-l.x);
     foamUv=r+vec2(fract(hs*7.13),fract(hs*3.71));
+    tileK=fract(hs*5.77);
     float de=min(min(l.x,1.0-l.x),min(l.y,1.0-l.y));
     foamK=smoothstep(${FOAM_REV.toFixed(3)},${(FOAM_REV+0.01).toFixed(3)},de);
   }
   #include <map_fragment>
-  diffuseColor.rgb*=mix(1.0,texture2D(uFoam,foamUv).r/uFoamMean,0.3*foamK);
-  { vec4 cs=texture2D(uStains,vUv*uStainRep); stainA=cs.a; diffuseColor.rgb=mix(diffuseColor.rgb,cs.rgb,stainA); }`);
+  foamH=texture2D(uFoam,foamUv).r;
+  diffuseColor.rgb*=mix(1.0,foamH/uFoamMean,0.3*foamK);
+  {
+    hiS=texture2D(uHist,vShUv); weS=texture2D(uWear,vShUv*${(W*CELL/WEAR_M).toFixed(4)});
+    float w=hiS.b+(weS.r-0.5)*0.34+(tileK-0.5)*0.10*foamK;     // a joint stops the water, so each tile has drunk its own share
+    float stainA=smoothstep(0.255,0.28,w)*(0.42+0.58*exp(-max(w-0.28,0.0)*11.0));
+    stainA=max(stainA,smoothstep(0.50,0.53,w)*(0.62+0.38*exp(-max(w-0.53,0.0)*8.0)));
+    float old=hiS.a*foamK;
+    vec3 c=diffuseColor.rgb*mix(1.0,0.72+0.36*tileK,0.45+0.55*old);
+    c*=mix(vec3(1.0),vec3(0.86,0.74,0.50),0.7*old);
+    c*=mix(vec3(1.0),vec3(0.46,0.33,0.17),stainA*0.9);
+    diffuseColor.rgb=c;
+  }`);
   };
   return m;
 }
@@ -1228,7 +1480,7 @@ function moldMat(t){
 function dripMat(t){
   const m=new THREE.MeshPhongMaterial({map:t,
     transparent:true, depthWrite:false, specular:0x000000, shininess:1});
-  m.onBeforeCompile=wallCompile;
+  m.onBeforeCompile=wallCompile; m.extensions={derivatives:true};
   return m;
 }
 /* transparent layers that lie ON a surface draw before everything that
