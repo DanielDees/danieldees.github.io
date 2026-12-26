@@ -29,6 +29,7 @@ import { makeCanvas, texFor, texLibWall, texLibCarpet, texLibCeil, texShelfWood,
          texShaftMasonry, texShaftMasonryBump, texSpoil, texSlabSection } from "./textures.js";
 import { texLibTrough } from "./textures.js";
 import { MAS_COURSES, texDigDust, texWellGlow } from "./textures.js";
+import { SPINE_BANDS } from "./textures.js";
 import { makeElevator, ELEV, addInteractable } from "./props.js";
 import { makeDustSystem, makeDebris } from "./particles.js";
 import { sfxLightsOut, escalateLibraryAmbience, sfxComputerBoot, sfxComputerStatic } from "./audio.js";
@@ -788,6 +789,71 @@ const BOOK_S=1.21;
 let BOOKS=null;                 // [{geo, mats, h, tx, d}] — the design pool
 let OPEN_BOOK=null;             // prototype group, cloned per placement
 let pageMats=null;
+/* the volumes are written face by face, so nothing hidden inside a closed book
+   is ever built */
+GeoAcc.prototype.face=function(pts,uvs,n,up){
+  /* a convex fan; n is the way it must face, and the winding follows it.
+     up(i) gives a vertex its own normal where the surface is round */
+  const b=this.vc, [p,q,r]=pts;
+  const cx=(q[1]-p[1])*(r[2]-p[2])-(q[2]-p[2])*(r[1]-p[1]), cy=(q[2]-p[2])*(r[0]-p[0])-(q[0]-p[0])*(r[2]-p[2]), cz=(q[0]-p[0])*(r[1]-p[1])-(q[1]-p[1])*(r[0]-p[0]);
+  const flip=cx*n[0]+cy*n[1]+cz*n[2]<0;
+  pts.forEach((v,i)=>{ this.pos.push(v[0],v[1],v[2]); const m=up? up(i) : n; this.nor.push(m[0],m[1],m[2]); this.uv.push(uvs[i][0],uvs[i][1]); });
+  this.vc+=pts.length;
+  for(let i=1;i<pts.length-1;i++) this.idx.push(b,b+(flip?i+1:i),b+(flip?i:i+1));
+};
+const rectUV=(u0,v0,u1,v1)=>[[u0,v0],[u1,v0],[u1,v1],[u0,v1]];
+/* a bound book: two boards standing proud of the block on three sides, the
+   hinge pressed in beside the spine, a spine that is an arc, and the sewn
+   headband closing the gap behind it. Spine at -z, front board at +x. */
+function boundGeo(cover,pages,h,tx,d,UV,bands){
+  const X=tx/2, BT=0.0052, z0=-d/2+0.004, zg=z0+0.0055, zb=z0+0.011, z1=d/2+0.004, IN=0.0062, R=(tx/2)*0.46;
+  const pu=(UV.plain[0]+UV.plain[1])/2, pl=rectUV(UV.plain[0],0.30,UV.plain[1],0.70), fu=z=>UV.front[0]+(z-zb)/(z1-zb)*(UV.front[1]-UV.front[0]);
+  for(const s of[-1,1]){
+    const o=s*X, i=s*(X-BT);
+    cover.face([[o,0,zb],[o,0,z1],[o,h,z1],[o,h,zb]], s>0? [[fu(zb),0],[fu(z1),0],[fu(z1),1],[fu(zb),1]].map(([u,v])=>[UV.front[1]+UV.front[0]-u,v]) : pl, [s,0,0]);
+    cover.face([[o,0,z1],[i,0,z1],[i,h,z1],[o,h,z1]],pl,[0,0,1]);
+    for(const y of[0,h]) cover.face([[o,y,zg],[i,y,zg],[i,y,z1],[o,y,z1]],pl,[0,y?1:-1,0]);
+    cover.face([[i,0,zg],[i,0,z1],[i,h,z1],[i,h,zg]],pl,[-s,0,0]);
+    /* the hinge */
+    const g=s*(X-0.0026), ns=0.42;
+    cover.face([[o*0.985,0,z0],[g,0,zg],[g,h,zg],[o*0.985,h,z0]],pl,[s*0.9,0,ns]);
+    cover.face([[g,0,zg],[o,0,zb],[o,h,zb],[g,h,zg]],pl,[s*0.9,0,-ns]);
+  }
+  /* the spine's arc, from the front board round to the back */
+  const N=5, arc=[]; for(let k=0;k<=N;k++){ const a=k/N*Math.PI; arc.push([Math.cos(a),Math.sin(a)]); }
+  const at=(k,y)=>[arc[k][0]*X,y,z0-arc[k][1]*R], nk=k=>{ const x=arc[k][0]*R, z=-arc[k][1]*X, l=Math.hypot(x,z)||1; return [x/l,0,z/l]; };
+  const su=k=>UV.spine[0]+k/N*(UV.spine[1]-UV.spine[0]);
+  for(let k=0;k<N;k++) cover.face([at(k,0),at(k+1,0),at(k+1,h),at(k,h)],[[su(k),0],[su(k+1),0],[su(k+1),1],[su(k),1]],nk(k),i=>nk(i===1||i===2?k+1:k));
+  for(const y of[0,h]){
+    const pts=arc.map((_,k)=>at(k,y)); pts.push([-(X-0.0026),y,zg],[X-0.0026,y,zg]);
+    cover.face(pts,pts.map(()=>[pu,0.5]),[0,y?1:-1,0]);
+    const yi=y? h-IN : IN;
+    cover.face([[-X+BT,yi,zg],[X-BT,yi,zg],[X-BT,y,zg],[-X+BT,y,zg]],rectUV(...UV.band),[0,0,1]);
+  }
+  /* the cords the leather is drawn over; the lowest is left to the print */
+  if(bands) for(const v of SPINE_BANDS.slice(0,3)){
+    const y=h*(1-v), q=0.0032, e=0.002, out=(k,yy)=>[arc[k][0]*(X+e),yy,z0-arc[k][1]*(R+e)];
+    for(let k=1;k<N-1;k++) for(const s of[-1,1])
+      cover.face([at(k,y+s*q),at(k+1,y+s*q),out(k+1,y),out(k,y)],[[su(k),1-v+s*q/h],[su(k+1),1-v+s*q/h],[su(k+1),1-v],[su(k),1-v]],nk(k),
+        i=>{ const n=nk(i===1||i===2?k+1:k), f=i<2?s*0.8:0, l=Math.hypot(1,f); return [n[0]/l,f/l,n[2]/l]; });
+  }
+  pageBlock(pages,X-BT,IN,h-IN,zg,z1-0.0065);
+}
+/* head, tail and fore edge: the three sides of the block anyone can see. The
+   leaves lie across x, so u runs with x on all of them */
+function pageBlock(pages,X,y0,y1,z0,z1){
+  const u=X*2/0.05;
+  pages.face([[-X,y0,z1],[X,y0,z1],[X,y1,z1],[-X,y1,z1]],[[0,0],[u,0],[u,1],[0,1]],[0,0,1]);
+  for(const y of[y0,y1]) pages.face([[-X,y,z0],[X,y,z0],[X,y,z1],[-X,y,z1]],[[0,0],[u,0],[u,1],[0,1]],[0,y===y1?1:-1,0]);
+}
+/* a paperback: card creased round a glued block, trimmed flush with it */
+function paperbackGeo(cover,pages,h,tx,d,UV){
+  const X=tx/2, z0=-d/2, z1=d/2, pl=rectUV(UV.plain[0],0.30,UV.plain[1],0.70), F=UV.front;
+  cover.face([[X,0,z0],[X,0,z1],[X,h,z1],[X,h,z0]],[[F[1],0],[F[0],0],[F[0],1],[F[1],1]],[1,0,0]);
+  cover.face([[-X,0,z0],[-X,0,z1],[-X,h,z1],[-X,h,z0]],pl,[-1,0,0]);
+  const S=UV.spine; cover.face([[X,0,z0],[-X,0,z0],[-X,h,z0],[X,h,z0]],[[S[0],0],[S[1],0],[S[1],1],[S[0],1]],[0,0,-1]);
+  pageBlock(pages,X,0.0006,h-0.0006,z0,z1-0.0004);
+}
 /* four kinds of binding: tooled cloth and leather with gilt, dust jackets,
    and paperbacks — which are a different OBJECT, not a different print:
    flush-trimmed card covers and a flat spine, shorter and thinner */
@@ -803,48 +869,8 @@ function buildBookDesign(title,author,vol){
   const {tex,uv:UV}=makeBookCoverTexture(title,author,base,
     Math.floor(Math.random()*6),pb?null:vol,h,tx,d,style);
   const cover=new GeoAcc(), pages=new GeoAcc();
-  const plainAll=geo=>{for(let f=0;f<6;f++)
-    setFaceUV(geo,f,UV.plain[0]+0.02,0.3,UV.plain[1]-0.02,0.7);};
-  if(pb){
-    for(const sx of[-1,1]){
-      const b=new THREE.BoxGeometry(0.0016,h,d);
-      plainAll(b);
-      if(sx>0) setFaceUV(b,0,UV.front[0],0,UV.front[1],1);
-      b.translate(sx*(tx/2-0.0008),h/2,0);
-      cover.add(b);
-    }
-    const sp=new THREE.BoxGeometry(tx,h,0.0016);
-    plainAll(sp);
-    setFaceUV(sp,5,UV.spine[0],0,UV.spine[1],1);
-    sp.translate(0,h/2,-d/2+0.0008);
-    cover.add(sp);
-    const pg=new THREE.BoxGeometry(tx-0.0034,h-0.002,d-0.002);
-    pg.translate(0,h/2,0.0009);
-    pages.add(pg);
-  } else {
-    /* boards: the front (+x) carries the cover plate, the back stays plain */
-    for(const sx of[-1,1]){
-      const b=new THREE.BoxGeometry(0.006,h,d);
-      plainAll(b);
-      if(sx>0) setFaceUV(b,0,UV.front[0],0,UV.front[1],1);
-      b.translate(sx*(tx/2-0.003),h/2,0.004);
-      cover.add(b);
-    }
-    /* rounded spine: a shallow half-ellipse wrapped in the title strip,
-       hugging the boards' back edge */
-    const sp=new THREE.CylinderGeometry(tx/2+0.0015,tx/2+0.0015,h,10,1,true,Math.PI/2,Math.PI);
-    {
-      const uv=sp.attributes.uv;
-      for(let i=0;i<uv.count;i++) uv.setX(i,UV.spine[0]+uv.getX(i)*(UV.spine[1]-UV.spine[0]));
-    }
-    sp.scale(1,1,0.42);
-    sp.translate(0,h/2,-d/2+0.004);
-    cover.add(sp);
-    /* page block, recessed behind every cover edge */
-    const pg=new THREE.BoxGeometry(tx-0.014,h-0.012,d-0.014);
-    pg.translate(0,h/2,0.001);
-    pages.add(pg);
-  }
+  if(pb) paperbackGeo(cover,pages,h,tx,d,UV);
+  else boundGeo(cover,pages,h,tx,d,UV,style==="leather");
   /* printed stock takes a hard little highlight; cloth and leather don't */
   const coverMat=new THREE.MeshPhongMaterial({map:tex,
     specular: pb? 0x3c3a34 : style==="jacket"? 0x2a2822 : style==="leather"? 0x2a2018 : 0x1a1610,
@@ -867,27 +893,10 @@ function ensureBooks(){
     const vol=Math.random()<0.2? "VOL. "+["I","II","III","IV","VII"][Math.floor(Math.random()*5)] : null;
     BOOKS.push(buildBookDesign(title,author,vol));
   }
-  /* the open book: covers splayed flat, two page slabs meeting at a gutter */
-  /* the open book is sized off the SAME base numbers the closed designs use
-     (mid of the cover-width and page-length ranges) times BOOK_S, so it can
-     never drift away from the volumes lying open beside it */
-  const od=0.165*BOOK_S, oh=0.238*BOOK_S;
-  const leather=new THREE.MeshPhongMaterial({color:0x3a2c20, specular:0x161208, shininess:12});
-  OPEN_BOOK=new THREE.Group();
-  const cov=new THREE.Mesh(new THREE.BoxGeometry(od*2+0.012,0.006,oh+0.006),leather);
-  cov.position.y=0.003; OPEN_BOOK.add(cov);
-  const openTex=makeOpenPagesTexture();
-  for(const sx of[-1,1]){
-    const slab=new THREE.BoxGeometry(od-0.008,0.013,oh-0.01);
-    setFaceUV(slab,2, sx<0?0:0.5,0, sx<0?0.5:1,1);     // top face = its half of the spread
-    const m=new THREE.Mesh(slab,[
-      pageMats[0],pageMats[0],
-      new THREE.MeshPhongMaterial({map:openTex, specular:0x14100a, shininess:4}),
-      pageMats[0],pageMats[0],pageMats[0]]);
-    m.position.set(sx*(od/2-0.001),0.013,0);
-    m.rotation.z=sx*-0.045;                            // both halves dip to the gutter
-    OPEN_BOOK.add(m);
-  }
+  /* sized off the SAME base numbers the closed designs use (mid of the
+     cover-width and page-length ranges) times BOOK_S, so it can never drift
+     away from the volumes lying open beside it */
+  OPEN_BOOK=openBook(0.165*BOOK_S,0.238*BOOK_S);
   /* the archive boxes share the books' design-pool treatment */
   const labels=[...BOX_LABELS];
   for(let i=labels.length-1;i>0;i--){
@@ -896,6 +905,32 @@ function ensureBooks(){
   BOXES=[];
   for(let i=0;i<4;i++) BOXES.push(buildBoxDesign(labels[i%labels.length]));
   markPoolShared();
+}
+/* the open book: two boards flat on the table, and on each half a block whose
+   leaves climb out of the sewing, roll over and run down to the fore edge */
+function openBook(od,oh){
+  const g=new THREE.Group(), cov=new GeoAcc(), edge=new GeoAcc(), leaf=new GeoAcc();
+  const Z=oh/2-0.005, W=od-0.006, prof=[[0,0.0075],[0.07,0.0165],[0.20,0.0215],[0.45,0.0205],[0.75,0.0165],[1,0.0125]];
+  const q=[[0,0],[1,0],[1,1],[0,1]];
+  for(const s of[-1,1]){
+    const x0=s*0.004, x1=s*(od+0.004), z=oh/2+0.003;
+    cov.face([[x0,0.005,-z],[x1,0.005,-z],[x1,0.005,z],[x0,0.005,z]],q,[0,1,0]);
+    cov.face([[x1,0,-z],[x1,0,z],[x1,0.005,z],[x1,0.005,-z]],q,[s,0,0]);
+    for(const e of[-1,1]) cov.face([[x0,0,e*z],[x1,0,e*z],[x1,0.005,e*z],[x0,0.005,e*z]],q,[0,0,e]);
+    const nr=prof.map((p,i)=>{ const a=prof[Math.max(0,i-1)], b=prof[Math.min(prof.length-1,i+1)], dx=(b[0]-a[0])*W, dy=b[1]-a[1], l=Math.hypot(dx,dy); return [-s*dy/l,dx/l,0]; });
+    for(let i=0;i<prof.length-1;i++){
+      const [a,ya]=prof[i], [b,yb]=prof[i+1], xa=s*a*W, xb=s*b*W, ua=0.5+s*a*0.5, ub=0.5+s*b*0.5;
+      leaf.face([[xa,ya,Z],[xb,yb,Z],[xb,yb,-Z],[xa,ya,-Z]],[[ua,0],[ub,0],[ub,1],[ua,1]],[0,1,0],k=>nr[k===1||k===2?i+1:i]);
+    }
+    /* seen from the head the leaves are lines along the page */
+    const rim=[[1,0.005],[0,0.005],...prof];
+    for(const e of[-1,1]) edge.face(rim.map(([a,y])=>[s*a*W,y,e*Z]),rim.map(([a,y])=>[y*22,a]),[0,0,e]);
+    edge.face([[s*W,0.005,Z],[s*W,0.005,-Z],[s*W,0.0125,-Z],[s*W,0.0125,Z]],[[0,0],[0,1],[0.3,1],[0.3,0]],[s,0,0]);
+  }
+  g.add(new THREE.Mesh(cov.build(),new THREE.MeshPhongMaterial({color:0x4a2c22, specular:0x161208, shininess:12})),
+        new THREE.Mesh(edge.build(),pageMats[0]),
+        new THREE.Mesh(leaf.build(),new THREE.MeshPhongMaterial({map:makeOpenPagesTexture(), specular:0x14100a, shininess:4})));
+  return g;
 }
 /* the book/box/open-book pool is built once and cached for the lifetime of the
    tab, then cloned per placement — so its geometries, materials and cover
@@ -1743,17 +1778,12 @@ texMatBoard.wrapS=texMatBoard.wrapT=THREE.RepeatWrapping;
    a translucent sheet. Without it a pane with no light on it is invisible. */
 const texGlassFilm=makeCanvas(128,128,(g,w,h)=>{
   g.clearRect(0,0,w,h);
-  for(let i=0;i<16;i++){                         // the arcs of a cloth, long ago
-    const y=Math.random()*h, a=(Math.random()-0.5)*0.5;
-    g.save();g.translate(w/2,y);g.rotate(a);
-    const gr=g.createLinearGradient(-w/2,0,w/2,0);
-    gr.addColorStop(0,"rgba(226,232,234,0)");
-    gr.addColorStop(0.5,`rgba(226,232,234,${0.06+Math.random()*0.1})`);
-    gr.addColorStop(1,"rgba(226,232,234,0)");
-    g.fillStyle=gr;g.fillRect(-w/2,-1.5-Math.random()*3,w,3+Math.random()*6);
-    g.restore();
+  for(let i=0;i<7;i++){                          // the arcs of a cloth, long ago
+    const x=Math.random()*w, y=Math.random()*h, r=30+Math.random()*60, a=Math.random()*6;
+    for(let k=0;k<5;k++){ g.strokeStyle=`rgba(226,232,234,${0.02+Math.random()*0.05})`; g.lineWidth=0.7;
+      g.beginPath(); g.arc(x,y,r+k*2.2,a,a+0.5+Math.random()*0.7); g.stroke(); }
   }
-  for(let i=0;i<420;i++){
+  for(let i=0;i<360;i++){
     g.fillStyle=`rgba(212,216,214,${0.05+Math.random()*0.16})`;
     g.fillRect(Math.random()*w,Math.random()*h,1,1);
   }
@@ -1774,6 +1804,52 @@ const FRAME_MATS=[frameGiltMat,frameEbonyMat,frameOakMat];
    art canvas and crack decal, and those it must) */
 const SHARED_ART=new Set([frameGiltMat,frameEbonyMat,frameOakMat,
                           artMatMat,artBackMat,artGlassMat]);
+/* mouldings, as a framer would draw them: [out from the opening, off the wall],
+   both 0–1. Gilt is a swept cove between two beads, ebony a broad Dutch flat
+   with a ripple either side, oak a plain scoop. */
+const PROFILES=new Map([
+  [frameGiltMat,[[0,0],[0,0.16],[0.07,0.24],[0.14,0.20],[0.24,0.22],[0.44,0.38],[0.60,0.68],[0.67,0.94],[0.77,1],[0.88,0.92],[1,0.62],[1,-1]]],
+  [frameEbonyMat,[[0,0],[0,0.30],[0.08,0.38],[0.16,0.28],[0.60,0.38],[0.66,0.80],[0.80,1],[0.94,0.90],[1,0.68],[1,-1]]],
+  [frameOakMat,[[0,0],[0,0.20],[0.10,0.26],[0.30,0.24],[0.62,0.50],[0.80,0.92],[0.90,1],[1,0.84],[1,-1]]]]);
+/* where the paper sits: the moulding's lip stands over all of it */
+const LIP_Z=0.020, MAT_Z=0.0215, MAT_BV=0.007;
+/* a picture hangs in a room lit from overhead and reads far darker than it
+   was painted; the paint is given back what the wall loses */
+const PLATE_OIL=new THREE.Color(1.55,1.5,1.45), PLATE_PAPER=new THREE.Color(1.1,1.1,1.1);
+/* four mitred lengths of one profile round an opening hw×hh. Nothing behind
+   the picture is built. */
+function mouldingGeo(hw,hh,mw,md,mat){
+  const acc=new GeoAcc(), prof=PROFILES.get(mat).map(([o,z])=>[o*mw, z<0? 0 : LIP_Z+z*md*0.86]), n=prof.length;
+  /* a face's normal is shared with its neighbour where they roll into each
+     other and kept where they meet at an edge */
+  const sn=[]; for(let i=0;i<n-1;i++){ const a=prof[i+1][0]-prof[i][0], b=prof[i+1][1]-prof[i][1], l=Math.hypot(a,b); sn.push([-b/l,a/l]); }
+  const vn=(i,e)=>{ const a=sn[i], b=sn[i+(e?1:-1)]; if(!b||a[0]*b[0]+a[1]*b[1]<0.72) return a; const x=a[0]+b[0], y=a[1]+b[1], l=Math.hypot(x,y); return [x/l,y/l]; };
+  const K=1/0.35, along=mat!==frameGiltMat;       // wood grain is drawn down the image and has to run down the length
+  for(const[nx,ny,H,L]of[[1,0,hw,hh],[-1,0,hw,hh],[0,1,hh,hw],[0,-1,hh,hw]]){
+    let v=0; const tx=-ny, ty=nx;
+    for(let i=0;i<n-1;i++){
+      const [o0,z0]=prof[i], [o1,z1]=prof[i+1], dv=Math.hypot(o1-o0,z1-z0);
+      const P=(o,z,s)=>[nx*(H+o)+tx*s*(L+o),ny*(H+o)+ty*s*(L+o),z], U=(o,vv,s)=>{ const a=s*(L+o)*K, b=vv*K; return along? [b,a] : [a,b]; };
+      const na=vn(i,0), nb=vn(i,1), f=sn[i];
+      acc.face([P(o0,z0,-1),P(o0,z0,1),P(o1,z1,1),P(o1,z1,-1)],[U(o0,v,-1),U(o0,v,1),U(o1,v+dv,1),U(o1,v+dv,-1)],
+        [nx*f[0],ny*f[0],f[1]],k=>{ const m=k<2? na : nb; return [nx*m[0],ny*m[0],m[1]]; });
+      v+=dv;
+    }
+  }
+  return acc.build();
+}
+/* a flat or sloping band between two closed outlines: at(k,0) runs round the
+   outside, at(k,1) round the inside */
+function ringGeo(n,at){
+  const acc=new GeoAcc(), K=1/0.35;
+  for(let k=0;k<n;k++){
+    const p=[at(k,0),at(k+1,0),at(k+1,1),at(k,1)], a=p[0], b=p[1], c=p[3];
+    const u=[b[0]-a[0],b[1]-a[1],b[2]-a[2]], v=[c[0]-a[0],c[1]-a[1],c[2]-a[2]];
+    let m=[u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0]]; const l=Math.hypot(...m)*(m[2]<0?-1:1); m=m.map(x=>x/l);
+    acc.face(p,p.map(q=>[q[0]*K,q[1]*K]),m);
+  }
+  return acc.build();
+}
 /* one hung picture. Everything is built in the piece's own frame with the
    wall at z=0 and the room at +z; the caller places the group, and the bulk
    parts are merged room-wide afterwards. */
@@ -1802,28 +1878,17 @@ function makeFramedArt(sw,opt={}){
   };
   const fbox=(w,h,d,x,y,z,mat)=>
     put(scaleBoxUV(new THREE.BoxGeometry(w,h,d),w,h,d,0.35),mat,x,y,z);
-  /* the backing board fills the rebate — and IS the picture once the plate
-     has gone, which is what an empty frame in this building looks like */
-  fbox(ow+2*mw*0.7,oh+2*mw*0.7,0.014, 0,0,0.007, artBackMat);
-  /* the moulding: three courses stepping FORWARD as they step OUT, so the
-     top member throws a shadow line down the wall and the outer bead is the
-     first thing any light finds */
-  for(const[cw,a,b]of[[mw,0,0.30],[mw*0.70,0.30,0.66],[mw*0.34,0.66,1.0]]){
-    const inW=ow+2*(mw-cw), inH=oh+2*(mw-cw);
-    const z0=a*md, z1=b*md, t=z1-z0, cz=(z0+z1)/2;
-    fbox(inW+2*cw, cw, t, 0, (inH+cw)/2, cz, fm);
-    fbox(inW+2*cw, cw, t, 0,-(inH+cw)/2, cz, fm);
-    fbox(cw, inH, t,  (inW+cw)/2, 0, cz, fm);
-    fbox(cw, inH, t, -(inW+cw)/2, 0, cz, fm);
-  }
+  /* the backing board IS the picture once the plate has gone, which is what
+     an empty frame in this building looks like */
+  if(empty) put(new THREE.PlaneGeometry(ow,oh),artBackMat,0,0,0.014);
+  put(mouldingGeo(ow/2,oh/2,mw,md,fm),fm,0,0,0);
   if(!empty){
     /* varnished oil takes a soft sheen off the strips; paper is dead matt */
     const plate=new THREE.Mesh(new THREE.PlaneGeometry(sw,sh),
-      new THREE.MeshPhongMaterial({map:art.tex, specular:oil?0x26221a:0x0a0a0a, shininess:oil?22:8}));
+      new THREE.MeshPhongMaterial({map:art.tex, color:oil?PLATE_OIL:PLATE_PAPER, specular:oil?0x1c1812:0x0a0a0a, shininess:oil?22:8}));
     plate.position.z=0.016; g.add(plate);         // its own canvas: never merged
   }
   if(matted){
-    const MZ=md*0.30-0.004;
     if(oval){
       /* an oval opening cannot be made of boxes, and the oval IS the point
          of it — a ShapeGeometry with an elliptical hole instead */
@@ -1833,27 +1898,18 @@ function makeFramedArt(sw,opt={}){
       const hole=new THREE.Path();
       hole.absellipse(0,0,sw*0.46,sh*0.46,0,Math.PI*2,true);
       s.holes.push(hole);
-      put(new THREE.ShapeGeometry(s,32),artMatMat,0,0,MZ);
+      put(new THREE.ShapeGeometry(s,24),artMatMat,0,0,MAT_Z);
+      put(ringGeo(24,(k,o)=>{ const a=k/24*Math.PI*2, e=o? MAT_BV : 0; return [Math.cos(a)*(sw*0.46-e),Math.sin(a)*(sh*0.46-e),o?0.0165:MAT_Z]; }),artMatMat,0,0,0);
     } else {
-      for(const[w2,h2,x2,y2]of[[ow,mb,0,(sh+mb)/2],[ow,mb,0,-(sh+mb)/2],
-                               [mb,sh,(sw+mb)/2,0],[mb,sh,-(sw+mb)/2,0]])
-        fbox(w2,h2,0.006, x2,y2,MZ+0.003, artMatMat);
-      /* the BEVEL: a strip turned 45° at the sight edge. It is the same
-         board as the mat and reads as a different tone purely because it
-         faces somewhere else, which is exactly what a cut bevel does. */
-      /* the side strips hinge about Y: turned about Z, a strip the height of
-         the picture swings diagonally right across it */
-      const bv=mb*0.30;
-      for(const[w2,h2,x2,y2,rx,ry]of[
-        [sw,bv,0, (sh+bv*0.7)/2, Math.PI/4,0],[sw,bv,0,-(sh+bv*0.7)/2, -Math.PI/4,0],
-        [bv,sh,(sw+bv*0.7)/2,0, 0,-Math.PI/4],[bv,sh,-(sw+bv*0.7)/2,0, 0,Math.PI/4]]){
-        const m=fbox(w2,h2,0.004, x2,y2,MZ,artMatMat);
-        m.rotation.x=rx; m.rotation.y=ry;
-      }
+      const cn=(k,x,y,z)=>[(k===0||k===3?1:-1)*x,(k<2?1:-1)*y,z];
+      put(ringGeo(4,(k,o)=>o? cn(k&3,sw/2,sh/2,MAT_Z) : cn(k&3,ow/2,oh/2,MAT_Z)),artMatMat,0,0,0);
+      /* the BEVEL: the same board as the mat, and it reads as a different
+         tone purely because it faces somewhere else */
+      put(ringGeo(4,(k,o)=>o? cn(k&3,sw/2-MAT_BV,sh/2-MAT_BV,0.0165) : cn(k&3,sw/2,sh/2,MAT_Z)),artMatMat,0,0,0);
     }
   }
   if(glazed){
-    const gz=md*0.66-0.004;
+    const gz=MAT_Z+0.003;
     put(new THREE.PlaneGeometry(ow*0.99,oh*0.99),artGlassMat,0,0,gz);
     if(Math.random()<0.16){
       /* and some of it has gone. makeCrackTexture grows a crack for a 3m
