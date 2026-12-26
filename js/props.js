@@ -26,7 +26,8 @@ export function addInteractable(it){ interactables.push(it); }
    level teardown disposes anything not marked, so a rebuilt level would come
    back wearing dead textures). */
 /* the almond water label: the one piece of branding in the backrooms */
-const texAlmond=makeCanvas(384,96,(g,w,h)=>{
+const texAlmond=makeCanvas(768,192,(g,w,h)=>{
+  g.scale(2,2); w/=2; h/=2;
   g.fillStyle="#e7dfc4";g.fillRect(0,0,w,h);
   for(let i=0;i<1400;i++){                         // paper stock
     const v=Math.random()<0.5;
@@ -63,8 +64,8 @@ const texAlmond=makeCanvas(384,96,(g,w,h)=>{
   }
 });
 /* the fuse's printed face — everything else on it is glazed ceramic */
-const texFuseFace=makeCanvas(128,160,(g,w,h)=>{
-  g.clearRect(0,0,w,h);
+const texFuseFace=makeCanvas(256,320,(g,w,h)=>{
+  g.clearRect(0,0,w,h); g.scale(2,2); w/=2; h/=2;
   g.fillStyle="#1b1a17";g.textAlign="center";g.textBaseline="middle";
   g.font="bold 27px Arial";           g.fillText("30",w/2,h*0.24);
   g.font="bold 15px Arial";           g.fillText("AMP",w/2,h*0.40);
@@ -92,6 +93,14 @@ const texCeramic=makeCanvas(128,128,(g,w,h)=>{
     gr.addColorStop(1,"rgba(74,60,42,0)");
     g.fillStyle=gr;g.fillRect(x-r,y-r,r*2,r*2);
   }
+  g.lineWidth=0.6;                                   // crazing: the glaze has crept off the clay
+  for(let i=0;i<34;i++){
+    let x=Math.random()*w,y=Math.random()*h,a=Math.random()*7;
+    g.strokeStyle=`rgba(96,78,52,${0.10+Math.random()*0.16})`;
+    g.beginPath();g.moveTo(x,y);
+    for(let k=0;k<5;k++){ a+=(Math.random()-0.5)*1.3; x+=Math.cos(a)*7; y+=Math.sin(a)*7; g.lineTo(x,y); }
+    g.stroke();
+  }
 });
 /* painted steel, for the panel. Every face of the cabinet and door wears the
    whole canvas, so its border IS the edge of a face: that is where paint
@@ -99,10 +108,10 @@ const texCeramic=makeCanvas(128,128,(g,w,h)=>{
    from the top edge and the hardware in streaks, and blooms along the bottom
    where the damp sits. Round rust dots scattered over a face are polka dots. */
 const texPanel=makeCanvas(512,512,(g,w,h)=>{
-  g.fillStyle="#5b666a";g.fillRect(0,0,w,h);
+  g.fillStyle="#717d7f";g.fillRect(0,0,w,h);
   for(let i=0;i<9000;i++){                          // orange peel in the paint
     const v=Math.random()<0.5;
-    g.fillStyle=`rgba(${v?68:126},${v?76:136},${v?80:140},${0.07+Math.random()*0.12})`;
+    g.fillStyle=`rgba(${v?88:146},${v?97:157},${v?100:160},${0.07+Math.random()*0.12})`;
     g.beginPath();g.arc(Math.random()*w,Math.random()*h,0.8+Math.random()*1.6,0,7);g.fill();
   }
   for(let i=0;i<16;i++){                            // broad tone: the paint was brushed on site
@@ -124,6 +133,20 @@ const texPanel=makeCanvas(512,512,(g,w,h)=>{
     const x=side===0?d: side===1?w-d: t*w, y=side===2?d: side===3?h-d: t*h;
     g.fillStyle=`rgba(150,158,160,${0.08+Math.random()*0.2})`;
     g.beginPath();g.ellipse(x,y,1+Math.random()*4,1+Math.random()*3,Math.random()*3,0,7);g.fill();
+  }
+  /* chips along the edges: a rusted lip round bare metal, never a round dab */
+  for(let i=0;i<54;i++){
+    const side=(Math.random()*4)|0, t=Math.random(), d=Math.pow(Math.random(),2)*9;
+    const x=side===0?d: side===1?w-d: t*w, y=side===2?d: side===3?h-d: t*h;
+    const r=2+Math.pow(Math.random(),2)*9, along=side<2? 1.9:0.55, seed=Math.random()*7;
+    for(const[k,c]of[[1,"rgba(74,40,22,0.75)"],[0.62,"rgba(170,176,176,0.85)"]]){
+      g.fillStyle=c;g.beginPath();
+      for(let a=0;a<6.3;a+=0.55){
+        const q=r*k*(0.7+0.3*Math.sin(a*3+seed)+0.22*Math.sin(a*7+seed*3));
+        g.lineTo(x+Math.cos(a)*q/along,y+Math.sin(a)*q*along);
+      }
+      g.closePath();g.fill();
+    }
   }
   /* rust runs from the top edge and the fastener line */
   for(let i=0;i<22;i++){
@@ -217,7 +240,8 @@ const texCard=makeCanvas(160,180,(g,w,h)=>{
    (scaleBoxUV) at 0.5m, so a 2.5m door leaf and a 20mm bezel wear the same
    steel at the same grain size. */
 texFor(0,1);
-const texElevSteel=makeCanvas(1024,1024,(g,w,h)=>{
+const texElevSteel=makeCanvas(1024,512,(g,w,h)=>{
+  g.scale(1,0.5); h*=2;                          // the grain runs down the sheet: it needs its pixels across
   g.fillStyle="#c2c7ca";g.fillRect(0,0,w,h);
   /* the tone of the sheet drifts across its width — soft, wrapped, and far
      broader than any one grain line. There used to be two dozen round
@@ -272,7 +296,7 @@ const texLeafWear=makeCanvas(256,640,(g,w,h)=>{
   for(let i=0;i<26;i++){                          // hands, at the edge people push
     const y=h*(0.40+Math.random()*0.26), x=Math.pow(Math.random(),1.8)*w*0.34;
     soft(x,y,6+Math.random()*16,10+Math.random()*20,(Math.random()-0.5)*0.6,
-      `rgba(62,58,50,${0.06+Math.random()*0.10})`);
+      `rgba(62,58,50,${0.035+Math.random()*0.055})`);
   }
   for(let k=0;k<2;k++){                           // a cloth dragged across, once
     const y0=h*(0.25+Math.random()*0.4);
@@ -327,7 +351,7 @@ const texExitFace=makeCanvas(384,144,(g,w,h)=>{
   dead.addColorStop(0,"rgba(0,0,0,0.30)");dead.addColorStop(0.5,"rgba(0,0,0,0)");dead.addColorStop(1,"rgba(0,0,0,0.40)");
   g.fillStyle=dead;g.fillRect(0,0,w,h);
 });
-const texExitGlow=makeSpillTexture(0.62,0.5,0.0);
+const texExitGlow=makeSpillTexture(0.55,0.42,1.0);     // no dark core: from below you see the wall behind the housing
 /* the cab floor: studded rubber, the floor every service car in the world
    stands on. The studs are the one regular pattern allowed down here — they
    are moulded, and this is a cab, not the carpet — and the map doubles as
@@ -354,7 +378,7 @@ const texElevFloor=makeCanvas(512,512,(g,w,h)=>{
     wrap((ox,oy)=>{
       const X=x+ox, Y=y+oy; if(X<-P||X>w+P||Y<-P||Y>h+P) return;
       const gr=g.createRadialGradient(X-2,Y-2,1,X,Y,P*0.36);
-      gr.addColorStop(0,"rgba(122,126,132,0.9)");gr.addColorStop(0.7,"rgba(70,73,78,0.9)");
+      gr.addColorStop(0,"rgba(74,77,82,0.9)");gr.addColorStop(0.7,"rgba(54,56,60,0.9)");
       gr.addColorStop(0.86,"rgba(18,19,22,0.8)");gr.addColorStop(1,"rgba(18,19,22,0)");
       g.fillStyle=gr;g.beginPath();g.arc(X,Y,P*0.36,0,7);g.fill();
     });
@@ -381,8 +405,14 @@ texElevFloor.anisotropy=4;
    shows through and the legend reads as cut into it rather than stuck on. */
 const engrave=(g,txt,x,y,font,al)=>{
   g.font=font; g.textAlign=al||"center";
-  g.fillStyle="rgba(26,28,30,0.82)"; g.fillText(txt,x,y);
   g.fillStyle="rgba(242,248,250,0.42)"; g.fillText(txt,x,y+1);
+  g.fillStyle="rgba(12,13,14,0.94)"; g.fillText(txt,x,y);
+};
+/* the same cut filled with white paint: a dark cut in dark enamel is nothing */
+const engraveLit=(g,txt,x,y,font)=>{
+  g.font=font; g.textAlign="center";
+  g.fillStyle="rgba(8,10,10,0.7)"; g.fillText(txt,x,y-1);
+  g.fillStyle="rgba(222,220,204,0.88)"; g.fillText(txt,x,y);
 };
 /* the car operating panel. Its layout is a shared table — the canvas and
    the button meshes both read COP, so a numeral can never drift off the
@@ -395,8 +425,8 @@ const engrave=(g,txt,x,y,font,al)=>{
 export const COP={y0:1.06, h:0.92, z0:-0.70, w:0.26,
                   btnU:0.31, lblU:0.63, btnY:[1.78,1.65,1.52,1.39],
                   dcY:1.26, alarmY:1.18};
-const texCOP=makeCanvas(128,448,(g,w,h)=>{
-  g.clearRect(0,0,w,h);
+const texCOP=makeCanvas(256,896,(g,w,h)=>{
+  g.clearRect(0,0,w,h); g.scale(2,2); w/=2; h/=2;
   /* u runs along +z (toward the doors), v is height. Anything that has to
      line up with a BUTTON is placed through CY() off the same table the
      button meshes read; the loose copy at the foot of the plate is placed
@@ -425,8 +455,8 @@ const texCOP=makeCanvas(128,448,(g,w,h)=>{
   engrave(g,"DO NOT USE THIS LIFT",CX(0.5),441,"7px Courier New");
 });
 /* the capacity plate, screwed to the back wall where nobody reads it */
-const texCapPlate=makeCanvas(192,88,(g,w,h)=>{
-  g.clearRect(0,0,w,h);
+const texCapPlate=makeCanvas(384,176,(g,w,h)=>{
+  g.clearRect(0,0,w,h); g.scale(2,2); w/=2; h/=2;
   g.textBaseline="middle";
   engrave(g,"CAPACITY",w/2,16,"bold 13px Courier New");
   engrave(g,"1000 LB · 13 PERSONS",w/2,34,"9px Courier New");
@@ -458,69 +488,171 @@ ELEV.TRAVEL=Math.min(ELEV.OPEN_W/2, CELL/2-ELEV.LEAF_W);
 export const HALL={x:ELEV.OPEN_W/2+0.28, y:1.16, w:0.19, h:0.33,
                    cw:96, ch:168, upC:50, dnC:104};
 const hallY=cy=>HALL.y+HALL.h/2-(cy/HALL.ch)*HALL.h;
-const texHallFace=makeCanvas(HALL.cw,HALL.ch,(g,w,h)=>{
-  g.clearRect(0,0,w,h);
+const texHallFace=makeCanvas(HALL.cw*2,HALL.ch*2,(g,w,h)=>{
+  g.clearRect(0,0,w,h); g.scale(2,2); w/=2; h/=2;
   g.textBaseline="middle";
   engrave(g,"▲",68,HALL.upC,"bold 22px Courier New");
   engrave(g,"▼",68,HALL.dnC,"bold 22px Courier New");
   engrave(g,"PRESS ONCE",w/2,148,"7px Courier New");
 });
-/* the floor designation on the jamb — the only place this level is named */
-const texJambNum=makeCanvas(80,120,(g,w,h)=>{
-  g.clearRect(0,0,w,h);
-  g.textBaseline="middle";
-  engrave(g,"0",w/2,52,"bold 46px Courier New");
-  engrave(g,"LEVEL",w/2,92,"bold 10px Courier New");
+/* the floor designation on the jamb — the only place this level is named:
+   white on a black enamel field, which is what a jamb plate is for */
+const texJambNum=makeCanvas(160,240,(g,w,h)=>{
+  g.clearRect(0,0,w,h); g.scale(2,2); w/=2; h/=2;
+  g.fillStyle="#0d0e10";g.beginPath();
+  g.moveTo(8,2);g.lineTo(w-8,2);g.quadraticCurveTo(w-2,2,w-2,8);g.lineTo(w-2,h-8);g.quadraticCurveTo(w-2,h-2,w-8,h-2);
+  g.lineTo(8,h-2);g.quadraticCurveTo(2,h-2,2,h-8);g.lineTo(2,8);g.quadraticCurveTo(2,2,8,2);g.fill();
+  g.textBaseline="middle";g.textAlign="center";g.fillStyle="#cfcbbb";
+  g.font="bold 58px Arial Narrow, Arial";g.fillText("0",w/2,50);
+  g.font="bold 13px Arial Narrow, Arial";g.fillText("LEVEL",w/2,94);
+  for(let i=0;i<60;i++){                              // thumbed and scoured
+    g.fillStyle=`rgba(13,14,16,${0.10+Math.random()*0.3})`;
+    g.fillRect(Math.random()*w,Math.random()*h,1+Math.random()*5,0.6);
+  }
 });
-/* a screw cap is RIBBED — sixty ridges round it, which is the whole read at
-   arm's length; flat black plastic is a rubber stopper */
-const texCapRibs=makeCanvas(128,16,(g,w,h)=>{
-  for(let x=0;x<w;x+=2){ g.fillStyle=(x/2)%2? "#6a6a6e":"#e6e6ea"; g.fillRect(x,0,2,h); }
+/* the cab's diffuser, and in the strip under it the lens of a push button
+   (LAMP_UV). Both MULTIPLY a colour the cutscenes write, so both stay bright
+   on average. */
+const texLamps=makeCanvas(256,192,(g,w,h)=>{
+  const H=128;
+  g.fillStyle="#4c4c4c";g.fillRect(0,H,w,h-H);
+  const ln=g.createRadialGradient(32,H+30,2,32,H+32,31);
+  ln.addColorStop(0,"#ffffff");ln.addColorStop(0.55,"#dedede");ln.addColorStop(0.84,"#9a9a9a");ln.addColorStop(1,"#4c4c4c");
+  g.fillStyle=ln;g.fillRect(0,H,64,64);
+  g.save();g.beginPath();g.rect(0,0,w,H);g.clip();
+  g.fillStyle="#cfcabd";g.fillRect(0,0,w,H);
+  for(const y of[0.29,0.71]){                         // the two lamps behind the sheet
+    const gr=g.createLinearGradient(0,(y-0.24)*H,0,(y+0.24)*H);
+    gr.addColorStop(0,"rgba(255,255,255,0)");gr.addColorStop(0.5,"rgba(255,255,255,0.95)");gr.addColorStop(1,"rgba(255,255,255,0)");
+    g.fillStyle=gr;g.fillRect(0,(y-0.24)*H,w,0.48*H);
+  }
+  for(const[x0,x1]of[[0,0.13*w],[w,0.87*w]]){          // which stop short of its ends
+    const gr=g.createLinearGradient(x0,0,x1,0);
+    gr.addColorStop(0,"rgba(70,56,34,0.62)");gr.addColorStop(1,"rgba(70,56,34,0)");
+    g.fillStyle=gr;g.fillRect(0,0,w,H);
+  }
+  for(const[y0,y1]of[[0,0.12*H],[H,0.88*H]]){          // dust banked against the frame
+    const gr=g.createLinearGradient(0,y0,0,y1);
+    gr.addColorStop(0,"rgba(66,52,30,0.5)");gr.addColorStop(1,"rgba(66,52,30,0)");
+    g.fillStyle=gr;g.fillRect(0,0,w,H);
+  }
+  g.restore();
 });
-markShared(texAlmond,texFuseFace,texCeramic,texPanel,texPlate,texCard,texCapRibs,envMetal,
+texLamps.generateMipmaps=false; texLamps.minFilter=THREE.LinearFilter;   // two pictures on one sheet would bleed down a mip chain
+const LAMP_UV={panel:[0,1/3,1,1], lens:[0,0,0.25,1/3]};
+const lampUV=(geo,[u0,v0,u1,v1])=>{ const U=geo.attributes.uv;
+  for(let i=0;i<U.count;i++) U.setXY(i,u0+U.getX(i)*(u1-u0),v0+U.getY(i)*(v1-v0)); return geo; };
+markShared(texAlmond,texFuseFace,texCeramic,texPanel,texPlate,texCard,texLamps,envMetal,
            texElevSteel,texElevFloor,texCOP,texCapPlate,texHallFace,texJambNum);
-const glassMat=new THREE.MeshPhongMaterial({color:0xd6e4ea, transparent:true, opacity:0.40,
-  specular:0xffffff, shininess:96, side:THREE.DoubleSide,
-  envMap:envMetal, combine:THREE.MixOperation, reflectivity:0.14});
+/* Glass is clear face-on and turns to a bright line where the wall curves away
+   from you: that rim is the bottle. One flat opacity is a grey bag. */
+function glassCompile(s){
+  s.fragmentShader=s.fragmentShader.replace("gl_FragColor = vec4( outgoingLight, diffuseColor.a );",
+    `float rim = pow( 1.0 - abs( dot( normal, normalize( vViewPosition ) ) ), 2.2 );
+	float glint = max( reflectedLight.directSpecular.r, reflectedLight.directSpecular.g );
+	gl_FragColor = vec4( outgoingLight * ( 0.7 + 1.1 * rim ), clamp( diffuseColor.a + 0.62 * rim + glint, 0.0, 1.0 ) );`);
+}
+const glassMat=new THREE.MeshPhongMaterial({color:0xc4d6cc, transparent:true, opacity:0.12,
+  specular:0xffffff, shininess:120, side:THREE.DoubleSide, depthWrite:false,
+  envMap:envMetal, combine:THREE.MixOperation, reflectivity:0.2});
+glassMat.onBeforeCompile=glassCompile;
 const almondMat=new THREE.MeshPhongMaterial({color:0xeadfbe, emissive:0x1a1610,
   specular:0x9a9280, shininess:34});
-const capMat=new THREE.MeshPhongMaterial({color:0x2b2b2d, specular:0x4a4a4e, shininess:44,
-  bumpMap:texCapRibs, bumpScale:0.004});
-const labelMat=new THREE.MeshPhongMaterial({map:texAlmond, specular:0x1a1814, shininess:8,
-  side:THREE.DoubleSide});
-const brassMat=new THREE.MeshPhongMaterial({color:0xb59a52, specular:0xe4d49a, shininess:82,
-  envMap:envMetal, combine:THREE.MultiplyOperation, reflectivity:0.7});
-const ceramicMat=new THREE.MeshPhongMaterial({map:texCeramic, specular:0x3a382e, shininess:26});
+const capMat=new THREE.MeshPhongMaterial({color:0x4a443a, specular:0x6a665c, shininess:38});
+const labelMat=new THREE.MeshPhongMaterial({map:texAlmond, specular:0x1a1814, shininess:8});
+const brassMat=new THREE.MeshPhongMaterial({map:texElevSteel, color:0xe6bd62, specular:0xe4d49a, shininess:60,
+  envMap:envMetal, combine:THREE.MultiplyOperation, reflectivity:0.55});
+const ceramicMat=new THREE.MeshPhongMaterial({map:texCeramic, specular:0x7c786a, shininess:70});
 const fuseFaceMat=new THREE.MeshPhongMaterial({map:texFuseFace, transparent:true,
   specular:0x000000, shininess:1});
 markShared(glassMat,almondMat,capMat,labelMat,brassMat,ceramicMat,fuseFaceMat);
+/* ---- a rounded block, lofted ----
+   Rings of rounded rectangle stacked up y: {y,w,d,r}. Each band between two
+   rings is flat-shaded along the profile and smooth round the corner, so a
+   chamfer is a facet that catches the light on its own; rings may step inward
+   and back down, which is how a pressed frame or a moulded face is made.
+   `uv(x,y,z)` returns the mapping; the default is world scale. */
+function loft(rings,{seg=3,cap0=false,cap1=true,uv=null}={}){
+  const P=[],N=[],U=[],I=[];
+  const ring=q=>{
+    const out=[], r=Math.max(1e-4,Math.min(q.r,q.w/2,q.d/2)), cx=q.w/2-r, cz=q.d/2-r;
+    for(let c=0;c<4;c++) for(let k=0;k<=seg;k++){
+      const a=(c+k/seg)*Math.PI/2, nx=Math.cos(a), nz=Math.sin(a);
+      out.push([(c===0||c===3? cx:-cx)+nx*r, (c<2? cz:-cz)+nz*r, nx, nz]);
+    }
+    return out;
+  };
+  const M=4*(seg+1), R=rings.map(ring);
+  const vert=(x,y,z,nx,ny,nz,s)=>{ P.push(x,y,z); N.push(nx,ny,nz); const t=uv? uv(x,y,z):[s/0.5,y/0.5]; U.push(t[0],t[1]); };
+  for(let j=0;j+1<rings.length;j++){
+    const a=rings[j], b=rings[j+1], dy=b.y-a.y, dO=((b.w-a.w)+(b.d-a.d))/4, L=Math.hypot(dy,dO)||1, v0=P.length/3;
+    let s=0;
+    for(let i=0;i<=M;i++){
+      const p=R[j][i%M], q=R[j+1][i%M];
+      if(i) s+=Math.hypot(p[0]-R[j][i-1][0],p[1]-R[j][i-1][1]);
+      vert(p[0],a.y,p[1],p[2]*dy/L,-dO/L,p[3]*dy/L,s);
+      vert(q[0],b.y,q[1],q[2]*dy/L,-dO/L,q[3]*dy/L,s);
+      if(i<M){ const k=v0+i*2; I.push(k,k+1,k+2, k+2,k+1,k+3); }
+    }
+  }
+  for(const[on,j,up]of[[cap0,0,-1],[cap1,rings.length-1,1]]){
+    if(!on) continue;
+    const v0=P.length/3, y=rings[j].y;
+    for(const p of R[j]) vert(p[0],y,p[1],0,up,0,p[0]);
+    for(let i=1;i<M-1;i++) up>0? I.push(v0,v0+i+1,v0+i) : I.push(v0,v0+i,v0+i+1);
+  }
+  const g=new THREE.BufferGeometry();
+  g.setAttribute("position",new THREE.Float32BufferAttribute(P,3));
+  g.setAttribute("normal",new THREE.Float32BufferAttribute(N,3));
+  g.setAttribute("uv",new THREE.Float32BufferAttribute(U,2));
+  g.setIndex(I);
+  return g;
+}
+/* loft, standing out of a wall: the stack runs along +z */
+const loftZ=(rings,o)=>loft(rings,o).rotateX(Math.PI/2);
+const bakeGeo=geos=>{ const m=mergeStatic(geos.map(g=>new THREE.Mesh(g)),null); geos.forEach(g=>g.dispose()); return markShared(m.geometry); };
+/* what a pickup's three or four draws share across copies and respawns */
+let _bottle=null, _fuse=null;
+/* the soft dark under a pickup: it hovers, and without this nothing says over what */
+const shadeMat=new THREE.MeshBasicMaterial({color:0x000000, transparent:true, opacity:0.62, depthWrite:false});
+const shadeGeo=new THREE.PlaneGeometry(1,1).rotateX(-Math.PI/2);
+markShared(shadeMat,shadeGeo);
+function addShade(g,w,d){
+  shadeMat.map=texGlow;
+  const m=new THREE.Mesh(shadeGeo,shadeMat);
+  m.scale.set(w,1,d); m.renderOrder=-1; g.add(m); g.userData.shade=m;
+}
 /* ---- almond water ----
    A bottle is a PROFILE — heel, straight side, shoulder, neck, lip — and
    turning that profile on a lathe is the whole difference between a bottle
    and a tin can, which is what three stacked cylinders read as. It closes at
    radius 0 on the base (an open ring there shows straight through a
    backface-culled shell) and stays open at the lip, where the cap covers it.
-   The liquid is its own inner lathe filled to the shoulder: a transparent
+   The label sits in a panel moulded a hair shallower than the heel and the
+   shoulder, which is what keeps it from being rubbed off a real one.
+   The liquid is its own inner lathe filled into the shoulder: a transparent
    bottle you cannot see a level in is just a solid. */
+function bottleGeos(){
+  const V=p=>p.map(([x,y])=>new THREE.Vector2(x,y));
+  const shell=new THREE.LatheGeometry(V([[0,0.012],[0.05,0.006],[0.066,0],[0.084,0.012],[0.0905,0.036],
+    [0.0905,0.058],[0.0875,0.064],[0.0875,0.224],[0.0905,0.230],[0.0905,0.246],[0.085,0.268],[0.065,0.307],
+    [0.047,0.334],[0.041,0.356],[0.053,0.361],[0.053,0.368],[0.041,0.372]]),26);
+  const fill=new THREE.LatheGeometry(V([[0,0.014],[0.068,0.013],[0.082,0.026],[0.0855,0.046],[0.0845,0.226],[0.0825,0.262],
+    [0.078,0.2725],[0.072,0.268],[0,0.267]]),24);
+  /* the cap: thirty-two flutes round it, a rolled top edge, a tamper band under */
+  const F=32, side=new THREE.CylinderGeometry(0.052,0.0525,0.044,F*2,1,true), SP=side.attributes.position;
+  for(let i=0;i<SP.count;i++){ const k=(i%(F*2+1))%2? 0.955:1; SP.setXYZ(i,SP.getX(i)*k,SP.getY(i)+0.400,SP.getZ(i)*k); }
+  const fl=side.toNonIndexed(); fl.computeVertexNormals(); side.dispose();
+  const top=new THREE.LatheGeometry(V([[0.0505,0.4215],[0.0505,0.4275],[0.0475,0.432],[0.041,0.4325],[0,0.4315]]),24);
+  const band=new THREE.LatheGeometry(V([[0.047,0.3735],[0.052,0.3735],[0.052,0.3785]]),24);
+  const label=markShared(new THREE.CylinderGeometry(0.0888,0.0888,0.148,30,1,true).translate(0,0.144,0));
+  return {shell:markShared(shell), fill:markShared(fill), cap:bakeGeo([fl,top,band]), label};
+}
 function makeBottle(){
-  const g=new THREE.Group();
-  const V=(x,y)=>new THREE.Vector2(x,y);
-  const shell=[V(0,0),V(0.055,0),V(0.078,0.011),V(0.088,0.032),V(0.09,0.055),
-               V(0.09,0.235),V(0.088,0.262),V(0.072,0.30),V(0.05,0.331),
-               V(0.041,0.352),V(0.041,0.393),V(0.047,0.402),V(0.047,0.414)];
-  const body=new THREE.Mesh(new THREE.LatheGeometry(shell,22),glassMat);
-  g.add(body);
-  const fill=[V(0,0.008),V(0.05,0.008),V(0.072,0.018),V(0.082,0.036),V(0.084,0.056),
-              V(0.084,0.239),V(0,0.243)];          // filled to just under the shoulder
-  g.add(new THREE.Mesh(new THREE.LatheGeometry(fill,22),almondMat));
-  /* the cap: a ribbed screw closure over a tamper ring */
-  const cap=new THREE.Mesh(new THREE.CylinderGeometry(0.052,0.052,0.062,18),capMat);
-  cap.position.y=0.408; g.add(cap);
-  const ring=new THREE.Mesh(new THREE.CylinderGeometry(0.05,0.05,0.011,18),capMat);
-  ring.position.y=0.370; g.add(ring);
-  const label=new THREE.Mesh(
-    new THREE.CylinderGeometry(0.0915,0.0915,0.145,26,1,true),labelMat);
-  label.position.y=0.145; g.add(label);
+  const g=new THREE.Group(), G=_bottle||(_bottle=bottleGeos());
+  g.add(new THREE.Mesh(G.shell,glassMat),new THREE.Mesh(G.fill,almondMat),
+        new THREE.Mesh(G.cap,capMat),new THREE.Mesh(G.label,labelMat));
+  addShade(g,0.52,0.52);
   g.scale.setScalar(1.2);
   g.userData.animated=true;                 // idle-spins in updateProps — keep its matrix live
   return g;
@@ -530,26 +662,38 @@ function makeBottle(){
    pegs. Its origin stays at the base and its overall height stays ~0.3: the
    breaker cutscene flies this exact group from (0,−0.25,0.55) to (0,−0.055,
    0.08) and expects it to land inside the slot. */
-function makeFuse(){
-  const g=new THREE.Group();
-  const b=new THREE.Mesh(new THREE.BoxGeometry(0.22,0.3,0.115),ceramicMat);
-  b.position.y=0.15; g.add(b);
-  for(const sy of[0.038,0.262]){                   // the ferrule bands
-    const f=new THREE.Mesh(new THREE.BoxGeometry(0.228,0.03,0.122),brassMat);
-    f.position.y=sy; g.add(f);
+function fuseGeos(){
+  const W=0.216, D=0.111, R=0.017;
+  const ring=(y,o,r)=>({y,w:W+o*2,d:D+o*2,r:(r||R)+o});
+  const uvC=(x,y,z)=>[(x+z)/0.25,y/0.25];
+  /* glazed porcelain: a chamfered foot, a bead either side of the printed
+     face, a shouldered top — rounded everywhere, because it was cast */
+  const body=loft([ring(0,-0.009),ring(0.004,-0.003),ring(0.010,0),ring(0.060,0),ring(0.0615,0.0035),ring(0.0655,0.0035),ring(0.067,0),
+                   ring(0.233,0),ring(0.2345,0.0035),ring(0.2385,0.0035),ring(0.240,0),ring(0.288,0),ring(0.296,-0.004),ring(0.300,-0.011)],
+                  {seg:3,cap0:true,uv:uvC});
+  const brass=[];
+  for(const y of[0.022,0.246])                         // ferrules, rolled over at both edges
+    brass.push(loft([ring(y,0),ring(y+0.0015,0.0045),ring(y+0.005,0.0062),ring(y+0.027,0.0062),ring(y+0.0305,0.0045),ring(y+0.032,0)],{seg:3,cap1:false}));
+  /* blades: FLAT, and that is the whole tell that this is a contact and not a
+     peg. Nipped at the corners to find the jaws, drilled for the drawbar. */
+  for(const sx of[-0.062,0.062]){
+    const sh=new THREE.Shape(), X=0.024, T=0.4005, c=0.010, y0=0.29;
+    sh.moveTo(-X,y0);sh.lineTo(X,y0);sh.lineTo(X,T-c);sh.lineTo(X-c,T);sh.lineTo(-X+c,T);sh.lineTo(-X,T-c);
+    const hole=new THREE.Path(); hole.absarc(0,0.372,0.0085,0,Math.PI*2,true); sh.holes.push(hole);
+    const b=new THREE.ExtrudeGeometry(sh,{depth:0.010,bevelEnabled:true,bevelThickness:0.002,bevelSize:0.002,bevelSegments:1,curveSegments:5});
+    const U=b.attributes.uv, P=b.attributes.position;
+    for(let i=0;i<U.count;i++) U.setXY(i,P.getX(i)/0.5,P.getY(i)/0.5);
+    brass.push(b.translate(sx,0,-0.005));
+    brass.push(loft([{y:0.2995,w:0.068,d:0.030,r:0.006},{y:0.3025,w:0.066,d:0.028,r:0.006}],{seg:1}).translate(sx,0,0));
   }
   /* the printed face, on both sides the way a real one is stamped */
-  for(const sz of[-1,1]){
-    const face=new THREE.Mesh(new THREE.PlaneGeometry(0.15,0.19),fuseFaceMat);
-    face.position.set(0,0.155,sz*0.0585); face.rotation.y=sz>0?0:Math.PI;
-    g.add(face);
-  }
-  /* blades: FLAT, and that is the whole tell that this is a contact and not a
-     peg. They stand proud so the breaker's clips have something to grip. */
-  for(const sx of[-0.062,0.062]){
-    const blade=new THREE.Mesh(new THREE.BoxGeometry(0.052,0.115,0.014),brassMat);
-    blade.position.set(sx,0.345,0); g.add(blade);
-  }
+  const face=[1,-1].map(s=>{ const p=new THREE.PlaneGeometry(0.134,0.162); if(s<0) p.rotateY(Math.PI); return p.translate(0,0.150,s*(D/2+0.0008)); });
+  return {body:markShared(body), brass:bakeGeo(brass), face:bakeGeo(face)};
+}
+function makeFuse(loose){
+  const g=new THREE.Group(), G=_fuse||(_fuse=fuseGeos());
+  g.add(new THREE.Mesh(G.body,ceramicMat),new THREE.Mesh(G.brass,brassMat),new THREE.Mesh(G.face,fuseFaceMat));
+  if(loose) addShade(g,0.62,0.42);
   g.scale.setScalar(1.2);
   g.userData.animated=true;                 // idle-spins as a pickup / driven inside the breaker
   return g;
@@ -636,15 +780,16 @@ const texBand=makeCanvas(512,160,(g,w,h)=>{
   g.clearRect(0,0,w,h);
   g.textBaseline="middle";
   const CX=x=>(x+BAND.w/2)/BAND.w*w, CY=y=>(BAND.y+BAND.h/2-y)/BAND.h*h;
-  engrave(g,"FAULT",CX(BAND.redX),CY(BAND.lampY-0.052),"bold 12px Courier New");
-  engrave(g,"MAINS",CX(BAND.grnX),CY(BAND.lampY-0.052),"bold 12px Courier New");
-  engrave(g,"DB-0",CX(0.2),CY(0.718),"bold 15px Courier New");
-  engrave(g,"MAIN DISTRIBUTION · LEVEL 0",CX(0.2),CY(0.492),"9px Courier New");
-  engrave(g,"SUPPLY",CX(BAND.meterX),CY(0.492),"9px Courier New");
+  engraveLit(g,"FAULT",CX(BAND.redX),CY(BAND.lampY-0.052),"bold 12px Courier New");
+  engraveLit(g,"MAINS",CX(BAND.grnX),CY(BAND.lampY-0.052),"bold 12px Courier New");
+  engraveLit(g,"DB-0",CX(0.2),CY(0.718),"bold 15px Courier New");
+  engraveLit(g,"MAIN DISTRIBUTION · LEVEL 0",CX(0.2),CY(0.492),"9px Courier New");
+  engraveLit(g,"SUPPLY",CX(BAND.meterX),CY(0.492),"9px Courier New");
 });
 /* the dead-front: light grey paint, handled around the fuse holder, and the
    circuit numbers on paper strips beside each column */
 const DEAD={w:0.66,y0:-0.66,y1:0.44, colX:0.215, rowY0:0.34, pitch:0.1, rows:8};
+const STICKER={x:24,y:28,w:44,h:22};                              // canvas px, under breaker 1
 const texDead=makeCanvas(256,420,(g,w,h)=>{
   g.fillStyle="#a2a59c";g.fillRect(0,0,w,h);
   for(let i=0;i<5000;i++){
@@ -670,9 +815,15 @@ const texDead=makeCanvas(256,420,(g,w,h)=>{
     g.fillStyle="#26241c";g.font="bold 9px Courier New";
     for(let i=0;i<DEAD.rows;i++) g.fillText(String(i*2+(s<0?1:2)),x,CY(DEAD.rowY0-i*DEAD.pitch));
   }
+  /* the breakers' stickers, printed where the first breaker hides the paint (STICKER) */
+  { const x=STICKER.x,y=STICKER.y;
+    g.fillStyle="#c9c3ae";g.fillRect(x-2,y-2,48,26);
+    g.fillStyle="#7d2a20";g.fillRect(x-2,y-2,11,26);
+    g.fillStyle="rgba(40,38,32,0.75)";
+    for(const[dy,l]of[[4,22],[10,28],[16,17]]) g.fillRect(x+13,y+dy,l,2); }
   g.fillStyle="rgba(38,36,28,0.7)";g.font="bold 8px Courier New";
   g.fillText("NEUTRAL",CX(0),CY(-0.585));
-  g.fillText("MAIN FUSE",CX(0),CY(0.265));
+  g.fillText("MAIN",CX(0),CY(0.285));g.fillText("FUSE",CX(0),CY(0.262));   // between the straps
 });
 /* ON / OFF, on the side of the switch housing */
 const texSwPlate=makeCanvas(80,224,(g,w,h)=>{
@@ -777,16 +928,16 @@ function makeBreaker(p,facing){
      reads everything it drives off userData (see startBreakerCine). */
   const WZ=-0.15, FZ=0.10;                                   // wall face, cabinet front
   const g=new THREE.Group();
-  const steel=new THREE.MeshPhongMaterial({map:texPanel, specular:0x2c3336, shininess:26});
+  const steel=new THREE.MeshPhongMaterial({map:texPanel, bumpMap:texPanel, bumpScale:0.0012, specular:0x252b2d, shininess:20});
   const inner=new THREE.MeshPhongMaterial({map:texGalv, color:0x6c7072, specular:0x2a2c2e, shininess:20});
   const deadMat=new THREE.MeshPhongMaterial({map:texDead, specular:0x2a2a26, shininess:14});
-  const black=new THREE.MeshPhongMaterial({color:0x17191b, specular:0x3a3e42, shininess:34});
+  const black=new THREE.MeshPhongMaterial({color:0x26292c, specular:0x565a5e, shininess:40});
   const bright=new THREE.MeshPhongMaterial({color:0x9aa2a8, specular:0x5c6468, shininess:52,
     envMap:envMetal, combine:THREE.MultiplyOperation, reflectivity:0.6});
   const copper=new THREE.MeshPhongMaterial({color:0x7c4c30, specular:0x5a3c28, shininess:34,
     envMap:envMetal, combine:THREE.MultiplyOperation, reflectivity:0.4});
-  const bakelite=new THREE.MeshPhongMaterial({color:0x2b1e17, specular:0x3a302a, shininess:40});
-  const redPaint=new THREE.MeshPhongMaterial({color:0x7a241c, specular:0x4a2a26, shininess:30});
+  const bakelite=new THREE.MeshPhongMaterial({color:0x4a2f20, specular:0x6a5646, shininess:52});
+  const redPaint=new THREE.MeshPhongMaterial({color:0x96281d, specular:0x6a443e, shininess:44});
   /* static parts go into per-(group, material) buckets and merge */
   const B=new Map();
   const put=(target,mat,geo,x,y,z,rx,ry,rz)=>{
@@ -817,6 +968,7 @@ function makeBreaker(p,facing){
     return put(t,mat,geo,x,y,z,0,ry||0,0);
   };
   /* ---------- the cabinet ---------- */
+  const fit=(w,h)=>({uv:(x,y,z)=>[x/w+0.5,0.5-z/h]});                      // a loftZ part wearing its canvas once across
   const CW=0.9, CH=1.5, CD=FZ-WZ, CZ=(FZ+WZ)/2;
   box(g,steel,CW,CH,0.012,0,0,WZ+0.006);                                  // back
   for(const s of[-1,1]) box(g,steel,0.014,CH,CD,s*(CW/2-0.007),0,CZ);     // sides
@@ -824,6 +976,10 @@ function makeBreaker(p,facing){
   box(g,inner,CW-0.03,CH-0.03,0.004,0,0,WZ+0.014);                         // the galvanised pan inside
   for(const s of[-1,1]) box(g,steel,0.03,1.21,0.02,s*0.435,-0.13,FZ-0.01); // the lips the door closes on
   box(g,steel,CW,0.03,0.02,0,-0.735,FZ-0.01);
+  for(const sx of[-1,1])for(const sy of[-1,1]){                            // the ears it hangs by
+    put(g,steel,loftZ([{y:0,w:0.07,d:0.05,r:0.012},{y:0.004,w:0.07,d:0.05,r:0.012},{y:0.005,w:0.068,d:0.048,r:0.012}],{seg:2}),sx*(CW/2+0.018),sy*0.62,WZ);
+    cyl(g,bright,0.009,0.008,sx*(CW/2+0.034),sy*0.62,WZ+0.008,Math.PI/2,0,0,6);
+  }
   /* the instrument band */
   plate(g,steel,BAND.w,BAND.h,0.02,0.012,0,BAND.y,FZ);
   for(const sx of[-1,1])for(const sy of[-1,1])
@@ -834,7 +990,7 @@ function makeBreaker(p,facing){
   /* the supply voltmeter: a case, a rim, the dial, the needle, the glass */
   const MX=BAND.meterX, MY=BAND.y+0.005;
   cyl(g,black,0.09,0.016,MX,MY,FZ+0.028,Math.PI/2,0,0,28);
-  put(g,bright,new THREE.TorusGeometry(0.081,0.008,8,32),MX,MY,FZ+0.036);
+  put(g,bright,new THREE.TorusGeometry(0.081,0.008,6,28),MX,MY,FZ+0.036);
   const dial=new THREE.Mesh(new THREE.CircleGeometry(0.076,40),
     new THREE.MeshPhongMaterial({map:texMeter, specular:0x222018, shininess:10}));
   dial.position.set(MX,MY,FZ+0.0365); g.add(dial);
@@ -853,8 +1009,8 @@ function makeBreaker(p,facing){
   /* the pilot lamps: a lens you can see is dark when it is dark, and a glow
      round it when it is lit */
   const lamp=(x,on,off)=>{
-    put(g,bright,new THREE.TorusGeometry(0.026,0.007,8,24),x,BAND.lampY,FZ+0.024);
-    const lens=new THREE.Mesh(new THREE.SphereGeometry(0.02,14,10),new THREE.MeshBasicMaterial({color:off}));
+    put(g,bright,new THREE.TorusGeometry(0.026,0.007,6,20),x,BAND.lampY,FZ+0.024);
+    const lens=new THREE.Mesh(new THREE.SphereGeometry(0.02,10,6),new THREE.MeshBasicMaterial({color:off}));
     lens.position.set(x,BAND.lampY,FZ+0.024); lens.scale.z=0.6; g.add(lens);
     const dome=new THREE.Mesh(new THREE.SphereGeometry(0.023,14,10),
       new THREE.MeshPhongMaterial({color:0x000000, transparent:true, opacity:0.3,
@@ -872,21 +1028,32 @@ function makeBreaker(p,facing){
   const DZ=-0.07;                                                          // the dead-front's face
   plate(g,deadMat,DEAD.w,DEAD.y1-DEAD.y0,0.008,0.01,0,(DEAD.y0+DEAD.y1)/2,DZ-0.008);
   const rowY=i=>DEAD.rowY0-i*DEAD.pitch;
+  const toggleMat=new THREE.MeshPhongMaterial({color:0x8d8878, specular:0x5a5a54, shininess:36});
   const trips=[], tripped=new Set([1,4,6,9,10,13,15]), off=new Set([3,12]);
   const TOG_ON=-0.42, TOG_OFF=0.42, TOG_TRIP=0.02;
   for(let i=0;i<DEAD.rows;i++)for(const s of[-1,1]){
     const n=i*2+(s<0?0:1), x=s*DEAD.colX, y=rowY(i);
-    box(g,black,0.13,0.085,0.05,x,y,DZ+0.018);
-    box(g,black,0.05,0.03,0.012,x,y,DZ+0.049);                             // the handle's collar
-    const piv=new THREE.Group(); piv.position.set(x,y,DZ+0.055); g.add(piv);
-    const tog=new THREE.Mesh(new THREE.BoxGeometry(0.03,0.022,0.032),black);
-    tog.position.z=0.012; piv.add(tog);
-    piv.rotation.x= tripped.has(n)? TOG_TRIP : off.has(n)? TOG_OFF : TOG_ON;
+    /* a moulded case: a shouldered body, the nose the handle works in, and
+       the terminal screw at its outer end */
+    put(g,black,loftZ([{y:0,w:0.13,d:0.086,r:0.004},{y:0.030,w:0.13,d:0.086,r:0.004},{y:0.033,w:0.125,d:0.081,r:0.004}],{seg:1}),x,y,DZ);
+    put(g,black,loftZ([{y:0.032,w:0.072,d:0.078,r:0.004},{y:0.043,w:0.068,d:0.074,r:0.004},{y:0.045,w:0.064,d:0.070,r:0.004},
+                       {y:0.045,w:0.036,d:0.044,r:0.003},{y:0.038,w:0.032,d:0.038,r:0.003}],{seg:1}),x-s*0.012,y,DZ);
+    put(g,bright,new THREE.CircleGeometry(0.0075,8),x+s*0.049,y-0.018,DZ+0.0336);
+    const st=new THREE.PlaneGeometry(0.030,0.015), SU=st.attributes.uv;
+    for(let q=0;q<4;q++) SU.setXY(q,(STICKER.x+SU.getX(q)*STICKER.w)/256,1-(STICKER.y+(1-SU.getY(q))*STICKER.h)/420);
+    put(g,deadMat,st.rotateZ(Math.PI/2),x-s*0.052,y,DZ+0.0336);
+    const ang= tripped.has(n)? TOG_TRIP : off.has(n)? TOG_OFF : TOG_ON;
+    const tg=loftZ([{y:-0.004,w:0.030,d:0.023,r:0.003},{y:0.027,w:0.026,d:0.011,r:0.003},{y:0.031,w:0.021,d:0.006,r:0.002}],{seg:1});
+    let piv=null;
+    if(tripped.has(n)){                                                     // only these are ever thrown
+      piv=new THREE.Group(); piv.position.set(x-s*0.012,y,DZ+0.047); piv.rotation.x=ang; g.add(piv);
+      piv.add(new THREE.Mesh(tg,toggleMat));
+    } else put(g,toggleMat,tg,x-s*0.012,y,DZ+0.047,ang,0,0);
     if(tripped.has(n)){
       /* a tripped breaker shows its flag */
       const flag=new THREE.Mesh(new THREE.BoxGeometry(0.018,0.008,0.004),
         new THREE.MeshBasicMaterial({color:0xd25a1c}));
-      flag.position.set(x+s*0.04,y+0.018,DZ+0.0435); g.add(flag);
+      flag.position.set(x+s*0.049,y+0.018,DZ+0.0345); g.add(flag);
       trips.push({piv,flag,x});
     }
   }
@@ -894,27 +1061,28 @@ function makeBreaker(p,facing){
      fed by two copper straps off the main lugs */
   const SOCK={y:0.16,h:0.11,z:0.0};
   box(g,black,0.25,0.012,0.12,0,SOCK.y+SOCK.h/2+0.006,SOCK.z-0.005);
-  box(g,bakelite,0.26,SOCK.h,0.1,0,SOCK.y,SOCK.z);
-  box(g,bakelite,0.23,0.08,0.006,0,SOCK.y,SOCK.z+0.052);                  // its moulded face
-  for(const sx of[-0.09,0.09]) cyl(g,copper,0.008,0.006,sx,SOCK.y,SOCK.z+0.057,Math.PI/2,0,0,10);
+  put(g,bakelite,loftZ([{y:-0.05,w:0.26,d:SOCK.h,r:0.008},{y:0.044,w:0.26,d:SOCK.h,r:0.008},{y:0.050,w:0.248,d:SOCK.h-0.012,r:0.008},
+    {y:0.050,w:0.216,d:SOCK.h-0.034,r:0.008},{y:0.045,w:0.208,d:SOCK.h-0.042,r:0.008}]),0,SOCK.y,SOCK.z);   // its face moulded in
+  for(let k=-2;k<=2;k++) box(g,bakelite,0.012,SOCK.h-0.05,0.006,k*0.022,SOCK.y,SOCK.z+0.0465);              // and ribbed for a grip
+  for(const sx of[-0.082,0.082]) cyl(g,copper,0.010,0.006,sx,SOCK.y,SOCK.z+0.048,Math.PI/2,0,0,12);
   for(const sx of[-0.062,0.062]){
     box(g,copper,0.06,0.004,0.03,sx,SOCK.y-SOCK.h/2-0.001,SOCK.z);        // the jaw's mouth
     box(g,copper,0.028,0.13,0.004,sx,0.295,-0.04);                         // the strap up to the lugs
   }
-  box(g,bakelite,0.24,0.07,0.05,0,0.38,-0.045);                            // main lugs
+  put(g,bakelite,loftZ([{y:0,w:0.24,d:0.07,r:0.006},{y:0.046,w:0.24,d:0.07,r:0.006},{y:0.050,w:0.232,d:0.062,r:0.006}]),0,0.38,-0.07);   // main lugs
   for(const sx of[-0.07,0,0.07]){
     cyl(g,bright,0.011,0.012,sx,0.38,-0.014,Math.PI/2,0,0,6);
     cyl(g,black,0.012,0.12,sx,0.46,-0.05,0,0,0,10);                        // the feed, down from the conduit
   }
   box(g,copper,0.5,0.02,0.016,0,-0.52,-0.052);                             // neutral bar
-  for(let k=0;k<9;k++) cyl(g,bright,0.0055,0.008,-0.2+k*0.05,-0.52,-0.041,Math.PI/2,0,0,8);
+  for(let k=0;k<9;k++) put(g,bright,new THREE.CircleGeometry(0.0055,8),-0.2+k*0.05,-0.52,-0.0435);
   for(const sx of[-0.27,0.27]) box(g,black,0.03,0.04,0.03,sx,-0.52,-0.06);
   /* the wiring: one conductor off each breaker out into the side gutter and
      up to the top, and the white neutrals down into the bar */
   const wireMats=[0x141414,0x6e1a14,0xb8b3a2,0x22325a].map(c=>
     new THREE.MeshPhongMaterial({color:c, specular:0x3a3a3a, shininess:40}));
   const wire=(mat,pts)=>put(g,mat,new THREE.TubeGeometry(
-    new THREE.CatmullRomCurve3(pts.map(q=>new THREE.Vector3(q[0],q[1],q[2]))),20,0.0045,5,false));
+    new THREE.CatmullRomCurve3(pts.map(q=>new THREE.Vector3(q[0],q[1],q[2]))),14,0.0045,4,false));
   for(let i=0;i<DEAD.rows;i++)for(const s of[-1,1]){
     const y=rowY(i), j=(Math.random()-0.5)*0.02, zj=-0.1-Math.random()*0.03;
     wire(wireMats[(i+(s>0?1:0))%2===0?0:(Math.random()<0.5?1:3)],
@@ -933,10 +1101,17 @@ function makeBreaker(p,facing){
   swPlate.position.set(SWX+0.0185,SWY,-0.08); swPlate.rotation.y=Math.PI/2; g.add(swPlate);
   cyl(g,bright,0.034,0.04,SWX+0.036,SWY,SWZ+0.03,0,0,Math.PI/2,16);
   const lever=new THREE.Group(); lever.position.set(SWX+0.055,SWY,SWZ+0.03); g.add(lever);
-  const arm=new THREE.Mesh(new THREE.BoxGeometry(0.026,0.27,0.032),redPaint);
-  arm.position.y=0.125; lever.add(arm);
-  const grip=new THREE.Mesh(new THREE.CylinderGeometry(0.021,0.021,0.11,14),black);
-  grip.rotation.z=Math.PI/2; grip.position.set(0.05,0.25,0); lever.add(grip);
+  /* a forged arm, broad at the boss and drawn down to the grip */
+  const armS=new THREE.Shape();
+  armS.absarc(0,0,0.030,Math.PI+0.05,Math.PI*2-0.05,false); armS.lineTo(0.015,0.245);
+  armS.absarc(0,0.25,0.015,0,Math.PI,false); armS.closePath();
+  const armG=new THREE.ExtrudeGeometry(armS,{depth:0.016,bevelEnabled:true,bevelThickness:0.004,bevelSize:0.004,bevelSegments:1,curveSegments:6});
+  const arm=new THREE.Mesh(armG.translate(0,0,-0.008).rotateY(-Math.PI/2),redPaint);
+  lever.add(arm);
+  const gripG=new THREE.LatheGeometry([[0,0],[0.016,0],[0.023,0.005],[0.023,0.010],[0.018,0.015],[0.0185,0.045],[0.021,0.075],[0.0205,0.098],[0.015,0.108],[0,0.111]]
+    .map(([a,b])=>new THREE.Vector2(a,b)),14);
+  const grip=new THREE.Mesh(gripG,black);
+  grip.rotation.z=-Math.PI/2; grip.position.set(0.006,0.25,0); lever.add(grip);
   const LEVER_OFF=Math.PI-0.55, LEVER_ON=0.55;
   lever.rotation.x=LEVER_OFF;
   const tag=new THREE.Group(); tag.position.set(0.085,0.25,0); lever.add(tag);
@@ -981,8 +1156,11 @@ function makeBreaker(p,facing){
   const pivot=new THREE.Group(); pivot.position.set(-0.43,DY,FZ); g.add(pivot);
   const door=new THREE.Group(); door.position.x=0.43; pivot.add(door);
   plate(door,steel,0.86,DH,0.026,0.01,0,0,0);
-  for(const[w,h,x,y]of[[0.672,0.012,0,0.53],[0.672,0.012,0,-0.53],[0.012,1.072,0.33,0],[0.012,1.072,-0.33,0]])
-    box(door,steel,w,h,0.004,x,y,0.028);                                    // the pressed rib
+  /* the pressing: a raised frame rolled round the edge and stepped down into
+     a flat field, so there is a bevel on every side to catch the light */
+  put(door,steel,loftZ([{y:0.024,w:0.856,d:DH-0.004,r:0.012},{y:0.031,w:0.850,d:DH-0.010,r:0.014},{y:0.034,w:0.838,d:DH-0.022,r:0.016},
+    {y:0.034,w:0.722,d:1.044,r:0.020},{y:0.0262,w:0.700,d:1.022,r:0.014}],{cap1:false,seg:4,...fit(0.86,DH)}),0,0,0);
+  for(const sx of[-0.27,0.29]) put(door,steel,loftZ([{y:0,w:0.055,d:0.96,r:0.004},{y:0.012,w:0.032,d:0.94,r:0.004}],{seg:1,...fit(0.86,DH)}),sx,0,-0.003,0,Math.PI,0);   // stiffeners inside
   for(const[w,h,x,y]of[[0.86,0.012,0,DH/2-0.006],[0.86,0.012,0,-DH/2+0.006],[0.012,DH,0.424,0],[0.012,DH,-0.424,0]])
     box(door,steel,w,h,0.014,x,y,-0.007);                                   // its folded returns
   for(let k=0;k<7;k++){                                                    // louvres, hooded
@@ -997,12 +1175,13 @@ function makeBreaker(p,facing){
     new THREE.MeshPhongMaterial({map:texHazard, alphaTest:0.5, specular:0x1c1a14, shininess:8}));
   hazard.position.set(0.05,0.2,0.0275); door.add(hazard);
   for(const y of[-0.45,0,0.45]) cyl(door,bright,0.013,0.1,-0.436,y,0.013,0,0,0,10);   // knuckle hinges
-  box(door,bright,0.06,0.15,0.004,0.38,-0.02,0.028);                        // the latch escutcheon
-  const latch=new THREE.Group(); latch.position.set(0.38,-0.02,0.032); door.add(latch);
+  put(door,bright,loftZ([{y:0.033,w:0.054,d:0.15,r:0.010},{y:0.036,w:0.054,d:0.15,r:0.010},{y:0.038,w:0.050,d:0.146,r:0.009}]),0.382,-0.02,0);   // the latch escutcheon
+  for(const sy of[-1,1]) cyl(door,black,0.004,0.002,0.382,-0.02+sy*0.063,0.039,Math.PI/2,0,0,8);
+  const latch=new THREE.Group(); latch.position.set(0.382,-0.02,0.039); door.add(latch);
   const lh=new THREE.Mesh(new THREE.CylinderGeometry(0.014,0.014,0.012,12),bright);
   lh.rotation.x=Math.PI/2; latch.add(lh);
-  const lt=new THREE.Mesh(new THREE.BoxGeometry(0.018,0.085,0.016),black);
-  lt.position.z=0.012; latch.add(lt);
+  const lt=new THREE.Mesh(loftZ([{y:0.004,w:0.022,d:0.088,r:0.010},{y:0.014,w:0.022,d:0.088,r:0.010},{y:0.020,w:0.015,d:0.080,r:0.007}]),black);
+  latch.add(lt);
   /* inside the door: the directory, where it always is */
   const cardMat=new THREE.MeshPhongMaterial({map:texCard, specular:0x1c1c18, shininess:5});
   const dir=new THREE.Mesh(new THREE.PlaneGeometry(0.26,0.3),cardMat);
@@ -1064,7 +1243,35 @@ const texLinen=makeCanvas(256,256,(g,w,h)=>{
    the door darkens toward its foot where it would mirror the floor and holds
    its light toward the head where it would mirror the ceiling, which is what
    makes stainless read as stainless and not as grey paint with a hotspot */
-const _elevBright=new THREE.MeshPhongMaterial({map:texElevSteel, color:0xbcc2c6,
+/* and every one of them is BRUSHED. A lamp in satin steel is not a round
+   spot: each groove is a little mirror turned about the grain, so the
+   highlight smears out sideways across it and stays tight along it. Blinn's
+   round lobe put a white disc on a door that read as a torch held to it.
+   This is the same lobe stretched (Ward), its energy spread over the wider
+   area, and broken up by the grain itself. */
+function brushCompile(s){
+  s.vertexShader="varying vec3 vGrain;\n"+s.vertexShader.replace("#include <begin_vertex>",
+    `#include <begin_vertex>
+	vGrain = normalMatrix * ( abs( normal.y ) > 0.7 ? vec3( 1.0, 0.0, 0.0 ) : vec3( 0.0, 1.0, 0.0 ) );`);
+  s.fragmentShader=s.fragmentShader
+    .replace("#include <lights_phong_pars_fragment>",
+`varying vec3 vGrain;
+vec3 brushSpec( const in IncidentLight l, const in GeometricContext g, const in vec3 sc, const in float sh ) {
+	vec3 h = normalize( l.direction + g.viewDir );
+	float nh = max( dot( g.normal, h ), 0.05 );
+	vec3 T = normalize( vGrain - g.normal * dot( vGrain, g.normal ) );
+	float ht = dot( h, T ) / nh, hb = dot( h, cross( g.normal, T ) ) / nh;
+	float d = 0.45 * exp( - 0.30 * sh * ( ht * ht + 0.10 * hb * hb ) ) + 0.36 * exp( - 0.06 * sh * ( ht * ht + 0.16 * hb * hb ) );
+	return sc * ( RECIPROCAL_PI * 0.25 * ( 0.13 * sh + 1.0 ) * d );
+}
+`+THREE.ShaderChunk.lights_phong_pars_fragment.replace("BRDF_Specular_BlinnPhong( directLight","brushSpec( directLight"))
+    .replace("#include <specularmap_fragment>",`#include <specularmap_fragment>
+	specularStrength *= clamp( ( texelColor.g - 0.52 ) * 4.2, 0.35, 1.7 );`)
+    .replace("#include <lights_fragment_end>",`#include <lights_fragment_end>
+	reflectedLight.directSpecular /= 1.0 + 0.5 * reflectedLight.directSpecular;`);   // a lamp a metre off still leaves the grain showing
+}
+const brushed=m=>{ m.onBeforeCompile=brushCompile; return m; };
+const _elevBright=new THREE.MeshPhongMaterial({map:texElevSteel, color:0xc6ccd0,
   specular:0x9aa2a8, shininess:70, bumpMap:texElevSteel, bumpScale:0.0006,
   envMap:envMetal, combine:THREE.MultiplyOperation, reflectivity:0.75});   // doors, jambs, sills, bezels
 const elevLineMat  =new THREE.MeshPhongMaterial({map:texElevSteel, color:0x8b9198,
@@ -1081,7 +1288,6 @@ const elevSmokeMat =new THREE.MeshPhongMaterial({map:texElevSteel, color:0x53595
   specular:0x6e767c, shininess:64,
   envMap:envMetal, combine:THREE.MultiplyOperation, reflectivity:0.6});
 const elevDarkMat  =new THREE.MeshPhongMaterial({color:0x33373b, specular:0x22262a, shininess:26});
-const elevRubberMat=new THREE.MeshPhongMaterial({color:0x141517, specular:0x1e2022, shininess:10});
 const elevAlarmMat =new THREE.MeshPhongMaterial({color:0x6e1a12, specular:0xd05a40, shininess:60});
 const elevVoidMat  =new THREE.MeshBasicMaterial({color:0x050505});   // the hole above the hatch
 const elevFloorMat =new THREE.MeshPhongMaterial({map:texElevFloor, bumpMap:texElevFloor, bumpScale:0.004,
@@ -1097,7 +1303,8 @@ const jambNumMat   =new THREE.MeshPhongMaterial({map:texJambNum, transparent:tru
 /* the black acrylic of the hall lantern's window */
 const elevGlassMat =new THREE.MeshPhongMaterial({color:0x050505, specular:0xb0b0b0, shininess:90});
 markShared(texLeafWear,texHallDigit,texExitFace,texExitGlow,texLinen,elevGlassMat);
-markShared(_elevBright,elevLineMat,elevPanelMat,elevSmokeMat,elevDarkMat,elevRubberMat,
+[_elevBright,elevLineMat,elevPanelMat,elevSmokeMat].forEach(brushed);
+markShared(_elevBright,elevLineMat,elevPanelMat,elevSmokeMat,elevDarkMat,
            elevAlarmMat,elevVoidMat,elevFloorMat,copFaceMat,capPlateMat,hallFaceMat,jambNumMat);
 /* ---- what the doors of the working car reflect: the hall itself ----
    envMetal gives every metal a floor-to-ceiling falloff, which is right for
@@ -1155,8 +1362,8 @@ export function makeElevator(p,facing,opts={}){
   /* the working car's bright steel mixes in the captured hall; the wrecked
      one in THE END keeps the shared envMetal */
   const live=!opts.wrecked;
-  const elevBrightMat=live? Object.assign(_elevBright.clone(),{envMap:reflRT.texture,
-    combine:THREE.MixOperation, reflectivity:0.14}) : _elevBright;
+  const elevBrightMat=live? brushed(Object.assign(_elevBright.clone(),{envMap:reflRT.texture,
+    combine:THREE.MixOperation, reflectivity:0.14})) : _elevBright;       // clone() leaves the shader hook behind
   if(live) g.userData.reflPending=true;
   const wallM=opts.wallMat||new THREE.MeshPhongMaterial({map:texWall, specular:0x0d0c07, shininess:6});
   /* Everything static goes into a per-material bucket and comes out as one
@@ -1219,7 +1426,7 @@ export function makeElevator(p,facing,opts={}){
     sh.quadraticCurveTo(X,Y,X-r,Y);sh.lineTo(-X+r,Y);sh.quadraticCurveTo(-X,Y,-X,Y-r);
     sh.lineTo(-X,-Y+r);sh.quadraticCurveTo(-X,-Y,-X+r,-Y);
     const b=Math.min(0.005,d*0.4);
-    const geo=new THREE.ExtrudeGeometry(sh,{depth:d-b,bevelEnabled:true,bevelThickness:b,bevelSize:b,bevelSegments:3,curveSegments:5});
+    const geo=new THREE.ExtrudeGeometry(sh,{depth:d-b,bevelEnabled:true,bevelThickness:b,bevelSize:b,bevelSegments:2,curveSegments:4});
     const P=geo.attributes.position, U=geo.attributes.uv;
     for(let i=0;i<P.count;i++) U.setXY(i,P.getX(i)/0.5,P.getY(i)/0.5);
     put(mat,geo,x,y,z,0,ry||0,0);
@@ -1281,13 +1488,32 @@ export function makeElevator(p,facing,opts={}){
      so the 65mm margin at the corners and the 125mm gap between boards hold
      at any cab width instead of leaving a bare strip beside the kick posts. */
   const BPW=(2*(IN-0.065)-0.25)/3, BPX=BPW+0.125;
-  for(const px of[-BPX,0,BPX])
+  for(const px of[-BPX,0,BPX]) if(live||px)
     plateR(px===0? elevSmokeMat:elevPanelMat, BPW,PH,0.016,0.02, px,PCY,-DEPTH+0.060);
-  /* the crashed car took the impact through the back panel */
-  if(opts.wrecked)
+  /* the crashed car took the impact through the back panel: the sheet has
+     buckled off its fixings, creased across and curled out at one corner over
+     the dark behind it. Smooth-shaded over sharp ridges: sheet steel bends in
+     long curves between its creases, and facets read as tiles. */
+  if(opts.wrecked){
+    const NX=10, NY=30, dent=new THREE.PlaneGeometry(BPW,PH,NX,NY), DP=dent.attributes.position;
+    const ridge=(d,w)=>Math.pow(Math.max(0,1-Math.abs(d)/w),1.6);
+    for(let i=0;i<DP.count;i++){
+      const x=DP.getX(i)/BPW, v=DP.getY(i)/PH, y=v+x*0.10*Math.sin(v*16)*(1-4*v*v);   // the rows lean, so a crease runs along one and not across it
+      const curl=Math.max(0,x*0.9+y*1.1-0.42);
+      const a=ridge(v+0.10,0.10)*(0.75+0.25*x), b=ridge(v-0.10,0.07)*(0.55-0.6*x), c=ridge(v+0.2667,0.07)*0.35;
+      DP.setXYZ(i,DP.getX(i)-curl*curl*0.12,y*PH-curl*curl*0.22,0.010+curl*curl*0.34+a*0.062+b*0.040+c*0.03-0.006*Math.sin(x*5+y*9)*Math.min(1,a+b+c));
+    }
+    const U=dent.attributes.uv; for(let i=0;i<U.count;i++) U.setXY(i,U.getX(i)*BPW/0.5,U.getY(i)*PH/0.5);
+    const front=dent.clone(); front.computeVertexNormals();
+    const ix=dent.index.array; for(let i=0;i<ix.length;i+=3){ const t=ix[i]; ix[i]=ix[i+1]; ix[i+1]=t; }
+    const back=dent; back.computeVertexNormals();
+    put(elevSmokeMat,front,0,PCY,-DEPTH+0.064); put(elevDarkMat,back,0,PCY,-DEPTH+0.0635);
+    put(elevVoidMat,new THREE.PlaneGeometry(BPW-0.02,PH-0.02),0,PCY,-DEPTH+0.0615);
+    /* and the wall over the frame has cracked from the jolt */
     put(new THREE.MeshPhongMaterial({map:makeCrackTexture(), transparent:true, opacity:0.85,
         depthWrite:false, specular:0x000000, shininess:1}),
-      new THREE.PlaneGeometry(0.44,1.5), 0.10,PCY+0.12,-DEPTH+0.078);
+      new THREE.PlaneGeometry(0.44,1.25), 0.95,OPEN_H+0.17+0.62,0.006);
+  }
   /* kick and cove, both proud of the lining */
   for(const s of[-1,1]){
     pbox(elevDarkMat,0.022,0.20,DEPTH-0.08, s*(IN-0.041),0.10,-DEPTH/2);
@@ -1364,13 +1590,18 @@ export function makeElevator(p,facing,opts={}){
   for(const s of[-1,1]) rod(elevDarkMat,0.016,0.10, s*0.18,OPEN_H-0.070,HZ-HS/2, 0,0,Math.PI/2);
   /* ---------- handrail, on real brackets ---------- */
   const RY=0.95, RBX=(OPEN_W-0.44)/2-0.16;   // back-rail bracket spread
-  rod(elevBrightMat,0.022,OPEN_W-0.44, 0,RY,-DEPTH+0.135, 0,0,Math.PI/2);
+  /* a rail turns back into the wall at its ends; sawn off square it is a pipe */
+  const bend=(ax,ay,az,bx,by,bz,cx,cy,cz)=>put(elevBrightMat,new THREE.TubeGeometry(new THREE.QuadraticBezierCurve3(
+    new THREE.Vector3(ax,ay,az),new THREE.Vector3(bx,by,bz),new THREE.Vector3(cx,cy,cz)),4,0.022,9,false));
+  rod(elevBrightMat,0.022,OPEN_W-0.56, 0,RY,-DEPTH+0.135, 0,0,Math.PI/2);
+  for(const s of[-1,1]){ const x=s*(OPEN_W/2-0.28), z=-DEPTH+0.135; bend(x,RY,z, x+s*0.055,RY,z, x+s*0.055,RY,z-0.065); }
   for(const bx of[-RBX,0,RBX]){
     pbox(elevBrightMat,0.075,0.075,0.022, bx,RY,-DEPTH+0.078);
     rod(elevBrightMat,0.014,0.06, bx,RY,-DEPTH+0.105, Math.PI/2,0,0);
   }
   for(const s of[-1,1]){
-    rod(elevBrightMat,0.022,DEPTH-0.62, s*(IN-0.105),RY,-DEPTH/2-0.05, Math.PI/2,0,0);
+    rod(elevBrightMat,0.022,DEPTH-0.74, s*(IN-0.105),RY,-DEPTH/2-0.05, Math.PI/2,0,0);
+    for(const e of[-1,1]){ const x=s*(IN-0.105), z=-DEPTH/2-0.05+e*(DEPTH/2-0.37); bend(x,RY,z, x,RY,z+e*0.055, x+s*0.065,RY,z+e*0.055); }
     for(const bz of[-2.10,-1.30,-0.52]){
       pbox(elevBrightMat,0.022,0.075,0.075, s*(IN-0.041),RY,bz);
       rod(elevBrightMat,0.014,0.06, s*(IN-0.065),RY,bz, 0,0,Math.PI/2);
@@ -1390,7 +1621,8 @@ export function makeElevator(p,facing,opts={}){
   /* the capacity plate, proud of the panel it is screwed to — and CENTRED on
      that board, or a wider cab walks the board out from under it */
   const CAPX=-BPX;
-  sbox(elevBrightMat,0.36,0.17,0.012, CAPX,1.62,-DEPTH+0.082);
+  plate(elevBrightMat,0.35,0.16,0.012,0.010, CAPX,1.62,-DEPTH+0.076);
+  for(const sx of[-1,1])for(const sy of[-1,1]) rod(elevDarkMat,0.005,0.003, CAPX+sx*0.162,1.62+sy*0.068,-DEPTH+0.089, Math.PI/2,0,0);
   /* ---------- the portal, from the hall ---------- */
   const zg1=-0.062, zg2=-0.140;             // the two sill grooves; zg1 takes the leaves
   pbox(elevDarkMat,OPEN_W+0.14,0.018,0.26, 0,0.009,-0.098);            // the sill's pan
@@ -1410,13 +1642,13 @@ export function makeElevator(p,facing,opts={}){
                           [0.148,0.14],[0.17,0.118,[0.17,0.14]],[0.17,0]],OPEN_W+0.34,false,-(OPEN_W+0.34)/2,OPEN_H,0);
   /* the floor designation, cut into a plate on the jamb — the only place
      in the building that names the floor you are standing on */
-  sbox(elevBrightMat,0.12,0.19,0.012, -(HW+0.075),1.95,0.136);
+  plate(elevBrightMat,0.128,0.188,0.012,0.012, -(HW+0.082),1.95,0.129);
   /* the hall station, and the hall lantern over the head */
   plate(elevBrightMat,HALL.w+0.03,HALL.h+0.05,0.016,0.018, HALL.x+0.038,HALL.y,0.007);
   for(const[sx,sy]of[[-1,1],[1,1],[-1,-1],[1,-1]])          // its four screws
     rod(elevDarkMat,0.0065,0.006, HALL.x+0.038+sx*0.088,HALL.y+sy*0.15,0.025, Math.PI/2,0,0);
   for(const cy of[HALL.upC,HALL.dnC]){                      // and the two bezels
-    const t=new THREE.TorusGeometry(0.036,0.006,8,24);
+    const t=new THREE.TorusGeometry(0.036,0.006,6,20);
     put(elevBrightMat,t,HALL.x,hallY(cy),0.030);
   }
   /* the hall lantern and position indicator over the head: a rounded steel
@@ -1431,18 +1663,18 @@ export function makeElevator(p,facing,opts={}){
     m.position.set(x,y,z); if(ry) m.rotation.y=ry;
     g.add(m); return m;
   };
-  printed(jambNumMat,0.10,0.15, -(HW+0.075),1.95,0.143);
+  printed(jambNumMat,0.108,0.162, -(HW+0.082),1.95,0.1425);
   printed(hallFaceMat,HALL.w,HALL.h, HALL.x+0.038,HALL.y,0.0235);
-  printed(capPlateMat,0.34,0.155, CAPX,1.62,-DEPTH+0.089);
+  printed(capPlateMat,0.31,0.142, CAPX,1.62,-DEPTH+0.0895);
   /* the ceiling diffuser. cabLightMat is the cutscene's handle on it: the
      panel it drives is the only thing in the cab that reads as "the light
      is on", quite apart from the point source. */
-  const cabLightMat=new THREE.MeshBasicMaterial({color:0x2a2317});
+  const cabLightMat=new THREE.MeshBasicMaterial({color:0x2a2317, map:texLamps});
   const backing=new THREE.Mesh(new THREE.PlaneGeometry(LW2,LD),
     new THREE.MeshPhongMaterial({color:0x2c2e30, specular:0x000000, shininess:4}));
   backing.rotation.x=Math.PI/2; backing.position.set(0,LY-0.008,LZ);
   g.add(backing);
-  const lightPanel=new THREE.Mesh(new THREE.PlaneGeometry(LW2-0.06,LD-0.06),cabLightMat);
+  const lightPanel=new THREE.Mesh(lampUV(new THREE.PlaneGeometry(LW2-0.06,LD-0.06),LAMP_UV.panel),cabLightMat);
   lightPanel.rotation.x=Math.PI/2; lightPanel.position.set(0,LY-0.030,LZ);
   g.add(lightPanel); g.userData.cabLightMat=cabLightMat;
   const cabLight=new THREE.PointLight(0xffeecc,0,6,1.8);
@@ -1482,14 +1714,17 @@ export function makeElevator(p,facing,opts={}){
      can never drift off the button it belongs to — the same rule that put
      the vintage PC's vents back onto the surfaces they sit on. */
   const CPX=IN-0.041, PF=CPX-0.011;         // plate centre / its face into the cab
-  sbox(elevBrightMat,0.022,COP.h+0.10,COP.w+0.06, CPX,COP.y0+COP.h/2,COP.z0+COP.w/2);
+  plateR(elevBrightMat,COP.w+0.052,COP.h+0.092,0.022,0.012, CPX+0.011,COP.y0+COP.h/2,COP.z0+COP.w/2,-Math.PI/2);
+  for(const sz of[-1,1])for(const sy of[-1,1])
+    rod(elevDarkMat,0.006,0.003, PF-0.001,COP.y0+COP.h/2+sy*(COP.h/2+0.028),COP.z0+COP.w/2+sz*(COP.w/2+0.006), 0,0,Math.PI/2);
   const zAt=u=>COP.z0+u*COP.w;
   g.userData.panelBtns=[];
   COP.btnY.forEach((by,i)=>{
     put(elevDarkMat,new THREE.CylinderGeometry(0.031,0.031,0.009,14),
         PF-0.004,by,zAt(COP.btnU), 0,0,Math.PI/2);
-    const bm=new THREE.MeshBasicMaterial({color:0x2a2014});
-    const b=new THREE.Mesh(new THREE.CylinderGeometry(0.023,0.023,0.018,14),bm);
+    put(elevBrightMat,new THREE.TorusGeometry(0.0285,0.0045,5,16),PF-0.006,by,zAt(COP.btnU), 0,Math.PI/2,0);
+    const bm=new THREE.MeshBasicMaterial({color:0x2a2014, map:texLamps});
+    const b=new THREE.Mesh(lampUV(new THREE.CylinderGeometry(0.023,0.024,0.018,16),LAMP_UV.lens),bm);
     b.rotation.z=Math.PI/2; b.position.set(PF-0.013,by,zAt(COP.btnU)); g.add(b);
     g.userData.panelBtns.push(bm);
   });
@@ -1502,7 +1737,7 @@ export function makeElevator(p,facing,opts={}){
       PF-0.013,COP.alarmY,zAt(0.5), 0,0,Math.PI/2);
   /* the indicator, in a recess of its own above the column */
   const DY=COP.y0+COP.h+0.20, DZ=zAt(0.5);
-  sbox(elevBrightMat,0.022,0.30,0.50, CPX,DY,DZ);
+  plateR(elevBrightMat,0.492,0.292,0.022,0.014, CPX+0.011,DY,DZ,-Math.PI/2);
   pbox(elevDarkMat,0.012,0.22,0.44, PF-0.006,DY,DZ);
   flushBuckets(g);
   printed(copFaceMat,COP.w,COP.h, PF-0.003,COP.y0+COP.h/2,COP.z0+COP.w/2,-Math.PI/2);
@@ -1530,24 +1765,34 @@ export function makeElevator(p,facing,opts={}){
   const LWD=ELEV.LEAF_W, LHD=OPEN_H-0.06, LCY=OPEN_H/2;
   const makeLeaf=(side)=>{
     const d=new THREE.Group();
-    const st=[], dk=[], rb=[];
+    const st=[], dk=[];
     const lb=(arr,w,h,dp,x,y,z,tile)=>{
       const geo=new THREE.BoxGeometry(w,h,dp);
       if(tile) scaleBoxUV(geo,w,h,dp,tile);
       const m=new THREE.Mesh(geo); m.position.set(x,y,z); arr.push(m); return m;
     };
-    const lead=-side*(LWD/2-0.014);          // the meeting edge faces the centre
-    lb(st,LWD,LHD,0.030, 0,LCY,zg1, 0.5);                    // face sheet
+    const lead=-side*(LWD/2-0.007);          // the meeting edge faces the centre
+    /* the sheet is folded over a frame, so its edges are rolled: those two
+       bright lines either side of the shoe are where a pair of doors meets */
+    const sheet=(z,w,h,t,r,x,y)=>{ const m=new THREE.Mesh(loftZ([{y:-t,w:w-0.012,d:h-0.012,r},{y:-t+0.005,w:w-0.002,d:h-0.002,r:r+0.003},{y:-t+0.007,w,d:h,r:r+0.004},
+        {y:t-0.007,w,d:h,r:r+0.004},{y:t-0.005,w:w-0.002,d:h-0.002,r:r+0.003},{y:t,w:w-0.012,d:h-0.012,r}],{seg:2,cap0:true,uv:(ux,uy,uz)=>[ux/0.5,-uz/0.5]}));
+      m.position.set(x,y,z); st.push(m); };
+    sheet(zg1,LWD,LHD,0.015,0.004,0,LCY);                    // face sheet
     lb(st,LWD,0.048,0.056, 0,LCY+LHD/2-0.024,zg1+0.010, 0.5);// folded returns
     lb(st,LWD,0.048,0.056, 0,LCY-LHD/2+0.024,zg1+0.010, 0.5);
-    lb(st,LWD-0.05,0.26,0.006, 0,0.20,zg1+0.018, 0.5);       // kick plates, both faces
-    lb(st,LWD-0.05,0.26,0.006, 0,0.20,zg1-0.018, 0.5);
-    lb(dk,0.028,LHD,0.062, lead,LCY,zg1);                    // astragal
-    lb(rb,0.014,LHD,0.050, lead-side*0.017,LCY,zg1);         // safety shoe
+    for(const s of[-1,1]){                                   // kick plates, both faces, screwed on
+      sheet(zg1+s*0.0145,LWD-0.07,0.25,0.0055,0.006,side*0.008,0.20);
+      for(let k=0;k<5;k++) for(const sy of[-1,1]){
+        const m=new THREE.Mesh(new THREE.CircleGeometry(0.0055,7)); if(s<0) m.rotation.y=Math.PI;
+        m.position.set(side*0.008+(k-2)*(LWD-0.13)/4,0.20+sy*0.105,zg1+s*0.0205); dk.push(m);
+      }
+    }
+    lb(dk,0.014,LHD,0.050, lead,LCY,zg1);                    // astragal
+    lb(dk,0.014,LHD,0.044, lead-side*0.010,LCY,zg1);         // safety shoe
     /* the gib: it rides IN zg1, the same number the sill's front groove is
        cut at, so the shoe can never hover beside the slot it runs in */
     for(const gx2 of[-0.30,0.30]) lb(dk,0.10,0.014,0.022, gx2,0.025,zg1);
-    for(const[arr,mat]of[[st,elevBrightMat],[dk,elevDarkMat],[rb,elevRubberMat]]){
+    for(const[arr,mat]of[[st,elevBrightMat],[dk,elevDarkMat]]){
       d.add(mergeStatic(arr,mat));
       for(const m of arr) m.geometry.dispose();
     }
@@ -1604,12 +1849,12 @@ export function makeElevator(p,facing,opts={}){
   /* ---------- the call buttons ----------
      DOWN is the one that matters, so DOWN is `btnMat`/`btnLocal` — the ride
      cutscene lights that material and aims the camera at that position. */
-  const btnMat=new THREE.MeshBasicMaterial({color:0x3a1a08});
-  const btn=new THREE.Mesh(new THREE.CylinderGeometry(0.030,0.030,0.020,14),btnMat);
+  const btnMat=new THREE.MeshBasicMaterial({color:0x4a220a, map:texLamps});
+  const lens=()=>lampUV(new THREE.CylinderGeometry(0.030,0.031,0.020,18),LAMP_UV.lens);
+  const btn=new THREE.Mesh(lens(),btnMat);
   btn.rotation.x=Math.PI/2; btn.position.set(HALL.x,hallY(HALL.dnC),0.040); g.add(btn);
   g.userData.btnMat=btnMat; g.userData.btnLocal=btn.position.clone();
-  const up=new THREE.Mesh(new THREE.CylinderGeometry(0.030,0.030,0.020,14),
-    new THREE.MeshBasicMaterial({color:0x231208}));
+  const up=new THREE.Mesh(lens(),new THREE.MeshBasicMaterial({color:0x2e180a, map:texLamps}));
   up.rotation.x=Math.PI/2; up.position.set(HALL.x,hallY(HALL.upC),0.040); g.add(up);
   /* each button sits in a thin lit ring that answers with it */
   for(const[cy,mat]of[[HALL.dnC,btnMat],[HALL.upC,up.material]]){
@@ -1652,7 +1897,7 @@ export function placeProps(){
     interactables.push({kind:"bottle",mesh:b,label:"TAKE ALMOND WATER",taken:false});
   }
   {
-    const c=pick(10), p=cellToWorld(c.cx,c.cy), f=makeFuse();
+    const c=pick(10), p=cellToWorld(c.cx,c.cy), f=makeFuse(true);
     f.position.set(p.x+rand(-1,1),0,p.z+rand(-1,1));
     scene.add(f);
     interactables.push({kind:"fuse",mesh:f,label:"TAKE FUSE",taken:false});
@@ -1729,6 +1974,8 @@ export function updateProps(t){
     if(it.kind==="bottle"||it.kind==="fuse"){
       it.mesh.rotation.y=t*0.8;
       it.mesh.position.y=0.12+Math.sin(t*2+it.mesh.position.x)*0.05;
+      const sd=it.mesh.userData.shade;                   // it stays on the carpet while the thing rides over it
+      if(sd) sd.position.y=(0.008-it.mesh.position.y)/it.mesh.scale.y;
     } else if(it.kind==="disc"){
       /* a slow turn and a whisper of a hover — enough to read as takeable
          on a murky shelf without breaking the still-library mood */
