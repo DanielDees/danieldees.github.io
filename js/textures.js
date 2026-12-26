@@ -3248,13 +3248,22 @@ texFor(2);
 const silkClamp=t=>{
   t.wrapS=t.wrapT=THREE.ClampToEdgeWrapping;
   t.minFilter=THREE.LinearMipmapLinearFilter; t.magFilter=THREE.LinearFilter;
-  t.generateMipmaps=true; t.anisotropy=4; return t;
+  t.generateMipmaps=true; t.anisotropy=4;
+  t.premultiplyAlpha=true;                   // the ink's angle has to average by how much thread there is
+  return t;
 };
+/* a thread's colour is its DIRECTION, not its colour (all silk is one colour):
+   the angle doubled, as cos/sin in R/G, so the silk shader can light each one
+   along its length and a mip of many crossing threads averages to "no
+   direction" by itself. dx,dy in canvas pixels; the canvas runs down, v up */
+const silkInk=(dx,dy,a)=>{ const t=2*Math.atan2(-dy,dx);
+  return `rgba(${Math.round(127.5+127.5*Math.cos(t))},${Math.round(127.5+127.5*Math.sin(t))},230,${a})`; };
+const SILK_MOTE=a=>`rgba(128,128,230,${a})`;
 /* one slightly wavering thread from a to b — silk never runs dead straight */
 function silkThread(g,x0,y0,x1,y1,a,lw,waver){
   const dx=x1-x0, dy=y1-y0, L=Math.hypot(dx,dy)||1;
   const nx=-dy/L, ny=dx/L, ph=Math.random()*9;
-  g.strokeStyle=`rgba(228,233,236,${a})`; g.lineWidth=lw;
+  g.strokeStyle=silkInk(dx,dy,a); g.lineWidth=lw;
   g.beginPath(); g.moveTo(x0,y0);
   const seg=Math.max(3,Math.round(L/9));
   for(let i=1;i<=seg;i++){
@@ -3264,7 +3273,7 @@ function silkThread(g,x0,y0,x1,y1,a,lw,waver){
   g.stroke();
 }
 /* DEW: beads of condensation strung along a thread — a short chain of
-   bright pinpoints with a dark rim, the thing that makes silk glitter when a
+   bright pinpoints, the thing that makes silk glitter when a
    lamp swings past. Drawn in whatever space the canvas is scaled to. */
 function silkDew(g,w,h,chains){
   for(let i=0;i<chains;i++){
@@ -3273,8 +3282,7 @@ function silkDew(g,w,h,chains){
     for(let k=0;k<n;k++){
       const bx=x+Math.cos(a)*gap*k+(Math.random()-0.5)*0.6, by=y+Math.sin(a)*gap*k+(Math.random()-0.5)*0.6;
       const r=0.35+Math.random()*0.75;
-      g.fillStyle=`rgba(40,46,48,${0.25+Math.random()*0.2})`; g.beginPath(); g.arc(bx,by,r*1.35,0,7); g.fill();
-      g.fillStyle=`rgba(236,244,246,${0.55+Math.random()*0.4})`; g.beginPath(); g.arc(bx,by,r,0,7); g.fill();
+      g.fillStyle=SILK_MOTE(0.55+Math.random()*0.4); g.beginPath(); g.arc(bx,by,r,0,7); g.fill();
     }
   }
 }
@@ -3333,7 +3341,7 @@ export function makeWebSheetTexture(torn){
     }
     /* 4. what the web caught: motes strung ON the threads, tiny and few */
     for(let i=0;i<26;i++){
-      g.fillStyle=`rgba(196,199,196,${0.14+Math.random()*0.22})`;
+      g.fillStyle=SILK_MOTE(0.14+Math.random()*0.22);
       g.beginPath();g.arc(Math.random()*w,Math.random()*h,0.6+Math.random()*1.5,0,7);g.fill();
     }
     /* 5. bite holes and the torn pass-through */
@@ -3385,7 +3393,7 @@ export function makeCobwebTexture(){
         const x0=cx+Math.cos(angs[i])*r,   y0=cy+Math.sin(angs[i])*r;
         const x1=cx+Math.cos(angs[i+1])*r, y1=cy+Math.sin(angs[i+1])*r;
         const mx=(x0+x1)/2, my=(y0+y1)/2+r*0.14;  // the sag between anchors
-        g.strokeStyle=`rgba(226,231,234,${0.09+Math.random()*0.13})`;
+        g.strokeStyle=silkInk(x1-x0,y1-y0,0.12+Math.random()*0.16);
         g.lineWidth=0.5+Math.random()*0.35;
         g.beginPath();g.moveTo(x0,y0);g.quadraticCurveTo(mx,my,x1,y1);g.stroke();
       }
@@ -3398,7 +3406,7 @@ export function makeCobwebTexture(){
                  0.12+Math.random()*0.12, 0.55, 4);
     }
     for(let i=0;i<14;i++){                        // dust caught in the rows
-      g.fillStyle=`rgba(190,193,190,${0.12+Math.random()*0.16})`;
+      g.fillStyle=SILK_MOTE(0.12+Math.random()*0.16);
       g.beginPath();g.arc(cx+(Math.random()-0.5)*w*0.8, Math.random()*h*0.75, 0.6+Math.random()*1.5,0,7);g.fill();
     }
     silkDew(g,w,h*0.8,10);
@@ -3416,15 +3424,15 @@ export function makeStrandTexture(){
     for(let i=0;i<n;i++){
       const x0=w*(0.36+Math.random()*0.28);
       /* a soft halo under the core so the thread has a little body */
-      for(const[lw,al]of[[2.6,0.07],[1.1,0.30+Math.random()*0.16]]){
-        g.strokeStyle=`rgba(224,229,231,${al})`; g.lineWidth=lw;
+      for(const[lw,al]of[[2.6,0.03],[1.0,0.30+Math.random()*0.16]]){
+        g.strokeStyle=silkInk(0,1,al); g.lineWidth=lw;
         g.beginPath();g.moveTo(x0,0);
         for(let y=8;y<=h;y+=8) g.lineTo(x0+Math.sin(y*0.03+i*3)*2.4,y);
         g.stroke();
       }
     }
     for(let i=0;i<7;i++){                         // beads of wrapped debris
-      g.fillStyle=`rgba(206,210,210,${0.20+Math.random()*0.22})`;
+      g.fillStyle=SILK_MOTE(0.20+Math.random()*0.22);
       g.beginPath();g.arc(w*0.5+(Math.random()-0.5)*7,Math.random()*h,0.7+Math.random()*1.5,0,7);g.fill();
     }
   }));
@@ -3440,7 +3448,7 @@ export function makeFunnelTexture(){
     for(let i=0;i<64;i++){               // circular rows, throat-dense
       const y0=h-Math.pow(Math.random(),1.9)*h;
       const dens=y0/h;                   // 1 at the throat, 0 at the rim
-      g.strokeStyle=`rgba(228,233,236,${0.03+dens*(0.07+Math.random()*0.13)})`;
+      g.strokeStyle=silkInk(1,0,0.04+dens*(0.09+Math.random()*0.15));
       g.lineWidth=0.45+Math.random()*0.6;
       g.beginPath();g.moveTo(0,y0+Math.sin(i)*2.2);
       for(let x=8;x<=w;x+=8) g.lineTo(x, y0+Math.sin(x*(Math.PI*4/w)+i)*2.2);
@@ -3448,7 +3456,7 @@ export function makeFunnelTexture(){
     }
     for(let i=0;i<18;i++){               // radial support strands (wrap-safe)
       const x0=Math.random()*w, drift=(Math.random()-0.5)*16;
-      g.strokeStyle=`rgba(226,231,234,${0.08+Math.random()*0.09})`; g.lineWidth=0.55;
+      g.strokeStyle=silkInk(0,1,0.10+Math.random()*0.12); g.lineWidth=0.55;
       for(const off of[0,-w,w]){
         g.beginPath();g.moveTo(x0+off,h);g.lineTo(x0+off+drift,0);g.stroke();
       }
@@ -3464,7 +3472,7 @@ export function makeFunnelTexture(){
     }
     g.globalCompositeOperation="source-over";
   });
-  t.wrapT=THREE.ClampToEdgeWrapping; t.minFilter=THREE.LinearMipmapLinearFilter;
+  t.wrapT=THREE.ClampToEdgeWrapping; t.minFilter=THREE.LinearMipmapLinearFilter; t.premultiplyAlpha=true;
   t.generateMipmaps=true; t.anisotropy=4;   // wrapS stays repeating for the lathe
   return t;
 }
@@ -3493,7 +3501,7 @@ export function makeFungusSkin(){
   const map=makeCanvas(S,S,(g,w,h)=>{
     g.fillStyle="#1e2224";g.fillRect(0,0,w,h);
     { const [y,hh]=band("STEM");
-      const gr=g.createLinearGradient(0,y,0,y+hh); gr.addColorStop(0,"#8e9a95"); gr.addColorStop(1,"#5f6865");
+      const gr=g.createLinearGradient(0,y,0,y+hh); gr.addColorStop(0,"#767c72"); gr.addColorStop(1,"#4b4e47");
       g.fillStyle=gr; g.fillRect(0,y,w,hh);
       for(let i=0;i<160;i++){ const x=Math.random()*w, lite=Math.random()<0.5;
         g.fillStyle=lite?`rgba(176,188,182,${0.10+Math.random()*0.14})`:`rgba(52,62,58,${0.12+Math.random()*0.18})`;
@@ -3505,7 +3513,7 @@ export function makeFungusSkin(){
         if(Math.random()<0.3){ g.fillStyle="rgba(136,150,146,0.35)"; g.fillRect(x+1.5,y,0.8,hh); } } }
     { const [y,hh]=band("CAP");              // v runs rim (bottom of band) to crown (top)
       const gr=g.createLinearGradient(0,y+hh,0,y);
-      gr.addColorStop(0,"#8a8574"); gr.addColorStop(0.25,"#5d5747"); gr.addColorStop(1,"#2e2a24");
+      gr.addColorStop(0,"#78735f"); gr.addColorStop(0.3,"#4d4739"); gr.addColorStop(1,"#2a251d");
       g.fillStyle=gr; g.fillRect(0,y,w,hh);
       for(let i=0;i<220;i++){                // radial striation at the margin
         const x=Math.random()*w; g.fillStyle=`rgba(40,36,30,${0.06+Math.random()*0.1})`;
@@ -3515,28 +3523,32 @@ export function makeFungusSkin(){
         g.fillStyle=`rgba(${150+Math.random()*40|0},${146+Math.random()*34|0},${126+Math.random()*28|0},${0.18+Math.random()*0.3})`;
         g.beginPath(); g.ellipse(Math.random()*w,yy,r*1.3,r*0.8,0,0,7); g.fill(); } }
     { const [y,hh]=band("BULB");
-      const gr=g.createLinearGradient(0,y,0,y+hh); gr.addColorStop(0,"#8d9793"); gr.addColorStop(1,"#59615e");
+      const gr=g.createLinearGradient(0,y,0,y+hh); gr.addColorStop(0,"#6f7469"); gr.addColorStop(1,"#4a4d45");
       g.fillStyle=gr; g.fillRect(0,y,w,hh);
       dots(g,0,y,w,hh,260,0.7,2.0,()=>`rgba(48,58,55,${0.25+Math.random()*0.3})`); }
     { const [y,hh]=band("CONK");             // v: margin (bottom of band) to the wall (top)
-      g.fillStyle="#3c392f"; g.fillRect(0,y,w,hh);
-      let yy=y;
-      while(yy<y+hh){                        // growth zones: rings round the fan
-        const bh=4+Math.random()*9, t=(yy-y)/hh, v=Math.random();
-        g.fillStyle=v<0.4?`rgba(98,92,74,${0.35+Math.random()*0.3})`:v<0.8?`rgba(46,44,36,${0.35+Math.random()*0.3})`:`rgba(122,110,86,${0.25+Math.random()*0.2})`;
-        g.fillRect(0,yy,w,bh);
-        g.fillStyle=`rgba(20,18,15,${0.25+0.3*(1-t)})`; g.fillRect(0,yy+bh-1,w,1);   // the groove between zones
+      const gr=g.createLinearGradient(0,y+hh,0,y);
+      gr.addColorStop(0,"#6e6550"); gr.addColorStop(0.3,"#4a4232"); gr.addColorStop(1,"#26221b");
+      g.fillStyle=gr; g.fillRect(0,y,w,hh);
+      /* growth zones: rings round the fan that wander and break — ruled
+         straight they were the stripes on a thrown pot */
+      for(let yy=y+2;yy<y+hh;){
+        const bh=3+Math.random()*7, v=Math.random(), p1=Math.random()*7, p2=Math.random()*7;
+        const wy=x=>yy+1.5*Math.sin(x/w*Math.PI*6+p1)+1.0*Math.sin(x/w*Math.PI*14+p2);
+        g.lineWidth=bh*(0.4+Math.random()*0.5);
+        g.strokeStyle=v<0.45?`rgba(112,100,74,${0.18+Math.random()*0.2})`:`rgba(28,25,19,${0.25+Math.random()*0.25})`;
+        for(let x0=0;x0<w;){ const L=40+Math.random()*170; g.beginPath(); g.moveTo(x0,wy(x0));
+          for(let x=x0+16;x<=Math.min(w,x0+L);x+=16) g.lineTo(x,wy(x)); g.stroke(); x0+=L+Math.random()*26; }
         yy+=bh; }
-      for(let i=0;i<700;i++){                // velvet
-        const d=Math.random()<0.5;
-        g.fillStyle=`rgba(${d?30:140},${d?28:130},${d?24:106},${0.06+Math.random()*0.09})`;
-        g.fillRect(Math.random()*w,y+Math.random()*hh,1+Math.random()*1.5,1+Math.random()*1.5); }
+      for(let i=0;i<150;i++){                // wrinkles running out to the margin
+        g.fillStyle=`rgba(${Math.random()<0.5?"24,21,16":"128,116,88"},${0.05+Math.random()*0.12})`;
+        g.fillRect(Math.random()*w,y+hh*Math.random()*0.6,0.8+Math.random()*1.6,hh*(0.2+Math.random()*0.4)); }
       const mg=g.createLinearGradient(0,y+hh,0,y+hh*0.8);   // the pale growing margin
-      mg.addColorStop(0,"rgba(196,188,160,0.85)"); mg.addColorStop(1,"rgba(196,188,160,0)");
+      mg.addColorStop(0,"rgba(150,142,116,0.8)"); mg.addColorStop(1,"rgba(150,142,116,0)");
       g.fillStyle=mg; g.fillRect(0,y+hh*0.8,w,hh*0.2+6); }
-    { const [y,hh]=band("PORE");
-      g.fillStyle="#9ea39a"; g.fillRect(0,y,w,hh);
-      dots(g,0,y,w,hh,1500,0.5,1.3,()=>`rgba(62,70,66,${0.35+Math.random()*0.35})`); }
+    { const [y,hh]=band("PORE");             // the pores themselves are the shader's (fungusCompile)
+      const gr=g.createLinearGradient(0,y+hh,0,y); gr.addColorStop(0,"#77766a"); gr.addColorStop(1,"#48463d");
+      g.fillStyle=gr; g.fillRect(0,y,w,hh); }
     { const [y,hh]=band("CORD");
       g.fillStyle="#3a3934"; g.fillRect(0,y,w,hh);
       for(let i=0;i<120;i++){ const d=Math.random()<0.5;
@@ -3557,14 +3569,17 @@ export function makeFungusSkin(){
         g.fillRect(x,y,0.9+Math.random()*0.8,hh); } }
     { const [y,hh]=band("CAP");              // a hairline at the rim, a few spores
       const gr=g.createLinearGradient(0,y+hh,0,y+hh*0.86);
-      gr.addColorStop(0,"rgba(115,222,242,0.45)"); gr.addColorStop(1,"rgba(115,222,242,0)");
+      gr.addColorStop(0,"rgba(115,222,242,0.75)"); gr.addColorStop(1,"rgba(115,222,242,0)");
       g.fillStyle=gr; g.fillRect(0,y+hh*0.86,w,hh*0.14+6);
-      dots(g,0,y+hh*0.5,w,hh*0.5,40,0.5,1.0,()=>`rgba(150,238,255,${0.12+Math.random()*0.2})`); }
+      /* the gills' light coming through the thin of the cap, in rays between them */
+      for(let i=0;i<190;i++){ const x=Math.random()*w, L=hh*(0.18+0.42*Math.random()*Math.random()), a=0.10+Math.random()*0.26;
+        const rg=g.createLinearGradient(0,y+hh,0,y+hh-L);
+        rg.addColorStop(0,`rgba(96,206,226,${a})`); rg.addColorStop(1,"rgba(96,206,226,0)");
+        g.fillStyle=rg; g.fillRect(x,y+hh-L,0.8+Math.random()*2.2,L+6); } }
     { const [y,hh]=band("BULB");
       const gr=g.createLinearGradient(0,y,0,y+hh);
-      gr.addColorStop(0,"rgba(150,240,255,0.85)"); gr.addColorStop(0.45,"rgba(60,150,175,0.3)"); gr.addColorStop(1,"rgba(18,55,70,0.12)");
-      g.fillStyle=gr; g.fillRect(0,y,w,hh);
-      dots(g,0,y,w,hh,240,0.6,1.5,()=>`rgba(180,250,255,${0.5+Math.random()*0.45})`); }
+      gr.addColorStop(0,"rgba(140,235,255,0.80)"); gr.addColorStop(0.45,"rgba(64,160,186,0.42)"); gr.addColorStop(1,"rgba(24,72,90,0.25)");
+      g.fillStyle=gr; g.fillRect(0,y,w,hh); }
     { const [y,hh]=band("CONK");             // only the growing margin glows
       const gr=g.createLinearGradient(0,y+hh,0,y+hh*0.84);
       gr.addColorStop(0,"rgba(120,226,244,0.75)"); gr.addColorStop(1,"rgba(120,226,244,0)");
@@ -3572,9 +3587,8 @@ export function makeFungusSkin(){
       dots(g,0,y,w,hh,60,0.5,1.0,()=>`rgba(120,226,244,${0.08+Math.random()*0.12})`); }
     { const [y,hh]=band("PORE");             // a lit field of pores, brightest at the margin
       const gr=g.createLinearGradient(0,y+hh,0,y);
-      gr.addColorStop(0,"rgba(60,160,184,0.6)"); gr.addColorStop(1,"rgba(20,60,74,0.25)");
-      g.fillStyle=gr; g.fillRect(0,y,w,hh);
-      dots(g,0,y,w,hh,1400,0.5,1.2,t=>`rgba(176,246,255,${0.35+t*0.6})`); }
+      gr.addColorStop(0,"rgb(74,178,200)"); gr.addColorStop(0.5,"rgb(58,142,162)"); gr.addColorStop(1,"rgb(22,60,72)");
+      g.fillStyle=gr; g.fillRect(0,y,w,hh); }
     { const [y,hh]=band("CORD");
       g.fillStyle="rgba(50,150,170,0.5)"; g.fillRect(0,y+hh*0.44,w,hh*0.12);
       for(let i=0;i<40;i++){ g.fillStyle=`rgba(120,220,240,${0.3+Math.random()*0.4})`;

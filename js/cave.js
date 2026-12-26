@@ -34,6 +34,7 @@ import { makeClutch, updateClutch, initClutchFire, updateClutchFire, cocoonGeo, 
 import { makeLanternModel, initViewmodel } from "./viewmodel.js";
 import { sweepGeo, clothFold } from "./viewmodel.js";
 import { SilkLines, SILK_LINE_MAT, orbWeb, tangleWeb, cloudPts } from "./weblines.js";
+import { silkMaterial, burnSilk } from "./weblines.js";
 import { LANT } from "./lantern.js";
 import { renderObjectives, toast } from "./ui.js";
 import { WATER_RINGS } from "./cavefx.js";
@@ -749,22 +750,31 @@ const brassMat=new THREE.MeshPhongMaterial({color:0x6e5a2e, specular:0x8a7340, s
 markShared(voidMat,texCaveRock,boneMat,clothMat,brassMat,
            texCloth,texBone,texJournalPages,
            coatMat,bootMat,beltMat);
-/* silk is LIT (Phong, not Basic): it glistens where the lantern rakes it
-   and takes the fungus tint near the broods, instead of glowing flat white
-   in the dark. A faint emissive keeps it readable at the threshold.
-   The specular is deliberately softer than it looks like it should be —
-   the maps are thread-shaped now, so the highlight lands on the threads
-   themselves; at the old strength every sheet turned into wet glass. */
-const silkMat=t=>new THREE.MeshPhongMaterial({map:t, transparent:true, depthWrite:false,
-  side:THREE.DoubleSide, color:0xc8ccce, emissive:0x1a1d20, specular:0x6a7278, shininess:34});
-const webSheetMats=[silkMat(makeWebSheetTexture(false)),silkMat(makeWebSheetTexture(false))];
-const webTornMat  = silkMat(makeWebSheetTexture(true));
-const webFanMats  =[silkMat(makeCobwebTexture()),silkMat(makeCobwebTexture())];
-const webStrandMat= silkMat(makeStrandTexture());
-const webFunnelMat= silkMat(makeFunnelTexture());
-webStrandMat.color.set(0xa8aeb2); webStrandMat.opacity=0.75;   // guys read as silk, not wire
-const webAllMats=[...webSheetMats,webTornMat,...webFanMats,webStrandMat,webFunnelMat];
-webAllMats.forEach(m=>{markShared(m); markShared(m.map);});
+/* silk is lit as THREAD (silkMaterial, weblines.js): it glints where the
+   lantern runs across a fibre, takes the fungus tint near the broods, and is
+   never lit all over. The haze between the drawn threads is the clutches'
+   loose silk, which is why these are made at the first descent. */
+let webSheetMats, webTornMat, webFanMat, webStrandMat, webFunnelMat;
+const WEB_TEX={sheet:[makeWebSheetTexture(false),makeWebSheetTexture(false)], torn:makeWebSheetTexture(true),
+  fan:makeCobwebTexture(), strand:makeStrandTexture(), funnel:makeFunnelTexture()};
+markShared(...WEB_TEX.sheet,WEB_TEX.torn,WEB_TEX.fan,WEB_TEX.strand,WEB_TEX.funnel);
+function silkMats(){
+  if(webStrandMat) return;
+  const H=silkLayerTex(), W=(t,haze,rep)=>markShared(silkMaterial(t,{haze,hazeRep:rep,hazeMap:H}));
+  webSheetMats=[W(WEB_TEX.sheet[0],0.8,2.3),W(WEB_TEX.sheet[1],0.8,1.9)];
+  webTornMat=W(WEB_TEX.torn,0.8,2.1);
+  webFanMat=W(WEB_TEX.fan,0.55,1.7);
+  webStrandMat=markShared(silkMaterial(WEB_TEX.strand,{color:0xa8aeb2,opacity:0.75,emissive:0x0c0f10}));
+  webFunnelMat=W(WEB_TEX.funnel,0.5,2);
+}
+/* a mesh of the loose silk itself. A vertex colour is (density, below zero
+   where it hangs as a drape, -) */
+function looseSilk(acc,g){
+  const c=acc.fill(g).attributes.color, a=new Float32Array(c.count*2);
+  /* stored as what is MISSING: silk without the attribute is whole */
+  for(let i=0;i<c.count;i++){ a[i*2]=1-c.getX(i); a[i*2+1]=Math.min(0,c.getY(i)); }
+  g.setAttribute("aSk",new THREE.BufferAttribute(a,2)); g.deleteAttribute("color");
+}
 /* the mushroom skin atlas (diffuse + emissive) shared by every colony */
 const FSKIN=makeFungusSkin();
 markShared(FSKIN.map,FSKIN.emit);
@@ -783,76 +793,143 @@ function latheFungus(P,B,segs){
   for(let i=0;i<uv.count;i++) uv.setY(i, B[Math.round(uv.getY(i)*(N-1))]);
   return g;
 }
-/* a classic toadstool: flared stem, radiating gill underside, domed cap.
-   The cap is now a real DOME — a cosine shoulder instead of the old
-   straight taper — and its margin curls under with actual thickness, so
-   the silhouette is a mushroom rather than a disc balanced on a pin. */
-function toadstoolGeo(rc,rs,hs,ch,annulus){
-  const P=[],B=[];
-  P.push([rs*1.4,0]);            B.push(fv(F_STEM,0.02));
-  P.push([rs*1.05,hs*0.3]);      B.push(fv(F_STEM,0.35));
-  if(annulus){                   // the torn veil: a skirt hanging off the stem
-    P.push([rs*0.98,hs*0.62]);   B.push(fv(F_STEM,0.6));
-    P.push([rs*1.9,hs*0.60]);    B.push(fv(F_GILL,0.3));
-    P.push([rs*1.75,hs*0.66]);   B.push(fv(F_STEM,0.64));
-    P.push([rs*1.0,hs*0.72]);    B.push(fv(F_STEM,0.7));
-  }
-  P.push([rs*0.92,hs*0.8]);      B.push(fv(F_STEM,0.75));
-  P.push([rs,hs]);               B.push(fv(F_STEM,0.98));
-  P.push([rs*1.15,hs+0.004]);    B.push(fv(F_GILL,0.03));
-  P.push([rc*0.55,hs+0.010]);    B.push(fv(F_GILL,0.42));
-  P.push([rc*0.90,hs+0.030]);    B.push(fv(F_GILL,0.86));
-  P.push([rc*0.99,hs+0.058]);    B.push(fv(F_GILL,0.99));   // up into the curled margin
-  P.push([rc,hs+0.088]);         B.push(fv(F_CAP,0.02));    // the rim's outer edge
-  for(let i=1;i<=5;i++){                                    // the dome itself
-    const t=i/5;
-    P.push([rc*Math.cos(t*Math.PI/2)*(1-0.04*t), hs+0.088+ch*Math.sin(t*Math.PI/2)]);
-    B.push(fv(F_CAP,0.08+t*0.9));
-  }
-  P.push([0.001,hs+0.088+ch*1.01]); B.push(fv(F_CAP,1));
-  return latheFungus(P,B,rc<0.1? 10 : rc<0.18? 14 : 18);
+/* the pores, the velvet and the veins of light are too fine for the atlas
+   (72 px across a metre of bracket), so they are drawn per pixel by world
+   position; the atlas carries tone and where the light is. `uLife` is a slow
+   swell of light that wanders through a colony. */
+const FUNGUS_LIFE={value:0};
+function fungusCompile(sh){
+  sh.uniforms.uLife=FUNGUS_LIFE;
+  sh.vertexShader=sh.vertexShader.replace("#include <common>","#include <common>\nvarying vec3 vFW;")
+    .replace("#include <begin_vertex>","#include <begin_vertex>\nvFW=(modelMatrix*vec4(position,1.0)).xyz;");
+  sh.fragmentShader=sh.fragmentShader.replace("#include <common>",`#include <common>
+varying vec3 vFW; uniform float uLife;
+float fH3(vec3 p){ p=fract(p*0.1031); p+=dot(p,p.zyx+31.32); return fract((p.x+p.y)*p.z); }
+float fN(vec3 x){ vec3 i=floor(x), f=fract(x); f=f*f*(3.0-2.0*f);
+  return mix(mix(mix(fH3(i),fH3(i+vec3(1,0,0)),f.x),mix(fH3(i+vec3(0,1,0)),fH3(i+vec3(1,1,0)),f.x),f.y),
+             mix(mix(fH3(i+vec3(0,0,1)),fH3(i+vec3(1,0,1)),f.x),mix(fH3(i+vec3(0,1,1)),fH3(i+vec3(1,1,1)),f.x),f.y),f.z); }
+float fRel=0.0, fGlow=1.0;`)
+  .replace("#include <map_fragment>",`#include <map_fragment>
+  { float s=vUv.y, px=length(fwidth(vFW)), lum=dot(diffuseColor.rgb,vec3(0.33));
+    float near=1.0-smoothstep(0.004,0.014,px), fine=1.0-smoothstep(0.0012,0.004,px);
+    float n0=fN(vFW*13.0+3.7), n1=near>0.0? mix(0.5,fN(vFW*85.0),near) : 0.5, n2=fine>0.0? mix(0.5,fN(vFW*330.0),fine) : 0.5;
+    fGlow=(0.72+0.56*n0)*(1.0+0.16*sin(dot(vFW,vec3(1.7,2.3,1.9))-uLife));
+    if(s>0.75&&s<0.88){                           // PORES: a jittered comb of little lit tubes
+      vec2 q=vFW.xz/0.021+(n1-0.5)*0.35, c=floor(q); float d=9.0;
+      if(px<0.015) for(int j=-1;j<=1;j++) for(int i=-1;i<=1;i++){ vec2 g=c+vec2(i,j);
+        vec2 o=vec2(fH3(vec3(g,1.0)),fH3(vec3(g,7.0)))*0.55+0.22; d=min(d,length(g+o-q)); }
+      float seen=1.0-smoothstep(0.005,0.015,px), pore=mix(0.22,smoothstep(0.42,0.22,d),seen);
+      fGlow*=(0.14+1.1*pore)*(0.62+0.62*smoothstep(0.15,0.85,n0)); diffuseColor.rgb*=(1.2-0.95*pore)*(0.8+0.4*n1); fRel=-0.0045*pore*seen;
+    } else if(s>0.43&&s<0.56){                    // BULB: light showing through where the skin has crazed
+      float r=1.0-abs(2.0*fN(vFW*vec3(44.0,34.0,44.0)+n1*0.25)-1.0), v=mix(0.30,smoothstep(0.80,1.0,r),near)*step(vUv.x,5.0)+0.30*step(5.0,vUv.x);
+      fGlow*=0.55+2.4*v; diffuseColor.rgb*=(0.72+0.5*n2)*(1.0-0.45*v); fRel=-0.0022*v*near+0.0012*n1+0.0005*n2;
+    } else if(s>0.29&&s<0.74){                    // caps and shelf tops: dry velvet, with the odd raised patch
+      float cap=step(s,0.42), w=smoothstep(0.66,0.80,fN(vFW*78.0+9.1))*near*cap;
+      diffuseColor.rgb*=mix((0.62+0.55*n1+0.3*n2)*(0.75+0.5*n0), 0.80+0.22*n1+0.18*n2, cap); diffuseColor.rgb+=w*vec3(0.07,0.066,0.052);
+      fRel=mix(0.0030*n1+0.0007*n2+0.010*lum*near, 0.0005*n1+0.0004*n2+0.0006*w+0.0025*lum*near, cap);
+    } else { diffuseColor.rgb*=0.7+0.6*n1; fRel=(s<0.15? 0.010*lum : 0.006*lum)*near; }
+  }`)
+  .replace("#include <normal_fragment_maps>",`#include <normal_fragment_maps>
+  { vec3 sx=dFdx(-vViewPosition), sy=dFdy(-vViewPosition), r1=cross(sy,normal), r2=cross(normal,sx);
+    float det=dot(sx,r1); vec3 gr=sign(det)*(dFdx(fRel)*r1+dFdy(fRel)*r2);
+    normal=normalize(abs(det)*normal-gr); }`)
+  .replace("#include <emissivemap_fragment>",`#include <emissivemap_fragment>
+  totalEmissiveRadiance*=fGlow;`);
 }
-/* a BRACKET: a half shelf grown out of the rock — thick where it meets the
-   wall, thinning to a rounded margin, its top ringed with growth zones and
-   its underside a field of glowing pores. It was a full lathe disc pushed
-   halfway into the wall, and up close the big ones were flat octagons with
-   stripes on them. Built facing +z out of a wall at z=0; the fan runs a
-   little past ±90° and its back sits 3cm into the rock, so no seam shows. */
+/* a lathe that has been pushed about: normals again, and the seam welded */
+function weldLathe(g,N){
+  g.computeVertexNormals();
+  const n=g.attributes.normal, last=n.count-N;
+  for(let j=0;j<N;j++){
+    const x=n.getX(j)+n.getX(last+j), y=n.getY(j)+n.getY(last+j), z=n.getZ(j)+n.getZ(last+j), l=Math.hypot(x,y,z)||1;
+    n.setXYZ(j,x/l,y/l,z/l); n.setXYZ(last+j,x/l,y/l,z/l);
+  }
+  return g;
+}
+/* a toadstool, and no two alike: a dome, a bell with a nipple, or an old one
+   opened flat and dished; the margin waves, the stipe bends up out of a
+   swollen foot that is IN the ground, and the gill skirt is a share of the
+   cap (a fixed 9cm of it made every small one an egg in a cup). Shape comes
+   off a hash of the sizes, so it draws nothing from the level's stream. */
+function toadstoolGeo(rc,rs,hs,ch,annulus){
+  const h1=hash(rc*911+hs*357), h2=hash(rc*533+ch*771), h3=hash(hs*619+rs*1277), ph=h2*7;
+  const kind= rc>0.2&&h1>0.45? 2 : h1<0.42? 1 : 0;
+  const P=[],B=[], add=(r,y,b)=>{ P.push([r,y]); B.push(b); };
+  const gd=Math.max(rc*(kind===2?0.24:0.36),Math.min(0.05,rc*0.62));                       // how deep the gills hang
+  add(rs*1.5,-0.035, fv(F_STEM,0.02));
+  add(rs*1.42,hs*0.06, fv(F_STEM,0.10));
+  add(rs*1.0,hs*0.28, fv(F_STEM,0.35));
+  if(annulus){                   // the torn veil: a skirt hanging off the stem
+    add(rs*0.94,hs*0.62, fv(F_STEM,0.6));
+    add(rs*1.75,hs*0.57, fv(F_GILL,0.3));
+    add(rs*1.0,hs*0.70, fv(F_STEM,0.7));
+  }
+  add(rs*0.86,hs*0.85, fv(F_STEM,0.8));
+  add(rs*1.12,hs, fv(F_STEM,0.98));
+  add(rs*1.2,hs+0.002, fv(F_GILL,0.03));
+  add(rc*0.60,hs+gd*(kind===2?0.25:-0.10), fv(F_GILL,0.45));
+  add(rc*0.90,hs+gd*0.08, fv(F_GILL,0.72));
+  add(rc*0.975,hs+gd*0.50, fv(F_GILL,0.99));
+  add(rc,hs+gd*0.72, fv(F_CAP,0.02));
+  const y0=hs+gd*0.72, H=kind===1? ch*1.1+rc*0.35 : kind===2? ch*0.42 : ch;
+  const N=rc<0.1? 5 : 6;
+  for(let i=1;i<=N;i++){
+    const p=i/N, r=1-Math.pow(p,1.25);
+    const f= kind===1? 0.88*Math.pow(1-r*r,0.72)+0.12*Math.max(0,1-r/0.3)
+           : kind===2? Math.sin(Math.min(1,(1-r)*1.7)*Math.PI/2)-0.75*Math.pow(Math.max(0,1-r/0.5),2)
+           : Math.sqrt(Math.max(0,1-r*r));
+    add(Math.max(0.001,rc*r), y0+H*f, fv(F_CAP,0.06+0.94*p));
+  }
+  const g=latheFungus(P,B,rc<0.1? 11 : rc<0.18? 14 : 20), a=g.attributes.position;
+  const amp=rc<0.1? 0.012 : (kind===2?0.06:0.025)+0.03*h3, ba=h3*7, bend=hs*(0.10+0.35*h2), tilt=kind===1? 0.08 : 0.10+0.16*h1;
+  for(let i=0;i<a.count;i++){
+    let x=a.getX(i), y=a.getY(i), z=a.getZ(i);
+    const r=Math.hypot(x,z), th=Math.atan2(z,x), k=y>hs*0.99? Math.min(1,r/rc) : 0;
+    const w=k*k*amp*(Math.sin(th*3+ph)+0.6*Math.sin(th*5-ph*2.1)), s=1+w*0.6;
+    x*=s; z*=s; y+=w*rc*0.9;
+    const t=clamp(y/hs,0,1.4), off=bend*t*t;              // the stipe's bow, and the cap riding it over
+    y-=k*tilt*(x*Math.cos(ba)+z*Math.sin(ba));
+    a.setXYZ(i, x+Math.cos(ba)*off, y, z+Math.sin(ba)*off);
+  }
+  return weldLathe(g,P.length);
+}
+/* a BRACKET: a half shelf grown OUT of the rock — a hoof as deep as a third
+   of its width where it meets the wall, thinning to a rolled, wandering
+   margin; its top terraced by its growth zones, its underside running down
+   onto the rock, with a younger shelf or two budding off its flank. A thin
+   lens stuck to the wall by one edge read as a flying saucer. Built facing
+   +z out of a wall at z=0; the fan runs a little past ±90° and its back sits
+   3cm into the rock, so no seam shows. */
 function bracketGeo(rc){
-  const NA=24, NR=9, seed=Math.random()*9, T=rc*rand(0.26,0.38);
+  const seed=Math.random()*9, T=rc*rand(0.26,0.38);
   const zones=2+Math.floor(Math.random()*3), lob=rand(0.05,0.1);
   const pos=[], uv=[], idx=[];
-  const R=th=>rc*(1+lob*Math.sin(th*3+seed)+0.04*Math.sin(th*7-seed*1.3));
-  const top=p=>T*Math.pow(Math.max(0,1-Math.pow(p,1.8)),0.5)*(1+0.12*Math.sin(p*Math.PI*zones+seed)*p);
-  const bot=p=>-T*(0.10+0.08*p*p);
-  const at=(i,p,y)=>{ const th=(i/NA-0.5)*Math.PI*1.1, rr=R(th)*p;
-    return [Math.sin(th)*rr, y, Math.cos(th)*rr-0.03]; };
-  /* the top is mapped round the fan, so the growth zones ring it; the pores
-     are mapped FLAT — mapped round the fan they converge on the wall point
-     and streak into rays */
-  const sheet=(fy,S,flip,flat)=>{
-    const o=pos.length/3;
-    for(let i=0;i<=NA;i++)for(let j=0;j<=NR;j++){
-      const p=j/NR, v=at(i,p,fy(p)); pos.push(...v);
-      if(flat) uv.push(v[0]/rc*0.1, S[0]+(S[1]-S[0])*clamp(1-v[2]/(rc*1.12),0,1));
-      else uv.push(i/NA*2.2, S[0]+(S[1]-S[0])*(1-p));   // the margin at the strip's low end
+  const shelf=(rc,T,NA,NT,NB,seed,ox,oy,yaw)=>{
+    const R=th=>rc*(1+lob*Math.sin(th*3+seed)+0.05*Math.sin(th*7-seed*1.3)+0.025*Math.sin(th*13+seed*2.7));
+    const lie=(p,th)=>-rc*0.09*p*p*p+rc*0.055*Math.sin(th*4.3+seed*3.1)*p*p+rc*0.012*Math.sin(th*19+seed)*p;
+    const top=(p,th)=>T*(0.13+1.05*Math.pow(1-p,0.8))+T*0.16*Math.sin(p*Math.PI*zones*1.5+seed+0.5*Math.sin(th*2+seed))*p*(1.15-p)*2+lie(p,th);
+    const bot=(p,th)=>-T*(0.10+1.15*Math.pow(1-p,1.6))+lie(p,th);
+    const cy=Math.cos(yaw), sy=Math.sin(yaw);
+    const push=(th,p,y,u,v)=>{ const rr=R(th)*p, x=Math.sin(th)*rr, z=Math.cos(th)*rr;
+      pos.push(x*cy+z*sy+ox, y+oy, z*cy-x*sy-0.03); uv.push(u,v); };
+    const V=(S,p)=>S[0]+(S[1]-S[0])*(1-p), o=pos.length/3, W=NT+3;
+    for(let i=0;i<=NA;i++){
+      const th=(i/NA-0.5)*Math.PI*1.1, u=i/NA*2.2+seed;
+      for(let j=0;j<=NT;j++) push(th,j/NT,top(j/NT,th),u,V(F_CONK,j/NT));
+      push(th,1+0.10*T/rc,T*0.02+lie(1,th),u,F_CONK[0]);
+      push(th,1,bot(1,th),u,F_CONK[0]);
     }
-    for(let i=0;i<NA;i++)for(let j=0;j<NR;j++){
-      const q=o+i*(NR+1)+j, r=q+NR+1;
-      if(flip) idx.push(q,q+1,r, r,q+1,r+1); else idx.push(q,r,q+1, r,r+1,q+1);
-    }
+    for(let i=0;i<NA;i++)for(let j=0;j<W-1;j++){ const q=o+i*W+j, r=q+W; if(j) idx.push(q,r,q+1); idx.push(r,r+1,q+1); }
+    const o2=pos.length/3, W2=NB+1;
+    for(let i=0;i<=NA;i++){ const th=(i/NA-0.5)*Math.PI*1.1;
+      for(let j=0;j<=NB;j++) push(th,j/NB,bot(j/NB,th),i/NA,V(F_PORE,j/NB)); }
+    for(let i=0;i<NA;i++)for(let j=0;j<NB;j++){ const q=o2+i*W2+j, r=q+W2; if(j) idx.push(q,q+1,r); idx.push(r,q+1,r+1); }
   };
-  sheet(top,F_CONK,false,false);
-  sheet(bot,F_PORE,true,true);
-  /* the rounded lip joining them at the margin */
-  const o=pos.length/3;
-  for(let i=0;i<=NA;i++){
-    pos.push(...at(i,1,top(1)), ...at(i,1.035,-T*0.09), ...at(i,1,bot(1)));
-    uv.push(i/NA*2.2,fv(F_CONK,0.0), i/NA*2.2,fv(F_CONK,0.0), i/NA*2.2,fv(F_PORE,0.0));
-  }
-  for(let i=0;i<NA;i++)for(let k=0;k<2;k++){
-    const q=o+i*3+k, r=q+3;
-    idx.push(q,r,q+1, r,r+1,q+1);
+  if(rc<0.3) shelf(rc,T,16,6,4,seed,0,0,0); else shelf(rc,T,24,9,5,seed,0,0,0);
+  if(rc>0.24){
+    const s=hash(seed*31.7)<0.5?-1:1, k=0.34+0.2*hash(seed*17.3);
+    shelf(rc*k,T*k*1.1,12,4,3,seed*2.3,s*rc*0.62,-T*(0.55+0.5*hash(seed*7.7)),s*0.25);
+    if(hash(seed*53.1)<0.5) shelf(rc*k*0.6,T*k*0.7,10,3,2,seed*3.7,-s*rc*0.5,-T*0.9,-s*0.3);
   }
   const g=new THREE.BufferGeometry();
   g.setAttribute("position",new THREE.Float32BufferAttribute(pos,3));
@@ -860,18 +937,43 @@ function bracketGeo(rc){
   g.setIndex(idx); g.computeVertexNormals();
   return g;
 }
-/* one coral finger: a tapered spindle, tip mapped to the bright bulb crown */
+/* one coral: a stalk that wanders up and forks, each branch ending in a
+   blunt lit knob — a straight cone is a tooth */
 function fingerGeo(r,hgt){
-  const P=[[r,0],[r*0.9,hgt*0.35],[r*0.68,hgt*0.65],[r*0.38,hgt*0.86],[0.001,hgt]];
-  const B=[fv(F_BULB,0.03),fv(F_BULB,0.3),fv(F_BULB,0.6),fv(F_BULB,0.85),fv(F_BULB,1)];
-  return latheFungus(P,B,10);
-}
-/* a puffball: squashed sphere remapped into the pore-speckled bulb strip */
-function puffGeo(r){
-  const g=new THREE.SphereGeometry(r,16,12);
-  const uv=g.attributes.uv;
-  for(let i=0;i<uv.count;i++) uv.setY(i, fv(F_BULB, uv.getY(i)*0.85+0.05));
+  const pos=[], uv=[], idx=[];
+  const limb=(x,y,z,dx,dz,len,r0,r1,S,N,v0,v1,sd)=>{
+    const o=pos.length/3, at=[];
+    for(let i=0;i<=N;i++){
+      const t=i===N? 1 : i/(N-1)*0.93, bx=x+dx*t*len+Math.sin(t*4+sd)*len*0.05-Math.sin(sd)*len*0.05,
+        bz=z+dz*t*len+Math.cos(t*3.4+sd)*len*0.05-Math.cos(sd)*len*0.05, by=y+len*t*(1-0.25*Math.hypot(dx,dz));
+      at.push([bx,by,bz]);
+      const q=i===N? 0.0005 : (r0+(r1-r0)*t)*(1+0.08*Math.sin(t*17+sd))*(i===N-1?0.8:1);
+      for(let k=0;k<=S;k++){ const a=k/S*Math.PI*2;
+        pos.push(bx+Math.cos(a)*q,by,bz+Math.sin(a)*q); uv.push(10+k/S,fv(F_BULB,v0+(v1-v0)*t)); }   // u past 5: smooth-skinned, no crazing
+    }
+    const W=S+1; for(let i=0;i<N;i++)for(let k=0;k<S;k++){ const a=o+i*W+k, b=a+W; idx.push(a,b,a+1, b,b+1,a+1); }
+    return at;
+  };
+  const sd=hash(r*3371+hgt*97)*7, m=limb(0,-0.02,0,0,0,hgt,r*0.62,r*0.36,6,5,0.03,1,sd);
+  const nf=hgt>0.24? 2 : 1;
+  for(let k=0;k<nf;k++){ const a=sd*3+k*2.6, f=m[k?3:2], l=hgt*(0.34+0.14*hash(sd+k));
+    limb(f[0],f[1],f[2],Math.cos(a)*0.75,Math.sin(a)*0.75,l,r*0.42,r*0.30,5,3,0.4,1,sd+k*2); }
+  const g=new THREE.BufferGeometry();
+  g.setAttribute("position",new THREE.Float32BufferAttribute(pos,3));
+  g.setAttribute("uv",new THREE.Float32BufferAttribute(uv,2));
+  g.setIndex(idx); g.computeVertexNormals();
   return g;
+}
+/* a puffball: slumped, puckered at the foot, with a torn mouth in its crown */
+function puffGeo(r){
+  const h1=hash(r*2711), P=[], B=[], add=(x,y,b)=>{ P.push([r*x,r*y]); B.push(fv(F_BULB,b)); };
+  add(0.30,-1.05,0.02); add(0.72,-0.72,0.10); add(1.0,-0.12,0.28); add(0.93,0.32,0.45); add(0.68,0.68,0.65);
+  add(0.34,0.88,0.82); add(0.17,1.0+0.12*h1,0.93); add(0.10,0.97,1); add(0.001,0.72,1);
+  const g=latheFungus(P,B,r<0.09?10:14), a=g.attributes.position;
+  for(let i=0;i<a.count;i++){ const x=a.getX(i), y=a.getY(i), z=a.getZ(i), t=Math.atan2(z,x);
+    const k=1+0.05*Math.sin(t*2+h1*7)+0.05*Math.sin(t*5+y/r*2.1+h1*3)*Math.max(0,1-Math.abs(y)/r);
+    a.setXYZ(i,x*k,y,z*k); }
+  return weldLathe(g,P.length);
 }
 /* a mycelium cord: a thin tapering ribbon that follows the DISPLACED rock
    surface point by point — real geometry, not a decal (it undulates with
@@ -883,8 +985,15 @@ function puffGeo(r){
    a branching system stopped being a root and became a bolt of white
    lightning painted across the rock, brighter than the mushrooms it was
    supposed to be feeding. The glow belongs to the fruiting body. */
-function cordGeo(pts){
-  const pos=[],nor=[],uv=[],idx=[];
+function cordGeo(raw){
+  const pos=[],nor=[],uv=[],idx=[], pts=[];
+  /* one more point in every stride, on the curve through its neighbours: a
+     root bends, it does not turn corners */
+  const mid=(a,b,c,d)=>(-a+9*b+9*c-d)/16;
+  raw.forEach((p,i)=>{ pts.push(p); const c=raw[i+1]; if(!c) return;
+    const a=raw[i-1]||p, d=raw[i+2]||c, m={};
+    for(const k of ["x","y","z","nx","ny","nz","w"]) m[k]=mid(a[k],p[k],c[k],d[k]);
+    pts.push(m); });
   const N=pts.length;
   for(let i=0;i<N;i++){
     const p=pts[i], q=pts[Math.min(i+1,N-1)], o=pts[Math.max(i-1,0)];
@@ -895,8 +1004,10 @@ function cordGeo(pts){
     const sl=Math.hypot(sx,sy,sz)||1, w=p.w/2;
     sx*=w/sl; sy*=w/sl; sz*=w/sl;
     pos.push(p.x-sx,p.y-sy,p.z-sz, p.x+sx,p.y+sy,p.z+sz);
-    nor.push(p.nx,p.ny,p.nz, p.nx,p.ny,p.nz);
-    uv.push(i*0.8, fv(F_CORD,0.1), i*0.8, fv(F_CORD,0.9));
+    /* the edges' normals lean out, so a flat ribbon takes the light as a round cord */
+    const e=0.85*2/p.w;
+    nor.push(p.nx-sx*e,p.ny-sy*e,p.nz-sz*e, p.nx+sx*e,p.ny+sy*e,p.nz+sz*e);
+    uv.push(i*0.4, fv(F_CORD,0.1), i*0.4, fv(F_CORD,0.9));
     if(i<N-1){ const a=i*2; idx.push(a,a+1,a+3, a,a+3,a+2); }
   }
   const g=new THREE.BufferGeometry();
@@ -1273,7 +1384,7 @@ function moundGeo(r,squash){
 /* a sagging sheet: top edge and both sides pinned, belly bulging +z and
    drooping under its own weight — the corner webs and junction fans */
 function webSheetGeo(wdt,hgt,sag){
-  const g=new THREE.PlaneGeometry(wdt,hgt,6,4);
+  const g=new THREE.PlaneGeometry(wdt,hgt,5,4);
   const pos=g.attributes.position, seed=Math.random()*9;
   for(let i=0;i<pos.count;i++){
     const x=pos.getX(i), y=pos.getY(i);
@@ -1289,7 +1400,7 @@ function webSheetGeo(wdt,hgt,sag){
 /* a hammock: corners pinned to its guy-lines, everything else drooping.
    Laid flat by rotation.x=-π/2, so local -z is down. */
 function webHammockGeo(wdt,dep,sag){
-  const g=new THREE.PlaneGeometry(wdt,dep,6,4);
+  const g=new THREE.PlaneGeometry(wdt,dep,5,4);
   const pos=g.attributes.position, seed=Math.random()*9;
   for(let i=0;i<pos.count;i++){
     const u=pos.getX(i)/wdt+0.5, v=pos.getY(i)/dep+0.5;
@@ -1316,15 +1427,15 @@ function slung(cv,wdt,dep){
 /* a funnel-weaver's retreat: ragged sheet rim sloping into a throat that
    dives toward the wall/floor junction. Rim up; throat at y=0. */
 function funnelWebGeo(r,dep){
-  const N=8, seed=Math.random()*10, pts=[];
+  const N=6, seed=Math.random()*10, pts=[];
   for(let i=0;i<N;i++){
     const t=i/(N-1);
     const rad=r*(0.12+0.88*Math.pow(t,1.7))*(1+0.15*Math.sin(t*9+seed));
     pts.push(new THREE.Vector2(Math.max(rad,0.02), dep*t));
   }
-  /* 16 segments, not 9: at 9 the silhouette read as a faceted cone, and a
+  /* 11 segments, not 9: at 9 the silhouette read as a faceted cone, and a
      funnel retreat is the one web the player gets close enough to count */
-  return dripNoise(new THREE.LatheGeometry(pts,16),seed,0.22);
+  return dripNoise(new THREE.LatheGeometry(pts,11),seed,0.22);
 }
 /* an old silk skirt wrapped around a stalagmite's base — flared at the
    floor, cinched where the wrapping gave out */
@@ -1342,7 +1453,7 @@ function webWrapGeo(r,hgt){
    a ceiling it reads as a flat billboard floating in mid-air, which is
    exactly what it looked like. A hanging web has to narrow. */
 function webVeilGeo(wdt,hgt){
-  const g=new THREE.PlaneGeometry(wdt,hgt,5,5);
+  const g=new THREE.PlaneGeometry(wdt,hgt,4,4);
   const pos=g.attributes.position, seed=Math.random()*9;
   for(let i=0;i<pos.count;i++){
     const x=pos.getX(i), y=pos.getY(i);
@@ -1359,7 +1470,7 @@ function webVeilGeo(wdt,hgt){
 /* a hanging streamer: tall narrow strip, rooted at the top, tapering and
    twisting as it falls — the thing that brushes your face in a tunnel */
 function webStreamerGeo(wdt,len){
-  const g=new THREE.PlaneGeometry(wdt,len,2,6);
+  const g=new THREE.PlaneGeometry(wdt,len,1,6);
   const pos=g.attributes.position, seed=Math.random()*9;
   const tw=rand(-1.6,1.6);
   for(let i=0;i<pos.count;i++){
@@ -1377,11 +1488,16 @@ function webStreamerGeo(wdt,len){
 const _sUP=new THREE.Vector3(0,1,0), _sDir=new THREE.Vector3();
 function strandMesh(ax,ay,az,bx,by,bz,wdt){
   _sDir.set(bx-ax,by-ay,bz-az);
-  const L=_sDir.length();
-  const m=new THREE.Mesh(new THREE.PlaneGeometry(wdt,L,1,1));
+  const L=_sDir.length(), flat=Math.hypot(bx-ax,bz-az), n=L>0.8? 3 : 1;
+  const m=new THREE.Mesh(new THREE.PlaneGeometry(wdt,L,1,n));
   m.position.set((ax+bx)/2,(ay+by)/2,(az+bz)/2);
   m.quaternion.setFromUnitVectors(_sUP,_sDir.normalize());
   m.rotateY(Math.random()*Math.PI);
+  if(n>1){                                   // it hangs: dead straight is wire
+    const d=_sDir.set(0,-1,0).applyQuaternion(m.quaternion.clone().invert()).multiplyScalar(flat*(0.03+0.07*hash(ax*3.7+bz*5.1)));
+    const P=m.geometry.attributes.position;
+    for(let i=0;i<P.count;i++){ const t=P.getY(i)/L+0.5, k=4*t*(1-t); P.setXYZ(i,P.getX(i)+d.x*k,P.getY(i)+d.y*k,P.getZ(i)+d.z*k); }
+  }
   return m;
 }
 
@@ -1575,14 +1691,14 @@ class QuadAcc{
     this.idx.push(this.vc,this.vc+1,this.vc+2);
     this.vc+=3;
   }
-  mesh(mat){
-    const g=new THREE.BufferGeometry();
+  mesh(mat){ return new THREE.Mesh(this.fill(new THREE.BufferGeometry()),mat); }
+  fill(g){
     g.setAttribute("position",new THREE.Float32BufferAttribute(this.pos,3));
     g.setAttribute("normal",new THREE.Float32BufferAttribute(this.nor,3));
     g.setAttribute("uv",new THREE.Float32BufferAttribute(this.uv,2));
     if(this.col.length) g.setAttribute("color",new THREE.Float32BufferAttribute(this.col,3));
     g.setIndex(this.idx);
-    return new THREE.Mesh(g,mat);
+    return g;
   }
 }
 
@@ -2162,6 +2278,7 @@ export function buildCave(){
      square at every cell edge — pale plates lying on the floor. The threads
      are the alpha; the fade is a vertex alpha, lobed round each brood and
      run to zero along any edge it meets water or the drop, so no cell shows. ---- */
+  let looseAcc, looseMesh;
   {
     const sq=new QuadAcc(), lob=CAVE.broods.map(()=>[Math.random()*7,Math.random()*7]);
     const ok=(x,y)=>{ const c=codeAt(x,y); return c!==3&&c!==5&&c!==7; };
@@ -2194,15 +2311,10 @@ export function buildCave(){
         sq.triNC(q(x0,z1),q(x1,z0),q(x0,z0), nq(x0,z1),nq(x1,z0),nq(x0,z0), [uq(x0,z1),uq(x1,z0),uq(x0,z0)], [A,C2,D2]);
       }
     }
-    if(sq.vc){
-      const mat=new THREE.MeshPhongMaterial({map:silkLayerTex(), color:0xe6eaec, emissive:0x15191b,
-        specular:0x5a6268, shininess:26, transparent:true, depthWrite:false, vertexColors:true,
-        polygonOffset:true, polygonOffsetFactor:-2, polygonOffsetUnits:-2});
-      /* the vertex colour is the density: into the alpha, never the tint */
-      mat.onBeforeCompile=sh=>{ sh.fragmentShader=sh.fragmentShader.replace("#include <color_fragment>",
-        "diffuseColor.a*=vColor.r;"); };
-      scene.add(sq.mesh(mat));
-    }
+    silkMats();
+    const mat=silkMaterial(silkLayerTex(),{raw:true, color:0xe6eaec, haze:0.9, hazeRep:0.43, burn:0.45});
+    mat.polygonOffset=true; mat.polygonOffsetFactor=-2; mat.polygonOffsetUnits=-2;
+    looseAcc=sq; looseMesh=new THREE.Mesh(new THREE.BufferGeometry(),mat);     // filled once the drapes have joined it: one draw for both
   }
   /* ---- dripstone: wet, glossy, grown in matching pairs — merged into a
      single mesh each way (floor spires / ceiling hangers), plus one merged
@@ -2423,9 +2535,9 @@ export function buildCave(){
      veils choke the squeeze mouths, and the oldest stalagmites are
      wrapped. Density is still the wayfinding: it thickens toward broods. */
   {
-    const sheets=[[],[]], fans=[[],[]], tornV=[], strands=[], funnels=[];
+    const sheets=[[],[]], fans=[], tornV=[], strands=[], funnels=[], keepS=new Set();
     const pickSheet=m=>sheets[Math.floor(Math.random()*2)].push(m);
-    const pickFan=m=>fans[Math.floor(Math.random()*2)].push(m);
+    const pickFan=m=>{ if(Math.random()<0.5) m.geometry.attributes.uv.array.forEach((v,i,a)=>{ if(!(i&1)) a[i]=1-v; }); fans.push(m); };
     const broodDist=(x,y)=>Math.min(...broods.map(b=>Math.hypot(x-b.cx,y-b.cy)));
     const solid=c=>c===1||c===7;
     const faceYaw=(dx,dy)=> dx? (dx>0?-Math.PI/2:Math.PI/2) : (dy>0?Math.PI:0);
@@ -2609,6 +2721,60 @@ export function buildCave(){
         pickSheet(w);
       }
     }
+    /* the brood's own walls: old sheet laid from the rock down onto the
+       floor, layer on layer, at the height a lantern reaches — the canopy is
+       ten metres up and only ever a rumour. Hung round the edge of the room,
+       never between you and the eggs. Placed off a hash, not the stream. It is the
+       loose silk itself with a density to it: the drawn webs stretched over
+       three metres were straw. */
+    const drapes=looseAcc;
+    /* from a line at (x,z), `top` up, down and out along (ox,oz) to the floor */
+    const drape=(x,z,ox,oz,wTop,flare,top,out,sd,onRock)=>{
+      const NU=7, NV=6, tx=-oz, tz=ox, V=[];
+      for(let j=0;j<=NV;j++)for(let i=0;i<=NU;i++){
+        const u=i/NU, v=j/NV;
+        const uu=(u-0.5)*wTop*(1+(flare-1)*v-0.20*Math.sin(v*Math.PI))+0.2*Math.sin(v*5+sd)*v;
+        const o2=out*Math.pow(v,1.5)*(0.8+0.3*Math.sin(u*6+sd));
+        const wx=x+tx*uu+ox*o2, wz=z+tz*uu+oz*o2, k=onRock*(1-v), h=top-(onRock?0.4*Math.abs(Math.sin(u*Math.PI*3+sd)):0);
+        const y=floorYAt(wx,wz)+0.04+h*Math.pow(1-v,1.25)+0.10*Math.sin(u*9+sd*2)*Math.sin(v*Math.PI), F=wallField(wx,y,wz);
+        const edge=Math.min(1,Math.min(u,1-u)*3.4)*Math.min(1,(1-v)*4+0.25)*(onRock?Math.min(1,v*5):1);
+        const f=clamp(edge*(0.72+0.45*Math.sin(u*7+sd)*Math.sin(v*5+sd*1.7)),0,1);
+        V.push({p:[wx+F.x*k,y,wz+F.z*k], t:[uu/1.15+sd,v*Math.hypot(top,out)/1.15], c:[f*1.35,-1,0]});
+      }
+      const n=[ox,0,oz], W=NU+1;
+      for(let j=0;j<NV;j++)for(let i=0;i<NU;i++){ const a=V[j*W+i], b=V[j*W+i+1], c=V[(j+1)*W+i+1], d=V[(j+1)*W+i];
+        drapes.triNC(a.p,b.p,c.p,n,n,n,[a.t,b.t,c.t],[a.c,b.c,c.c]); drapes.triNC(a.p,c.p,d.p,n,n,n,[a.t,c.t,d.t],[a.c,c.c,d.c]); }
+    };
+    /* and off the formations standing round it, down to the floor on the side
+       away from the eggs */
+    for(const o of CAVE.obstacles){
+      if(o.r!==0.45&&o.r!==0.55) continue;
+      for(const b of broods){
+        const bp=cellToWorld3(b.cx,b.cy), d=Math.hypot(o.x-bp.x,o.z-bp.z), H=k=>hash(o.x*3.1+o.z*7.7+k*5.3);
+        if(d<4||d>17||H(1)>0.75) continue;
+        for(let q=0;q<2;q++){
+          const a=Math.atan2(o.z-bp.z,o.x-bp.x)+(H(2+q)-0.5)*3.4, out=1.1+1.3*H(4+q);
+          if(cellAt3(o.x+Math.cos(a)*(out+0.6),o.z+Math.sin(a)*(out+0.6))!==0) continue;
+          drape(o.x+Math.cos(a)*o.r*0.3,o.z+Math.sin(a)*o.r*0.3,Math.cos(a),Math.sin(a),0.35,5.5+3*H(6+q),(o.r===0.55?1.9:0.9)+0.7*H(8+q),out,H(9+q)*7,0);
+        }
+      }
+    }
+    broods.forEach((b,bi)=>{
+      const bp=cellToWorld3(b.cx,b.cy);
+      for(let q=0;q<13;q++){
+        const H=k=>hash(bi*37.1+q*11.3+k*5.7+b.cx), ang=(q+H(1)*0.7)/13*Math.PI*2;
+        let d=2, cx=0, cy=0, px=-1, py=-1;
+        for(;d<20;d+=0.2){ const c=worldToCell3(bp.x+Math.cos(ang)*d,bp.z+Math.sin(ang)*d); cx=c.cx; cy=c.cy;
+          const k=codeAt(cx,cy); if(k===1) break; if(k===2||k===5||k===6||k===7||k===3) { d=99; break; } px=cx; py=cy; }
+        if(d>=20||px<0||Math.abs(cx-px)+Math.abs(cy-py)!==1||d<5.2) continue;
+        const dx=cx-px, dy=cy-py, p=cellToWorld3(px,py), tx=dy?1:0, tz=dx?1:0;
+        const hit=clamp((bp.x+Math.cos(ang)*d-p.x)*tx+(bp.z+Math.sin(ang)*d-p.z)*tz,-1.1,1.1);
+        for(let lay=0,n=H(10)>0.6?2:1;lay<n;lay++){
+          const top=Math.min(2.0+2.8*H(4+lay)*(lay?0.6:1),ceilH[py][px]-0.6), out=0.9+1.5*H(6+lay)*(lay?1.3:1);
+          drape(p.x+dx*(E-0.05)+tx*hit, p.z+dy*(E-0.05)+tz*hit, -dx,-dy, 2.8+1.6*H(2+lay), 1.05, top, out, H(8+lay)*7, 1);
+        }
+      }
+    });
     /* the den reads from the CEILING: every chamber dome is rigged —
        sheets slung under the vault, veils hanging off the stalactite
        line, long streamers, and lines crisscrossing between vault points.
@@ -2732,8 +2898,9 @@ export function buildCave(){
             co.rotation.set(rand(-0.25,0.25),Math.random()*7,rand(-0.25,0.25));
             for(let k=0;k<2;k++){
               const ox=rand(-0.16,0.16), oz=rand(-0.16,0.16);
-              strands.push(strandMesh(px+ox, hy+half*0.85, pz+oz,
-                px+ox*3+rand(-0.4,0.4), cv-0.05, pz+oz*3+rand(-0.4,0.4), rand(0.03,0.055)));
+              const ln=strandMesh(px+ox, hy+half*0.85, pz+oz,
+                px+ox*3+rand(-0.4,0.4), cv-0.05, pz+oz*3+rand(-0.4,0.4), rand(0.03,0.055));
+              keepS.add(ln); strands.push(ln);
             }
           }
           else {
@@ -2775,7 +2942,14 @@ export function buildCave(){
           const F=wallField(hub[0],hy,hub[2]);
           hub[0]+=F.x*0.8; hub[2]+=F.z*0.8;
           const u=[-dy*0.7071,0,dx*0.7071];
-          orbWeb(WL,hub,u,up,rad,{w:0.9+density*0.4});
+          /* moored: each corner of the frame runs on to the rock it faces */
+          const moor=(q,a)=>{ const ca=Math.cos(a), sa=Math.sin(a);
+            const vx=u[0]*ca, vz=u[2]*ca, tx=vx*dx>1e-3? (p.x+dx*E-q[0])/vx : 99, tz=vz*dy>1e-3? (p.z+dy*E-q[2])/vz : 99;
+            const tv=sa>0? (ceilYAt(q[0],q[2])-q[1])/sa : sa<0? (floorYAt(q[0],q[2])-q[1])/sa : 99, t=Math.min(tx,tz,tv);
+            if(t<0.02||t>2.2) return null;
+            const x=q[0]+vx*t, y=q[1]+sa*t, z=q[2]+vz*t, F=wallField(x,y,z), k=t===tv?0:1;
+            return [x+F.x*k,y,z+F.z*k]; };
+          orbWeb(WL,hub,u,up,rad,{w:0.9+density*0.4, moor, maxU:back*0.96});
         }
       }
       /* strung between two formations standing close */
@@ -2813,7 +2987,11 @@ export function buildCave(){
           const pool=Math.random()<0.4? top : ground;
           if(!pool.length) continue;
           const t=pool[Math.floor(Math.random()*pool.length)], d=Math.hypot(t[0]-a[0],t[1]-a[1],t[2]-a[2]);
-          WL.sag(a,t,d*rand(0.02,0.06),Math.max(3,Math.round(d/0.8)),0.8);
+          const dr=d*rand(0.02,0.06), n=Math.max(3,Math.round(d/0.8));
+          WL.sag(a,t,dr*1.6,n,0.8);
+          /* each is a hank, not a wire: finer threads leaving the same place and parting */
+          for(let k=0;k<(t[1]>3?1:3);k++){ const h=j=>hash(a[0]*9.1+t[2]*5.3+k*3.7+j*1.9)-0.5;
+            WL.sag([a[0]+h(1)*0.3,a[1]+h(2)*0.12,a[2]+h(3)*0.3],[t[0]+h(4)*1.5,t[1],t[2]+h(5)*1.5],dr*(2+2*h(6)),n,0.36); }
         }
         tangleWeb(WL,top,40,0.9);
         tangleWeb(WL,cloudPts([bp.x,1.1,bp.z],1.4,0.55,1.4,24),90,1.0);   // the tangle over the eggs
@@ -2823,8 +3001,12 @@ export function buildCave(){
     const flush=(arr,mat)=>{ if(arr.length){ scene.add(mergeStatic(arr,mat));
       for(const m of arr) m.geometry.dispose(); } };
     flush(sheets[0],webSheetMats[0]); flush(sheets[1],webSheetMats[1]);
-    flush(fans[0],webFanMats[0]);     flush(fans[1],webFanMats[1]);
-    flush(tornV,webTornMat);          flush(strands,webStrandMat);
+    if(looseAcc.vc){ looseSilk(looseAcc,looseMesh.geometry); scene.add(looseMesh); }
+    flush(fans,webFanMat);            flush(tornV,webTornMat);
+    { const m=mergeStatic(strands,webStrandMat), a=new Float32Array(m.geometry.attributes.position.count*2);
+      let o=0;                               // what holds up a cocoon outlives the fire beside it
+      for(const s of strands){ const n=s.geometry.attributes.position.count; if(keepS.has(s)) for(let i=0;i<n;i++) a[(o+i)*2+1]=1; o+=n; s.geometry.dispose(); }
+      m.geometry.setAttribute("aSk",new THREE.BufferAttribute(a,2)); scene.add(m); }
     flush(funnels,webFunnelMat);
   }
   /* ---- fungus: the level's light grid (cold records; silent; no buzz) ----
@@ -2883,8 +3065,9 @@ export function buildCave(){
          lantern, emissiveMap gives gill-lines/rims/pores their own glow
          while lights.js drives the emissive COLOR (so shapes keep shading) */
       const glowMat=new THREE.MeshPhongMaterial({color:0xc9d2cf, map:FSKIN.map,
-        emissive:0x081418, emissiveMap:FSKIN.emit, specular:0x1a2426, shininess:14,
+        emissive:0x081418, emissiveMap:FSKIN.emit, specular:0x0d1213, shininess:9,
         side:THREE.DoubleSide});           // the mycelium cords are open ribbons
+      glowMat.onBeforeCompile=fungusCompile;
       const parts=[];
       /* every fruiting body books the point its cords leave from: a root
          system that starts at the group's average position starts inside
@@ -3672,6 +3855,8 @@ export function updateCave(dt){
   updateSpores(dt,camera,STATE.lanternOn? 0.55+0.45*STATE.lanternCharge : 0);
   updateRockDust(dt,camera);
   { const U=SILK_LINE_MAT.uniforms;                 // the threads catch the flame
-    U.uLP.value.copy(LANT.point.position); U.uLI.value=LANT.point.intensity; }
+    U.uLP.value.copy(LANT.point.position); U.uLI.value=LANT.point.intensity;
+    FUNGUS_LIFE.value=tN*0.55;
+    CAVE.broods.forEach((b,i)=>burnSilk(i,b.center.x,0,b.center.z,b.burned?(b.burnT||0):-1)); }
   updateMist(dt,camera);
 }
