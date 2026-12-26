@@ -8,6 +8,7 @@ export const AU = {
   vol:{master:0.90, music:0.75, sound:0.90},
   humVoices:null, proxGain:null, proxOsc:null, proxPan:null,
   breathGain:null, breathPan:null,
+  proxLP:null, breathBP:null, shut:0,   // the filters a closing door muffles the entity with (monsterVoices)
   heartTimer:0, stepTimer:0,
   droneGain:null,                       // level-0 drone bed (faded out in THE END)
   spiderBedGain:null, spiderBedPan:null, // the librarian's skitter, bound in spider.js
@@ -76,7 +77,7 @@ export function audioInit(){
   const pg=AU.proxGain=C.createGain(); pg.gain.value=0;
   const po=AU.proxOsc=C.createOscillator(); po.type="sawtooth"; po.frequency.value=46;
   const po2=C.createOscillator(); po2.type="square"; po2.frequency.value=49.3;
-  const pf=C.createBiquadFilter(); pf.type="lowpass"; pf.frequency.value=240;
+  const pf=AU.proxLP=C.createBiquadFilter(); pf.type="lowpass"; pf.frequency.value=240;
   po.connect(pf); po2.connect(pf); pf.connect(pg);
   const pp=AU.proxPan=C.createStereoPanner?C.createStereoPanner():null;
   if(pp){ pg.connect(pp); pp.connect(AU.sfx); } else pg.connect(AU.sfx);
@@ -88,7 +89,7 @@ export function audioInit(){
     const d=buf.getChannelData(0);
     for(let i=0;i<len;i++) d[i]=Math.random()*2-1;
     const src=C.createBufferSource(); src.buffer=buf; src.loop=true;
-    const bp=C.createBiquadFilter(); bp.type="bandpass"; bp.frequency.value=420; bp.Q.value=0.8;
+    const bp=AU.breathBP=C.createBiquadFilter(); bp.type="bandpass"; bp.frequency.value=420; bp.Q.value=0.8;
     const breathe=C.createGain(); breathe.gain.value=0.5;
     const blfo=C.createOscillator(); blfo.frequency.value=0.45;
     const blfoG=C.createGain(); blfoG.gain.value=0.45;
@@ -392,12 +393,13 @@ export function sfxHeartbeat(){
     o.connect(g);g.connect(AU.sfx);o.start(t+dt);o.stop(t+dt+0.3);
   });
 }
-export function panTo(x,z){
+export function panTo(x,z,from=STATE.pos){
   /* stereo pan (-1..1) of a world point relative to where the player is facing.
+     `from` is where the ears are, for a cutscene that has walked them off STATE.pos.
      A sub-linear power curve widens oblique angles: raw sin clusters
      anything not hard-left/right near the centre, which made sources
      hard to localize. */
-  const rel=((Math.atan2(x-STATE.pos.x,z-STATE.pos.z)-(STATE.yaw+Math.PI))%(Math.PI*2)+Math.PI*3)%(Math.PI*2)-Math.PI;
+  const rel=((Math.atan2(x-from.x,z-from.z)-(STATE.yaw+Math.PI))%(Math.PI*2)+Math.PI*3)%(Math.PI*2)-Math.PI;
   const s=Math.sin(rel);
   return clamp(-Math.sign(s)*Math.pow(Math.abs(s),0.62),-1,1)*0.95;
 }
