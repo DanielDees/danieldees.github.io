@@ -7,6 +7,7 @@ import { STATE, monster, spider } from "./state.js";
 import { lights, lightPool, hemi, LIGHT_BIND_RADIUS, LIGHT_FADE_START } from "./scene.js";
 import { AU, panTo, sfxFlickTick } from "./audio.js";
 import { WALL_H } from "./map.js";
+import { practicalLights, roomLight, stripHue } from "./library.js";
 
 const FLICKER_PATTERNS=5;
 /* the breaker's power-on: SURGE_DIP of brown-out as the load comes on, then
@@ -202,7 +203,8 @@ export function updateLights(dt,t){
       L.glowMat.color.setRGB(vb*bp,
         lerp(lerp(0.97,0.90,L.dimY),0.60,warmth)*vb*bp,
         lerp(lerp(0.88,0.62,L.dimY),0.26,warmth)*vb*bp);
-      if(L.warm) L.tubeMat.color.setRGB(v,v,v);   // gradient map supplies the hue
+      if(STATE.level===1) stripHue(L,vb,bp,warmth);
+      else if(L.warm) L.tubeMat.color.setRGB(v,v,v);   // gradient map supplies the hue
       else L.tubeMat.color.setRGB(vb,
         lerp(lerp(0.965,0.89,L.dimY),0.60,warmth)*vb,
         lerp(lerp(0.81,0.56,L.dimY),0.26,warmth)*vb);
@@ -245,11 +247,20 @@ export function updateLights(dt,t){
   const TUBE_SPLIT_D=10;
   const setJob=(n,x,z,y,I,L)=>{ const j=_jobs[n]||(_jobs[n]={}); j.x=x; j.z=z; j.y=y; j.I=I; j.L=L; };
   let jobsN=0;
-  for(let ci=0; ci<candN; ci++){
+  const lib=STATE.level===1;
+  if(lib){
+    for(const L of lights) L.poolK=0;
+    for(const p of practicalLights()) if(jobsN<lightPool.length) setJob(jobsN++, p.x,p.z,p.y, p.I, p);
+  }
+  /* a strip hung out of reach of the floor takes a slot only when the low ones have theirs */
+  for(let ci=0, high=0; ; ci++){
+    if(ci>=candN){ if(!lib||high) break; high=1; ci=-1; continue; }
     if(jobsN>=lightPool.length) break;
+    if(lib&&(_cand[ci].L.fixY>11.4?1:0)!==high) continue;
     const L=_cand[ci].L, dist=Math.sqrt(_cand[ci].d2);
     let fade=clamp((LIGHT_BIND_RADIUS-dist)/band,0,1);
     fade=fade*fade*(3-2*fade); // smoothstep
+    if(lib) L.poolK=fade;      // the rest of its light is laid on by roomLight
     /* dying tubes cast half the light; the entity's aura physically dims
        fixtures around it so floor & walls darken with it in true 3D */
     const I=base*L.on*fade*(L.warm? 0.5:L.bright)*(1-(L.near||0)*0.35);
@@ -265,12 +276,14 @@ export function updateLights(dt,t){
       const j=_jobs[i];
       pl.position.x=j.x; pl.position.z=j.z; pl.position.y=j.y;
       pl.intensity=j.I;
+      pl.distance=j.L.reach||11;
       /* warmth >1 (shockwave) extrapolates the gradient into red — clamp so
          the channels never go negative and subtract light */
       if(j.L.cold){                                // fungus glow: the colony's own cold color
         const c=j.L.poolCol;
         if(c) pl.color.setRGB(c[0],c[1],c[2]); else pl.color.setRGB(0.36,0.86,1);
       }
+      else if(lib) pl.color.setRGB(j.L.hue[0],j.L.hue[1],j.L.hue[2]);
       else pl.color.setRGB(1,
         Math.max(0, lerp(lerp(0.933,0.875,j.L.dimY),0.55,j.L.warmth)),
         Math.max(0, lerp(lerp(0.753,0.55,j.L.dimY),0.20,j.L.warmth)));
@@ -300,4 +313,5 @@ export function updateLights(dt,t){
                  : STATE.level===1? (STATE.libDim? 0.032:0.048)
                  : (STATE.powerOn? 0.10:0.08)) * STATE.ambDim;
   hemi.intensity = lerp(hemi.intensity, hemiTgt, 0.1);
+  if(lib) roomLight(dt,t);
 }
