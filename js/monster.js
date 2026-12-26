@@ -1,8 +1,8 @@
 /* ---------------- the entity ---------------- */
 import { clamp, lerp, angLerp, rand, hash } from "./utils.js";
 import { STATE, monster } from "./state.js";
-import { scene, markShared } from "./scene.js";
-import { W, H, CELL, cellToWorld, worldToCell, isWall, losCells, bfsPath, randomOpenCell, farOpenWorldPoint } from "./map.js";
+import { scene, markShared, camera, lights, LIGHT_BIND_RADIUS, LIGHT_FADE_START } from "./scene.js";
+import { W, H, CELL, cellToWorld, worldToCell, isWall, losCells, bfsPath, farOpenWorldPoint } from "./map.js";
 import { AU, panTo, sfxAlert, sfxStinger, sfxGroan, sfxHeartbeat, sfxKnock, sfxShockwave,
          sfxTeleport } from "./audio.js";
 import { makeCanvas } from "./textures.js";
@@ -373,16 +373,16 @@ function buildWireBody(B){
 }
 
 export function makeMonster(){
-  const WR={t:{value:0}, a:{value:1}};
+  const WR={t:{value:0}, a:{value:1}, f:{value:1}};
   const mat=new THREE.MeshPhongMaterial({color:0xffffff, vertexColors:true,
-    specular:0x4a453b, shininess:26, skinning:true});
+    specular:0x4a453b, shininess:26, skinning:true, transparent:true});
   mat.onBeforeCompile=sh=>{
-    sh.uniforms.uWT=WR.t; sh.uniforms.uWA=WR.a;
+    sh.uniforms.uWT=WR.t; sh.uniforms.uWA=WR.a; sh.uniforms.uWF=WR.f;
     sh.vertexShader=sh.vertexShader
       .replace("#include <common>",`#include <common>
 attribute vec4 aWr; attribute vec2 aPh; attribute vec3 aLay;
-uniform float uWT; uniform float uWA;
-varying vec4 vLay;`)
+uniform float uWT; uniform float uWA; uniform float uWF;
+varying vec4 vLay; varying float vThin;`)
       /* a wire is never drawn thinner than about a pixel (it would break into
          sparkle down the corridor), and pays for it in gloss */
       .replace("#include <begin_vertex>",`#include <begin_vertex>
@@ -392,10 +392,13 @@ varying vec4 vLay;`)
   float wmin=wd*0.0015/projectionMatrix[1][1];
   float wsw=max(0.0,sin(aPh.x*0.42-uWT*0.9)-0.82)*2.6;
   transformed+=normal*(max(wmin-aPh.y,0.0)+aPh.y*wsw);
-  vLay=vec4(aLay,aWr.w*min(1.0,aPh.y/(wmin*2.0)));`);
+  vLay=vec4(aLay,aWr.w*min(1.0,aPh.y/(wmin*2.0)));
+  /* it thins from the feet up, the head last */
+  vThin=clamp(uWF*1.7-0.7*(1.0-clamp(position.y/3.0,0.0,1.0)),0.0,1.0);`);
     sh.fragmentShader=sh.fragmentShader
-      .replace("#include <common>","#include <common>\nvarying vec4 vLay;")
+      .replace("#include <common>","#include <common>\nvarying vec4 vLay; varying float vThin;")
       .replace("#include <specularmap_fragment>",`float specularStrength=vLay.w;
+  diffuseColor.a*=vThin;
   if(vLay.z>=0.0){
     float lk=0.5+0.5*dot(vLay.xy,vec2(cos(vLay.z),sin(vLay.z)));
     lk=mix(0.62+0.6*lk*lk,0.8,smoothstep(1.2,3.2,vViewPosition.z));
@@ -408,6 +411,9 @@ varying vec4 vLay;`)
   body.add(B.hips);
   body.updateMatrixWorld(true);
   body.bind(new THREE.Skeleton(list));
+  /* blended, so that it can fade, yet drawn as an opaque thing would be: over
+     the decals, under its own aura, and still writing depth */
+  body.renderOrder=-0.5;
   body.frustumCulled=false;                 // the bind-pose bounds don't follow a flailing arm
   g.add(body);
   g.userData.B=B; g.userData.WR=WR; g.userData.body=body;
@@ -723,12 +729,238 @@ export function escalateMonster(){
     }
   }
 }
+/* ---------------- what the player can see ---------------- */
+/** Is the straight line a→b clear of wall? Exact: every cell it passes through. */
+export function sightLine(ax,az,bx,bz){
+  const x0=ax/CELL+W/2, y0=az/CELL+H/2, dx=bx/CELL+W/2-x0, dy=bz/CELL+H/2-y0;
+  let cx=Math.floor(x0), cy=Math.floor(y0);
+  const sx=dx>0?1:-1, sy=dy>0?1:-1, ix=dx?Math.abs(1/dx):Infinity, iy=dy?Math.abs(1/dy):Infinity;
+  let tx=dx?((dx>0?cx+1:cx)-x0)/dx:Infinity, ty=dy?((dy>0?cy+1:cy)-y0)/dy:Infinity;
+  for(;;){
+    if(isWall(cx,cy)) return false;
+    if(Math.min(tx,ty)>=1) return true;
+    if(tx<ty){ tx+=ix; cx+=sx; } else { ty+=iy; cy+=sy; }
+  }
+}
+const BODY_R=0.55, FOG_END=55;
+/** How much of a body at (x,z) is clear of the walls from `eye` {x,z,yaw,half}:
+    0 none … 7 all its width. Outside the view it is 0, unless `round`. */
+export function witness(eye,x,z,round=false){
+  const dx=x-eye.x, dz=z-eye.z, d=Math.hypot(dx,dz);
+  if(d>FOG_END) return 0;
+  if(d<1.2) return 7;
+  if(!round && Math.abs(wrap(Math.atan2(-dx,-dz)-eye.yaw))>eye.half+1.6/d) return 0;   // an arm's length past the edge of the frame
+  const px=-dz/d*BODY_R, pz=dx/d*BODY_R;
+  let n=0;
+  for(let k=-3;k<=3;k++) if(sightLine(eye.x,eye.z,x+px*k/3,z+pz*k/3)) n++;
+  return n;
+}
+const _eye={x:0,z:0,yaw:0,half:1};
+function playerEye(){
+  _eye.x=camera.position.x; _eye.z=camera.position.z; _eye.yaw=camera.rotation.y;
+  _eye.half=Math.atan(Math.tan(camera.fov*Math.PI/360)*camera.aspect);
+  return _eye;
+}
+/* how much lamplight a body at (x,z) has on it and on the wall it is seen
+   against: 0 is the dark, about 1 is a lamp's own pool */
+function lampAt(eye,x,z){
+  const dx=x-eye.x, dz=z-eye.z, d=Math.hypot(dx,dz)||1, ux=dx/d, uz=dz/d;
+  let r=d; const end=Math.min(d+16,40);
+  while(r<end){ const c=worldToCell(eye.x+ux*(r+0.5),eye.z+uz*(r+0.5)); if(isWall(c.cx,c.cy)) break; r+=0.5; }
+  const hx=eye.x+ux*r, hz=eye.z+uz*r;
+  let on=0, back=0;
+  for(const L of lights){
+    const a=Math.hypot(L.world.x-x,L.world.z-z), b=Math.hypot(L.world.x-hx,L.world.z-hz); if(a>8&&b>8) continue;
+    const reach=clamp((LIGHT_BIND_RADIUS-Math.hypot(L.world.x-eye.x,L.world.z-eye.z))/(LIGHT_BIND_RADIUS-LIGHT_FADE_START),0,1), I=(L.warm?0.5:L.bright)*reach;
+    if(a<8) on+=I*Math.pow(1-a/8,1.5);
+    if(b<8) back+=I*Math.pow(1-b/8,1.5);
+  }
+  return Math.max(on,back);
+}
+
+/* ---------------- the stalk ----------------
+   Until it comes for you it follows you, on its own legs, by ways you cannot
+   see down. It keeps rock between itself and your eye, waits only where it is
+   hidden, and now and then crosses an opening at the dark end of what you are
+   looking at. Noticed, it is already going: on behind the next thing, thinning
+   as it goes. It is never put anywhere: the lamps have failed along the whole
+   way it came, so they are down before there is anything to see. */
+/* one row per objective cleared: seconds between crossings, metres it lets
+   itself be seen at, cells it will cross in view, seconds it lingers once
+   noticed, seconds to fade, how solid it is by cover and in the open, and its
+   pace when it is unseen and has ground to make up */
+const NERVE=[
+  {gap:[18,32], near:20.5, far:36, run:2, linger:0.40, fade:1.3, by:0.68, open:0.00, pace:5.4},
+  {gap:[14,26], near:19.5, far:35, run:2, linger:0.60, fade:1.5, by:0.76, open:0.06, pace:5.8},
+  {gap:[10,20], near:18.5, far:33, run:2, linger:0.80, fade:1.8, by:0.84, open:0.12, pace:6.2},
+  {gap:[7,14],  near:17.5, far:31, run:3, linger:1.05, fade:2.1, by:0.92, open:0.20, pace:6.6},
+  {gap:[4,10],  near:16.5, far:29, run:3, linger:1.30, fade:2.4, by:1.00, open:0.28, pace:7.0}];
+const nerve=()=>NERVE[Math.min(NERVE.length-1,monster.escalation)];
+/** The per-objective numbers, and where it is up to: read by the tests. */
+export const stalk={after:false, mode:"trail", next:20, think:0, wait:0, noticed:0, run:null, going:false, hid:0, solid:1, rows:NERVE};
+function resetStalk(){
+  const s=stalk, g=nerve().gap;
+  s.after=false; s.mode="trail"; s.next=rand(g[0],g[1])*0.6; s.think=s.wait=s.noticed=s.hid=0; s.going=false; s.solid=0; s.run=null;
+}
+/** All of it there at once, for the scripted shots and the kill. */
+export function monsterWhole(){
+  stalk.solid=1; const u=monster.mesh.userData; u.WR.f.value=1; u.body.visible=true;
+}
+/* one look over the floor from where the player stands: what they could see if
+   they turned (1 hidden · 2 seen, with cover a step away · 3 seen, in the
+   open), and the least conspicuous way from here to everywhere */
+const N=W*H, _see=new Uint8Array(N), _cost=new Float32Array(N), _from=new Int16Array(N), _hk=new Float32Array(N*9), _hv=new Int16Array(N*9);
+const STEP=[[1,0],[0,1],[-1,0],[0,-1],[1,1],[-1,1],[-1,-1],[1,-1]];
+const cellX=k=>(k%W-W/2+0.5)*CELL, cellZ=k=>(((k/W)|0)-H/2+0.5)*CELL;
+function survey(m,eye,near){
+  for(let k=0;k<N;k++){
+    const cx=k%W, cy=(k/W)|0;
+    if(isWall(cx,cy)){ _see[k]=0; continue; }
+    const x=cellX(k), z=cellZ(k);
+    _see[k]=Math.hypot(x-eye.x,z-eye.z)<FOG_END && sightLine(eye.x,eye.z,x,z)? 3 : 1;
+  }
+  for(let k=0;k<N;k++) if(_see[k]===3 && (_see[k+1]===1||_see[k-1]===1||_see[k+W]===1||_see[k-W]===1)) _see[k]=2;
+  _cost.fill(Infinity); _from.fill(-1);
+  const c=worldToCell(m.pos.x,m.pos.z), s=c.cy*W+c.cx;
+  let n=0;
+  const push=(c0,v)=>{ let i=n++; while(i){ const p=(i-1)>>1; if(_hk[p]<=c0) break; _hk[i]=_hk[p]; _hv[i]=_hv[p]; i=p; } _hk[i]=c0; _hv[i]=v; };
+  _cost[s]=0; push(0,s);
+  while(n){
+    const c0=_hk[0], k=_hv[0], lk=_hk[--n], lv=_hv[n];
+    let i=0; for(;;){ let j=2*i+1; if(j>=n) break; if(j+1<n&&_hk[j+1]<_hk[j]) j++; if(_hk[j]>=lk) break; _hk[i]=_hk[j]; _hv[i]=_hv[j]; i=j; } _hk[i]=lk; _hv[i]=lv;
+    if(c0>_cost[k]) continue;
+    const cx=k%W, cy=(k/W)|0;
+    for(let q=0;q<8;q++){
+      const ox=STEP[q][0], oy=STEP[q][1], j=(cy+oy)*W+cx+ox;
+      if(isWall(cx+ox,cy+oy) || (q>3&&(isWall(cx+ox,cy)||isWall(cx,cy+oy)))) continue;
+      const close=Math.hypot(cellX(j)-eye.x,cellZ(j)-eye.z)<near? 30:0;
+      const c1=c0+(q>3?5.66:4)+(_see[j]===3?36:_see[j]===2?7:0)+close;
+      if(c1<_cost[j]){ _cost[j]=c1; _from[j]=k; push(c1,j); }
+    }
+  }
+}
+const pt=k=>({x:cellX(k),z:cellZ(k)});
+function wayTo(k){
+  const p=[]; for(let i=k;i>=0&&_from[i]>=0;i=_from[i]) p.push({x:cellX(i),z:cellZ(i)});
+  return p.length? p.reverse() : [pt(k)];
+}
+/* the nearest place out of sight, and not toward the player */
+function nearestCover(d,eye){
+  let best=-1, bs=Infinity;
+  for(let k=0;k<N;k++) if(_see[k]===1 && _cost[k]<bs+20){
+    if(_cost[k]===0 && Math.hypot(cellX(k)-monster.pos.x,cellZ(k)-monster.pos.z)<0.6) continue;
+    const e=Math.hypot(cellX(k)-eye.x,cellZ(k)-eye.z), s=_cost[k]+Math.max(0,d-e)*4;
+    if(s<bs){ bs=s; best=k; }
+  }
+  return best;
+}
+/* somewhere hidden to go on following from: about the right way off, beside an
+   opening, off to one side or behind rather than ahead */
+function followSpot(eye,r){
+  const want=(r.near+r.far)/2+1, v=Math.hypot(STATE.velX,STATE.velZ), lead=v>1?2:0, px=eye.x+STATE.velX*lead, pz=eye.z+STATE.velZ*lead;
+  let best=-1, bs=Infinity;
+  for(let k=0;k<N;k++) if(_see[k]===1 && _cost[k]<400){
+    const x=cellX(k), z=cellZ(k), dx=x-px, dz=z-pz, d=Math.hypot(dx,dz);
+    if(d<r.near-3||d>r.far+8) continue;
+    const edge=_see[k+1]===2||_see[k-1]===2||_see[k+W]===2||_see[k-W]===2;
+    const s=Math.abs(d-want)*1.2+_cost[k]*0.35-(edge?5:0)+rand(0,7)+(v>1? (STATE.velX*dx+STATE.velZ*dz)/(v*d)*4 : 0);
+    if(s<bs){ bs=s; best=k; }
+  }
+  return best;
+}
+/* an opening to cross: in from cover, one or two cells the player can see, and
+   out behind cover, all of it dark, in the part of the room they are facing */
+function crossing(eye,r){
+  /* where they are walking, or where they are looking if they have stopped */
+  const face=Math.hypot(STATE.velX,STATE.velZ)>1? Math.atan2(-STATE.velX,-STATE.velZ) : eye.yaw;
+  let best=null, bs=-9;
+  for(let v=0;v<N;v++){
+    if(_see[v]!==2) continue;
+    const x=cellX(v), z=cellZ(v), d=Math.hypot(x-eye.x,z-eye.z); if(d<r.near||d>r.far) continue;
+    const off=Math.abs(wrap(Math.atan2(-(x-eye.x),-(z-eye.z))-face)); if(off>eye.half*0.9) continue;
+    const lamp=lampAt(eye,x,z); if(lamp>0.18) continue;
+    for(let q=0;q<4;q++){
+      const o=STEP[q][0]+STEP[q][1]*W, a=v-o; if(_see[a]!==1||_cost[a]>90||(_cost[a]>0&&_from[a]===v)) continue;
+      const seen=[v]; while(seen.length<r.run&&_see[v+o*seen.length]===2) seen.push(v+o*seen.length);
+      const n=seen.length, e=seen[n-1];
+      for(let w=0;w<3;w++){                         // straight on, or round a corner
+        const t=w? STEP[(q+(w>1?3:1))%4] : STEP[q], b=e+t[0]+t[1]*W;
+        if(_see[b]!==1) continue;
+        const s=2+n*0.3-off*0.5-Math.abs(lamp-0.08)*5-_cost[a]*0.09-(w?0.4:0)+(stalk.run&&stalk.run.a===a? 1.5:0)+rand(0,0.4);   // it keeps to the one it has set out for
+        if(s>bs){ bs=s; best={a, v:seen, b}; }
+      }
+    }
+  }
+  return best;
+}
+/* breaking off, it would rather not: it has to be a good deal nearer than its
+   reach, or run at, before it turns on you */
+const shy=d=>(stalk.mode==="cross"||stalk.mode==="slip") && d>15 && !(STATE.sprinting&&STATE.moving);
+/* one frame of following. Leaves a path for the legs and returns the pace */
+function followPlayer(m,dt,d,eye,shown){
+  const s=stalk, r=nerve();
+  s.next-=dt; s.think-=dt;
+  if(m.knockMove) return 2;
+  const bare=witness(eye,m.pos.x,m.pos.z,true)>0;            // would be seen, if they turned
+  if(s.mode==="cross"){
+    if(m.path.length) return s.going? 3.0 : 2.2;
+    s.mode="trail"; s.next=rand(r.gap[0],r.gap[1]); s.think=0;
+  }
+  if(bare&&!m.path.length) s.think=0;
+  if(shown && s.mode!=="slip"){ s.mode="slip"; s.going=true; s.think=0; }
+  if(s.think<=0){
+    s.think=0.45;
+    survey(m,eye,r.near-3);
+    if(s.mode==="slip"){
+      if(!bare){ s.mode="trail"; s.wait=rand(1,3); m.path=[]; }
+      else { const k=nearestCover(d,eye); if(k>=0) m.path=wayTo(k); }
+    }
+    if(s.mode==="trail"){
+      /* chosen again at every look: the player has moved, and so have the shadows */
+      const c=s.run= s.next<=0? crossing(eye,r) : null;
+      if(c&&_cost[c.a]===0&&!bare){
+        const v=c.v[0];
+        if(Math.abs(wrap(Math.atan2(-(cellX(v)-eye.x),-(cellZ(v)-eye.z))-eye.yaw))<eye.half*0.9){ s.mode="cross"; m.path=[...c.v.map(pt),pt(c.b)]; }
+      } else if(c) m.path=wayTo(c.a);
+      else if(bare? !m.path.length : (s.wait-=0.45)<0||d>r.far+6||d<r.near-3){
+        const k=followSpot(eye,r);
+        if(k>=0){ m.path=wayTo(k); s.wait=rand(2.5,6); }
+        else if(bare){ const j=nearestCover(d,eye); if(j>=0) m.path=wayTo(j); }
+      }
+    }
+  }
+  if(s.mode==="slip") return 3.4;
+  if(s.next<=0) return r.pace;
+  return d>r.near? (d>r.far? r.pace:4.4) : 3.4;                 // unseen, it keeps up with a walk
+}
+/* how much of it is there to be seen. Out of sight that is settled at once; in
+   sight it only ever changes as a gradient. The dark it stands in is not
+   touched: the lamps and the aura are at full strength round nothing at all. */
+function thinBody(m,dt,d,eye,shown){
+  const s=stalk, r=nerve(), u=m.mesh.userData;
+  if(s.after) s.solid=Math.min(1,s.solid+dt/0.35);
+  else {
+    const c=worldToCell(m.pos.x,m.pos.z), k=c.cy*W+c.cx, lamp=lampAt(eye,m.pos.x,m.pos.z);
+    const cover=_see[k]===3&&s.mode!=="cross"? r.open : r.by;
+    if(shown){
+      s.hid=0;
+      const off=Math.abs(wrap(Math.atan2(-(m.pos.x-eye.x),-(m.pos.z-eye.z))-eye.yaw));
+      if(off<0.45&&s.solid>0.1) s.noticed+=dt;
+      if(s.noticed>r.linger) s.going=true;
+    } else if((s.hid+=dt)>0.8){ s.going=false; s.noticed=0; }
+    const to=s.going? 0 : cover*(1-sstep(0.1,0.26,lamp));
+    s.solid= !shown&&s.hid>0.15? to : s.solid>to? Math.max(to,s.solid-dt/r.fade) : Math.min(to,s.solid+dt*0.4);
+  }
+  u.WR.f.value=s.solid; u.body.visible=s.solid>0.004;
+}
+
 /* ---- the space-fold: every ~15s (tightening 2s per objective, floored)
    it teleports 2–4 wall segments along its current route, never landing
    closer than one segment to the destination. Both ends of the fold poof
    into a knot of dark fog crossed with shear lines that dissipates over a
    second. The fold itself carries its own speed; the entity's legs were
-   never the threat. ---- */
+   never the threat. Only once it has come for you: a thing that is stalking
+   walks. ---- */
 const TELE_BASE=13, TELE_STEP=2, TELE_MIN=7;
 const telePeriod=()=>Math.max(TELE_MIN, TELE_BASE-TELE_STEP*monster.escalation);
 const poofs=[];
@@ -785,6 +1017,7 @@ function updatePoofs(dt){
 export function clearMonsterFx(){
   for(const p of poofs) scene.remove(p.g);
   poofs.length=0;
+  resetStalk();
 }
 /* fold along the current path. Returns false when there is nowhere to go
    (no route, or already within two segments of the destination). */
@@ -828,6 +1061,7 @@ export function wakeMonster(){
   monster.teleT=telePeriod()*rand(0.9,1.2);
   triggerShockwave(p.x,p.z);            // announce it from the spawn point
   monster.shockTimer=shockPeriod();     // …then recurring, tightening per objective
+  resetStalk();
 }
 /* final-objective rush: it bolts for the spot at full chase speed using the
    normal last-known-location hunt logic — but running, not walking. The
@@ -839,6 +1073,7 @@ export function monsterRushTo(x,z){
   monster.searchT=monster.pos.distanceTo(monster.lastSeen)/SPEED_TARGETS.chase+6;
   monster.repath=0;
   monster.rush=true;
+  stalk.after=true;
 }
 export function monsterCanSee(){
   const d=monster.pos.distanceTo(STATE.pos);
@@ -911,18 +1146,8 @@ function setPathTo(wx,wz){
   if(monster.path.length>1) monster.path.shift();
   monster.path=smoothPath(monster.path);
 }
-/* marginal awareness: pick a wander destination in the player's general
-   direction — a cone around the bearing to them, not their position */
-function openCellToward(from,to){
-  const base=Math.atan2(to.x-from.x,to.z-from.z);
-  for(let t=0;t<24;t++){
-    const a=base+rand(-0.8,0.8), r=rand(10,28);
-    const c=worldToCell(from.x+Math.sin(a)*r, from.z+Math.cos(a)*r);
-    if(!isWall(c.cx,c.cy)) return c;
-  }
-  return randomOpenCell(0);
-}
 function startAlert(){
+  stalk.after=true;
   monster.state="alert";
   monster.alertT=rand(0.55,0.9);
   monster.path=[];
@@ -998,11 +1223,15 @@ export function updateMonster(dt){
   m.repath-=dt;
   const sees=monsterCanSee(), hears=monsterHears();
   if(sees) m.lastSeen=STATE.pos.clone();
+  /* it stalks until it has you, and again once it has lost you */
+  const st=stalk;
+  if(m.state==="wander") st.after=false; else if(m.state==="alert"||m.state==="chase"||m.rush) st.after=true;
+  const eye=playerEye(), shown=!st.after && witness(eye,m.pos.x,m.pos.z)>0;
 
   /* ---- state transitions ---- */
   switch(m.state){
     case "wander":
-      if(sees) startAlert();
+      if(sees&&!shy(d)) startAlert();
       else if(hears){ m.state="investigate"; m.lastSeen=STATE.pos.clone(); m.repath=0; }
       break;
     case "investigate":
@@ -1024,7 +1253,7 @@ export function updateMonster(dt){
       if(sees){ m.state="chase"; m.rush=false; }    // re-acquire without a fresh alert
       else {
         const arrived = m.lastSeen && m.pos.distanceTo(m.lastSeen)<1.5;
-        m.searchT -= dt*(arrived?2.5:1);
+        m.searchT -= dt*(arrived?(st.after?2.5:1e3):1);
         if(m.searchT<=0){ m.state="wander"; m.rush=false; m.path=[]; }
       }
       break;
@@ -1032,6 +1261,9 @@ export function updateMonster(dt){
 
   /* ---- speed ramps: accelerate into a chase, wind down out of one ---- */
   let tgtSpeed=SPEED_TARGETS[m.state];
+  const stalking=m.state==="wander";
+  if(stalking) tgtSpeed=followPlayer(m,dt,d,eye,shown);
+  else if(!st.after && !shown) tgtSpeed=4.3;                   // out of sight it need not creep
   if(m.rush && m.state==="hunt") tgtSpeed=SPEED_TARGETS.chase;   // running, not walking
   const rate = tgtSpeed>m.curSpeed? 3.6 : 5.0;      // ~1.8s 0→full, quicker to slow
   m.curSpeed += clamp(tgtSpeed-m.curSpeed, -rate*dt, rate*dt);
@@ -1041,31 +1273,10 @@ export function updateMonster(dt){
     if(m.repath<=0){ setPathTo(STATE.pos.x,STATE.pos.z); m.repath=0.4; }
   } else if(m.state==="hunt"||m.state==="investigate"){
     if(m.repath<=0&&m.lastSeen){ setPathTo(m.lastSeen.x,m.lastSeen.z); m.repath=0.8; }
-  } else if(m.state==="wander"){
-    if(m.pauseT>0){ m.pauseT-=dt; }                 // it sometimes just… stands there
-    else if(m.path.length===0&&m.repath<=0&&!m.knockMove){
-      const cc=worldToCell(m.pos.x,m.pos.z);
-      const byWall=isWall(cc.cx+1,cc.cy)||isWall(cc.cx-1,cc.cy)||isWall(cc.cx,cc.cy+1)||isWall(cc.cx,cc.cy-1);
-      /* each objective cleared makes it linger less (−15% per step) */
-      const pauseK=Math.pow(0.85,m.escalation);
-      if(Math.random()<(byWall?0.6:0.4)*pauseK){ m.pauseT=rand(2,5.5); m.repath=0.2; }
-      else {
-        /* marginal awareness: it drifts toward the player's side of the map
-           more often than chance — strongly so from very far away. It never
-           paths AT the player, just into their general direction. */
-        const farAway = d > W*CELL*0.65;
-        /* each objective cleared raises the toward-player bias another 5% */
-        const esc=sightMult();
-        const c = Math.random()<(farAway? Math.min(0.95,0.78*esc) : Math.min(0.88,0.34*esc))
-          ? openCellToward(m.pos,STATE.pos) : randomOpenCell(0);
-        const p=cellToWorld(c.cx,c.cy);
-        setPathTo(p.x,p.z); m.repath=1.5;
-      }
-    }
   }
 
   /* ---- the space-fold: it periodically poofs ahead along its route ---- */
-  m.teleT-=dt;
+  if(st.after) m.teleT-=dt;
   if(m.teleT<=0){
     /* a failed fold (nowhere to go) retries soon; a real one waits a period */
     m.teleT = teleportAlongPath(m)? telePeriod()*rand(0.85,1.25) : rand(2,4);
@@ -1086,7 +1297,7 @@ export function updateMonster(dt){
     if(m.path.length){
       /* live straightening: hop to the next waypoint as soon as the walk
          there is clear — repaths mid-chase otherwise re-introduce zig-zag */
-      if(m.path.length>1 && corridorClear(m.pos.x,m.pos.z,m.path[1].x,m.path[1].z)) m.path.shift();
+      if(m.path.length>1 && !stalking && corridorClear(m.pos.x,m.pos.z,m.path[1].x,m.path[1].z)) m.path.shift();
       const wp=m.path[0], wx=wp.x-m.pos.x, wz=wp.z-m.pos.z, wl=Math.hypot(wx,wz);
       if(wl<0.5) m.path.shift();
       else { m.pos.x+=wx/wl*m.curSpeed*dt; m.pos.z+=wz/wl*m.curSpeed*dt; m.faceAng=Math.atan2(wx,wz); }
@@ -1104,6 +1315,7 @@ export function updateMonster(dt){
 
   /* ---- the body: gait from the ground it actually covered ---- */
   poseMonster(dt, movedSpeed, m.state==="chase"? "chase" : m.state==="alert"? "alert" : "calm");
+  thinBody(m,dt,d,eye,shown);
   twitchHead(dt, m.state==="chase"||m.state==="alert");
   m.mesh.position.set(m.pos.x, 0, m.pos.z);
   const turnRate = m.state==="alert"? 0.16 : 0.1;   // deliberate, unsettling turn
@@ -1115,6 +1327,7 @@ export function updateMonster(dt){
   if(d<1.5625){
     m.faceAng=Math.atan2(dx,dz); m.mesh.rotation.y=m.faceAng;
     poseMonster(0,0,"kill");
+    monsterWhole();
     const H=m.mesh.userData.B.head, r=H.userData.rest; H.rotation.set(r[0],r[1],r[2]);
     die();
   }
@@ -1122,7 +1335,8 @@ export function updateMonster(dt){
   /* ---- wall knocking: when it lingers, it walks up close to the nearest
      wall and raps on it ---- */
   const calm = m.state==="wander"||m.state==="hunt";
-  if(!calm) m.knockMove=null;
+  if(!calm||(m.knockMove&&!st.after&&shown)) m.knockMove=null;
+  if(!st.after&&shown){ m.knockT=Math.max(m.knockT,3); m.groanT=Math.max(m.groanT,2); }   // no sighting is announced
   if(m.knockMove){
     if(Math.hypot(m.knockMove.x-m.pos.x,m.knockMove.z-m.pos.z)<=0.15){
       m.faceAng=m.knockMove.face;

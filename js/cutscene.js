@@ -15,7 +15,7 @@ import { AU, panTo, sfxAlert, sfxStinger, sfxClunk, sfxPowerOn,
          sfxComputerBoot, sfxComputerStatic, sfxSpiderShriek, sfxSpiderTap,
          sfxSpiderScratch, sfxSpiderDig, sfxHoleRumble, sfxStoneStep } from "./audio.js";
 import { ui, renderObjectives } from "./ui.js";
-import { monsterRushTo, poseMonster, monsterVoiceAt, monsterVoices } from "./monster.js";
+import { monsterRushTo, poseMonster, monsterVoiceAt, monsterVoices, monsterWhole } from "./monster.js";
 import { exitDoor, ELEV } from "./props.js";
 import { win, enterTheEnd, enterTheNest } from "./lifecycle.js";
 import { LIB, losCells2, revealHole } from "./library.js";
@@ -291,7 +291,7 @@ export function startElevatorCine(item){
   D.emergLight=u.emergLight;
   /* the entity is wherever its AI left it — vanish it until the script
      conjures it sprinting down the corridor */
-  monster.mesh.visible=false;
+  monster.mesh.visible=false; monsterWhole();
   /* its sound stays: if it was after you, the chase carries on at the level it
      had until the script brings the body back (chaseSound) */
   const hunted=monster.active && monster.state!=="wander";
