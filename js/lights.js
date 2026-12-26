@@ -7,7 +7,7 @@ import { STATE, monster, spider } from "./state.js";
 import { lights, lightPool, hemi, LIGHT_BIND_RADIUS, LIGHT_FADE_START } from "./scene.js";
 import { AU, panTo, sfxFlickTick } from "./audio.js";
 import { WALL_H } from "./map.js";
-import { practicalLights, stripGlass, stripHue } from "./library.js";
+import { practicalLights, stripGlass } from "./library.js";
 
 const FLICKER_PATTERNS=5;
 /* the breaker's power-on: SURGE_DIP of brown-out as the load comes on, then
@@ -203,8 +203,9 @@ export function updateLights(dt,t){
       L.glowMat.color.setRGB(vb*bp,
         lerp(lerp(0.97,0.90,L.dimY),0.60,warmth)*vb*bp,
         lerp(lerp(0.88,0.62,L.dimY),0.26,warmth)*vb*bp);
-      if(STATE.level===1) stripHue(L,vb,bp,warmth);
-      else if(L.warm) L.tubeMat.color.setRGB(v,v,v);   // gradient map supplies the hue
+      /* a dying troffer wears the warm filament map; THE END's strips all wear
+         the plain one, so a dying strip takes its orange from the colour below */
+      if(L.warm&&STATE.level!==1) L.tubeMat.color.setRGB(v,v,v);
       else L.tubeMat.color.setRGB(vb,
         lerp(lerp(0.965,0.89,L.dimY),0.60,warmth)*vb,
         lerp(lerp(0.81,0.56,L.dimY),0.26,warmth)*vb);
@@ -276,7 +277,6 @@ export function updateLights(dt,t){
         const c=j.L.poolCol;
         if(c) pl.color.setRGB(c[0],c[1],c[2]); else pl.color.setRGB(0.36,0.86,1);
       }
-      else if(lib) pl.color.setRGB(j.L.hue[0],j.L.hue[1],j.L.hue[2]);
       else pl.color.setRGB(1,
         Math.max(0, lerp(lerp(0.933,0.875,j.L.dimY),0.55,j.L.warmth)),
         Math.max(0, lerp(lerp(0.753,0.55,j.L.dimY),0.20,j.L.warmth)));

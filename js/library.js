@@ -3980,7 +3980,7 @@ export function buildLibrary(){
      filament asset as level 0's troffers. The wider dimDen band means the
      strips idle a deep yellow; the burnout's warmth push drags the same
      pipeline on into orange-red. */
-  const hang=(fx,L)=>{ L.alongZ=fx.alongZ; L.hue=[0.80,0.88,0.88]; lights.push(L); };
+  const hang=(fx,L)=>{ L.alongZ=fx.alongZ; lights.push(L); };
   for(let gy=2;gy<LH-2;gy+=3)for(let gx=2;gx<LW-2;gx+=3){
     /* marginal jitter: mostly grid-true, an occasional ±1 — softens the lattice without clustering */
     const x=clamp(gx+(srand()<0.6?0:(srand()<0.5?-1:1)),1,LW-2), y=clamp(gy+(srand()<0.6?0:(srand()<0.5?-1:1)),1,LH-2);
@@ -4164,27 +4164,13 @@ export function severWeb(rec){
 
 /* ================= the room's light =================
    What this floor frightens you with is what you cannot make out, so nothing
-   here may show you more of it: the colours of the light change, never its
-   reach. The lit glass of every strip is two meshes for the whole room
-   (litStrips). What burns apart from the strips is a `practical`: a pool light
+   here may show you more of it. The strips keep the warm, worn-out white
+   lights.js gives every tube in the building, and die through orange to red:
+   nothing on this floor is office white. The lit glass of every strip is two
+   meshes for the whole room (litStrips). What burns apart from the strips is a `practical`: a pool light
    that stops about a metre out, and is not there at all until you are close.
    None of them ever flickers: that is the strips' word for the spider. */
 const FOG_LIB=new THREE.Color(0x030404), FOG_HOLE=new THREE.Color(0x11303f);
-/* The strips are cold: tired mercury white, sicklier the poorer the tube, and
-   held under the yellow they would otherwise be, because a blue carpet gives
-   more of a cold light back. A dying one goes to orange, and past it to red. */
-const COLD=0.90;
-const hueOf=(dimY,w,out)=>{
-  const k=Math.min(1,w), c=lerp(COLD,1,k), g0=lerp(0.96,0.94,dimY), b0=lerp(0.96,0.75,dimY);
-  out[0]=lerp(lerp(0.87,0.96,dimY),1,k)*c; out[1]=Math.max(0,lerp(g0,0.55,w))*c; out[2]=Math.max(0,lerp(b0,0.20,w))*c;
-  return out;
-};
-/* lights.js calls this in place of its own colours when a strip changes */
-export function stripHue(L,vb,bp,warmth){
-  const h=hueOf(L.dimY,warmth,L.hue);
-  L.glowMat.color.setRGB(h[0]*vb*bp,h[1]*vb*bp,h[2]*vb*bp);
-  L.tubeMat.color.setRGB(h[0]*vb,h[1]*vb,h[2]*vb);
-}
 const roomMesh=(geo,mat)=>{ const m=new THREE.Mesh(geo,mat); m.frustumCulled=false; m.userData.animated=true; scene.add(m); return m; };
 function litStrips(){
   const lit=map=>new THREE.MeshBasicMaterial({map,vertexColors:true,fog:false}), tubes=lit(tubeTex), troughs=lit(texLibTrough);
