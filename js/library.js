@@ -31,10 +31,7 @@ import { texLibTrough } from "./textures.js";
 import { MAS_COURSES, texDigDust, texWellGlow } from "./textures.js";
 import { SPINE_BANDS } from "./textures.js";
 import { concatGeos } from "./scene.js";
-import { readSettings } from "./settings.js";
-import { spider } from "./state.js";
 import { makeElevator, ELEV, addInteractable } from "./props.js";
-import { interactables } from "./props.js";
 import { makeDustSystem, makeDebris } from "./particles.js";
 import { sfxLightsOut, escalateLibraryAmbience, sfxComputerBoot, sfxComputerStatic } from "./audio.js";
 
@@ -58,7 +55,7 @@ export const LIB={
   blackActive:false, blackElapsed:0, blackDur:0, nextBlack:35,   // periodic light failures (staggered 2s wave)
   webs:[], webGroup:null,             // the spider's silk: live rappel strands + shrivelled coils left on the ceiling
   hole:null,                          // the dug way down: {x,z,r,group,plug,lights,glow,stair} (see buildHole)
-  lamps:[], practicals:[], air:null,  // reading lamps, everything that burns apart from the strips, and the room's own light (see buildRoomLight)
+  lamps:[], practicals:[], strips:null, // reading lamps, everything that burns apart from the strips, and the strips' lit glass (see buildRoomLight)
   weeping:false, weepT:0, weepPaint:0,// the terminal's last face, still crying after the cutscene hands you back
 };
 /* the stacks' shared dimensions: collision, the ladders and the disc sites
@@ -2278,7 +2275,7 @@ export function makeVintagePC(scale=1){
       for(let y=0;y<144;y+=3) ctx.fillRect(0,y,192,1);
       tex.needsUpdate=true; },
   };
-  /* what each picture throws on the keys in front of it (roomLight reads it) */
+  /* what each picture throws on the keys in front of it (practicalLights reads it) */
   screen.glow=[0,0,0];
   for(const[k,c]of[["off",()=>[0,0,0]],["dead",()=>[0,0,0]],["boot",(a=1)=>[0.62*a,0.78*a,a]],["static",(a=1)=>[0.72*a,0.82*a,0.9*a]],["warn",(a=1)=>[a,0.10*a,0.05*a]]]){
     const paint=screen[k]; screen[k]=(...v)=>{ paint(...v); screen.glow=c(...v); };
@@ -2805,7 +2802,7 @@ const stepMat=shaftMaterial({map:texCaveRock, bumpScale:0.05, color:0xc8c8c4, em
 const earthMat=shaftMaterial({map:texSpoil, bumpScale:0.075, color:0xffffff, specular:0x0a0806, shininess:4});
 const masonryMat=shaftMaterial({map:texShaftMasonry, bumpMap:texShaftMasonryBump, bumpScale:0.03, color:0x94908a, specular:0x1a1e24, shininess:14, emissive:0x03060a});
 /* multiplied, so it wears the carpet's own light instead of working it out again */
-const dustMat=new THREE.MeshBasicMaterial({map:texDigDust, transparent:true, blending:THREE.MultiplyBlending, depthWrite:false, fog:false, toneMapped:false, vertexColors:true,   // white, so it shares the room light's program
+const dustMat=new THREE.MeshBasicMaterial({map:texDigDust, transparent:true, blending:THREE.MultiplyBlending, depthWrite:false, fog:false, toneMapped:false, vertexColors:true,   // white, so it shares the strips' program
   polygonOffset:true, polygonOffsetFactor:-2, polygonOffsetUnits:-2});
 /* the light in the well: a stack of soft discs in one mesh, deepest first,
    which is back to front from anywhere you can look down it */
@@ -3574,12 +3571,10 @@ const LAMP_GEO=(()=>{
   return [B,G,W].map(J=>J.mesh(null).geometry);
 })();
 dab(LAMP_GEO[2],mattMat,CARD);
-/* somebody left it on: the same lamp with a current in it */
-const litGlassMat=greenGlassMat.clone();
 function makeBankersLamp(lit){
   const g=new THREE.Group();
-  /* a lit one's white lining is as bright as a tube, and is drawn with them (litStrips) */
-  (lit? [accentBrass,litGlassMat] : [accentBrass,greenGlassMat,mattMat]).forEach((m,i)=>g.add(new THREE.Mesh(LAMP_GEO[i],m)));
+  /* somebody left this one on: its white lining is as bright as a tube, and is drawn with them (litStrips) */
+  (lit? [accentBrass,greenGlassMat] : [accentBrass,greenGlassMat,mattMat]).forEach((m,i)=>g.add(new THREE.Mesh(LAMP_GEO[i],m)));
   return g;
 }
 /* what the last readers left on a table: a lamp, a stack, an open book,
@@ -3589,7 +3584,7 @@ function dressTable(tb,ends){
   for(const e of ends){
     const x=e*rand(1.1,1.45), z=rand(-1.0,1.0), r=Math.random();
     if(r<0.4&&!tb.userData.lamp){
-      const lit=hash(LIB.lamps.length*5.31+2)<0.72, l=makeBankersLamp(lit); l.position.set(x,TABLE_TOP,z); l.rotation.y=-e*Math.PI/2+rand(-0.4,0.4);
+      const lit=hash(x*91.7+z*37.1)<0.3, l=makeBankersLamp(lit); l.position.set(x,TABLE_TOP,z); l.rotation.y=-e*Math.PI/2+rand(-0.4,0.4);
       tb.add(l); tb.userData.lamp=true; LIB.lamps.push({obj:l,lit});
       if(Math.random()<0.6) scatterPapers(tb,x-e*0.25,TABLE_TOP,z,1+Math.floor(Math.random()*2),0.12);
     } else if(r<0.65){
@@ -3732,7 +3727,7 @@ function floorShade(hc,cx0,cy0,tables){
 /* ---------------- build ---------------- */
 export function buildLibrary(){
   ensureBooks();                       // the design pool, built on first visit
-  LIB.hole=null; LIB.lamps=[]; LIB.practicals=[]; LIB.air=null;
+  LIB.hole=null; LIB.lamps=[]; LIB.practicals=[]; LIB.strips=null;
   LIB.weeping=false; LIB.weepT=0; LIB.weepPaint=0;
   LIB.obstacles=[]; LIB.pcAnims=[]; LIB.blackActive=false; LIB.blackElapsed=0; LIB.nextBlack=35;
   LIB.webs=[]; LIB.webGroup=new THREE.Group(); LIB.webGroup.userData.animated=true;   // strands spawn/reskin at runtime
@@ -3741,7 +3736,7 @@ export function buildLibrary(){
   const SZ=LW*CELL;
   /* a very faint warm self-glow on the walls & ceiling: not light to see BY,
      just enough that the dark spider reads as a silhouette against them */
-  const libWallMat=new THREE.MeshPhongMaterial({map:texLibWall, specular:0x0c0b09, shininess:5, dithering:true,   // the haze lies on it in steps otherwise
+  const libWallMat=new THREE.MeshPhongMaterial({map:texLibWall, specular:0x0c0b09, shininess:5,
     emissive:0x010101});
   /* floor & high ceiling. The carpet is cast with a circular hole already cut
      two cells behind the desk (the protected clearing keeps those cells open)
@@ -3778,7 +3773,7 @@ export function buildLibrary(){
     LIB.digFx={group:fxg,dust,debris};
   }
   texLibCeil.repeat.set(LW/2,LH/2);
-  const ceilMat=new THREE.MeshPhongMaterial({map:texLibCeil, specular:0x000000, shininess:1, dithering:true, emissive:0x020100});
+  const ceilMat=new THREE.MeshPhongMaterial({map:texLibCeil, specular:0x000000, shininess:1, emissive:0x020100});
   ceilMat.emissive.setRGB(1.25/255, 1.0/255, 0.75/255);  // hue nudged 75% from warm 0x020100 toward the neutral wall backlight (0x010101)
   ceilMat.emissiveIntensity=3.00;     // ceiling backlight brightness (renderer scales the emissive)
   const ceil=new THREE.Mesh(new THREE.PlaneGeometry(SZ,SZ), ceilMat);
@@ -3985,7 +3980,7 @@ export function buildLibrary(){
      filament asset as level 0's troffers. The wider dimDen band means the
      strips idle a deep yellow; the burnout's warmth push drags the same
      pipeline on into orange-red. */
-  const hang=(fx,L)=>{ L.alongZ=fx.alongZ; lights.push(L); };
+  const hang=(fx,L)=>{ L.alongZ=fx.alongZ; L.hue=[0.80,0.88,0.88]; lights.push(L); };
   for(let gy=2;gy<LH-2;gy+=3)for(let gx=2;gx<LW-2;gx+=3){
     /* marginal jitter: mostly grid-true, an occasional ±1 — softens the lattice without clustering */
     const x=clamp(gx+(srand()<0.6?0:(srand()<0.5?-1:1)),1,LW-2), y=clamp(gy+(srand()<0.6?0:(srand()<0.5?-1:1)),1,LH-2);
@@ -4031,7 +4026,7 @@ export function buildLibrary(){
     hang(fx,makeLightRecord(fx.glowMat,fx.tubeMat,fcx,fcy,p,
       {warm:false, bright:1, flickery:false, fixY:fx.fixY}));
   }
-  buildRoomLight(carpetMat,holeC,exC);
+  buildRoomLight();
   /* the intro wakes the grid in a wave rolling away from the elevator */
   for(const L of lights)
     L.wakeAt=0.4+Math.hypot(L.world.x-LIB.spawn.x,L.world.z-LIB.spawn.z)*0.055+Math.random()*0.3;
@@ -4168,65 +4163,36 @@ export function severWeb(rec){
 }
 
 /* ================= the room's light =================
-   Thirty pool lights reach 27m from the player and the room is a hundred
-   across, so past that the strips were bright bars in front of nothing. What
-   the pool cannot reach is laid on here, with no light and no program of its
-   own per source:
-     · litStrips: the tubes and troughs of every strip, two draws;
-     · farPools: each low strip's own pool on the carpet and each strip's on
-       the wall beside it, the carpet and the plaster drawn again in the
-       pool's own falloff and added. A strip's share is what the pool light
-       bound to it has faded by (poolK), so one hands over to the other;
-     · air: one mesh of soft quads: the haze under a strip, the bloom round a
-       reading lamp and the light it lays on its table, dust in the beams.
-   What burns apart from the strips is a `practical`: it takes a pool light
-   while it is near and a quad in the air mesh at any distance. None of them
-   ever flickers: that is the strips' word for the spider. */
-const FOG_NEAR=6, FOG_FAR=165, FOG_HOLE=new THREE.Color(0x11303f);
-const AIR_LOW=(()=>{ const s=readSettings(); return !!(s&&s.quality==="low"); })();
-/* left, the haze under a strip: wide, brightest just below the glass; right, a
-   round bloom. Broken up a little, or eight bits show it as rings */
-const texAir=makeCanvas(256,128,(g,w,h)=>{
-  const im=g.createImageData(w,h), D=im.data, S=128;
-  for(let y=0;y<h;y++)for(let x=0;x<w;x++){
-    const b=x>=S, u=((x%S)+0.5)/S*2-1, v=1-(y+0.5)/h*2; let k;
-    if(b){ const r=Math.min(1,Math.hypot(u,v)); k=(1-r)*(1-r)*(0.35+0.65*Math.exp(-r*r*9)); }
-    else { const q=v>0.25? (v-0.25)/0.75 : (0.25-v)/1.25, r=Math.min(1,Math.hypot(u,q)); k=(1-r*r)*(1-r*r)*Math.exp(-r*1.6); }
-    const n=(Math.random()+Math.random()-1)*7, o=(y*w+x)*4, c=k<=0? 0 : Math.max(0,k*255+n*Math.min(1,k*14));
-    D[o]=D[o+1]=D[o+2]=c; D[o+3]=255;
-  }
-  g.putImageData(im,0,0);
-});
-texAir.wrapS=texAir.wrapT=THREE.ClampToEdgeWrapping;
-/* The strips are cold: mercury white gone green with age, sicklier the poorer
-   the tube. The way to orange, and past it to red, is what it always was, and
-   shows the more for starting from the other side. */
+   What this floor frightens you with is what you cannot make out, so nothing
+   here may show you more of it: the colours of the light change, never its
+   reach. The lit glass of every strip is two meshes for the whole room
+   (litStrips). What burns apart from the strips is a `practical`: a pool light
+   that stops about a metre out, and is not there at all until you are close.
+   None of them ever flickers: that is the strips' word for the spider. */
+const FOG_LIB=new THREE.Color(0x030404), FOG_HOLE=new THREE.Color(0x11303f);
+/* The strips are cold: tired mercury white, sicklier the poorer the tube, and
+   held under the yellow they would otherwise be, because a blue carpet gives
+   more of a cold light back. A dying one goes to orange, and past it to red. */
+const COLD=0.90;
 const hueOf=(dimY,w,out)=>{
-  const k=Math.min(1,w), g0=lerp(0.96,0.94,dimY), b0=lerp(0.96,0.75,dimY);
-  out[0]=lerp(lerp(0.87,0.96,dimY),1,k); out[1]=Math.max(0,lerp(g0,0.55,w)); out[2]=Math.max(0,lerp(b0,0.20,w));
+  const k=Math.min(1,w), c=lerp(COLD,1,k), g0=lerp(0.96,0.94,dimY), b0=lerp(0.96,0.75,dimY);
+  out[0]=lerp(lerp(0.87,0.96,dimY),1,k)*c; out[1]=Math.max(0,lerp(g0,0.55,w))*c; out[2]=Math.max(0,lerp(b0,0.20,w))*c;
   return out;
 };
 /* lights.js calls this in place of its own colours when a strip changes */
 export function stripHue(L,vb,bp,warmth){
-  const h=hueOf(L.dimY,warmth,L.hue||(L.hue=[1,1,1]));
-  /* a tube that has just gone out still holds a breath of green in its coating */
-  const e=L.blackMul<0.1? 0.050 : 0;
-  L.glowMat.color.setRGB(h[0]*vb*bp+e*0.25,h[1]*vb*bp+e*0.5,h[2]*vb*bp+e*0.42);
-  L.tubeMat.color.setRGB(h[0]*vb+e*0.45,h[1]*vb+e,h[2]*vb+e*0.85);
+  const h=hueOf(L.dimY,warmth,L.hue);
+  L.glowMat.color.setRGB(h[0]*vb*bp,h[1]*vb*bp,h[2]*vb*bp);
+  L.tubeMat.color.setRGB(h[0]*vb,h[1]*vb,h[2]*vb);
 }
-/* a pool light's own falloff, at `h` off a surface and `r` along it */
-const fall=(h,r)=>{ const d=Math.hypot(h,r); return d>=11? 0 : Math.pow(1-d/11,2.2)*h/d; };
-const basic=(map,o)=>new THREE.MeshBasicMaterial(Object.assign({map,vertexColors:true},o));
-const ADD={transparent:true, depthWrite:false, blending:THREE.AdditiveBlending, fog:false};
-const layer=(geo,mat,order)=>{ const m=new THREE.Mesh(geo,mat); m.frustumCulled=false; m.renderOrder=order; m.userData.animated=true; scene.add(m); return m; };
-const lampLining=new THREE.Color();
+const roomMesh=(geo,mat)=>{ const m=new THREE.Mesh(geo,mat); m.frustumCulled=false; m.userData.animated=true; scene.add(m); return m; };
 function litStrips(){
-  const tubes=basic(tubeTex,{fog:false}), troughs=basic(texLibTrough,{fog:false});
+  const lit=map=>new THREE.MeshBasicMaterial({map,vertexColors:true,fog:false}), tubes=lit(tubeTex), troughs=lit(texLibTrough);
   /* a tube hung out of reach needs fewer sides to be round */
   const M=new THREE.Matrix4(), far=new THREE.CylinderGeometry(0.036,0.036,2.0,5,1,true).rotateZ(Math.PI/2), out=[];
   const strips=lights.slice(), tube=[], tro=[], glass=LIB.lamps.filter(l=>l.lit).map(l=>{
     l.obj.updateWorldMatrix(true,false); const g=LAMP_GEO[2].clone().applyMatrix4(l.obj.matrixWorld), w=new THREE.Vector3().setFromMatrixPosition(l.obj.matrixWorld); g.attributes.uv.array.fill(0.5);
-    return {g,world:w,fixY:w.y,tubeMat:{color:lampLining}};
+    return {g,world:w,fixY:w.y,tubeMat:{color:l.lining}};
   });
   for(const L of strips){
     M.makeRotationY(L.alongZ?Math.PI/2:0).setPosition(L.world.x,L.fixY+0.35,L.world.z);
@@ -4239,241 +4205,68 @@ function litStrips(){
     const at=[0]; { let o=0; gs.forEach((g,i)=>{ o+=g.attributes.position.count; if(key!=="tubeMat"||i%2===1||i>=strips.length*2) at.push(o); }); }
     const geo=concatGeos(gs), n=geo.attributes.position.count, col=new THREE.BufferAttribute(new Float32Array(n*3),3);
     geo.deleteAttribute("normal"); col.setUsage(THREE.DynamicDrawUsage); geo.setAttribute("color",col); gs.forEach(g=>g.dispose());
-    /* each strip's own triangles, so roomLight can deal out only the ones in view */
+    /* each strip's own triangles, so stripGlass can deal out only the ones in view */
     const all=geo.index? Array.from(geo.index.array) : Array.from({length:n},(_,i)=>i), idx=set.map(()=>[]);
     for(let i=0,s=0;i<all.length;i+=3){ while(all[i]>=at[s+1]) s++; while(all[i]<at[s]) s--; idx[s].push(all[i],all[i+1],all[i+2]); }
     const ix=new THREE.BufferAttribute(n>65535? new Uint32Array(all.length) : new Uint16Array(all.length),1);
     ix.setUsage(THREE.DynamicDrawUsage); geo.setIndex(ix);
-    out.push({mesh:layer(geo,mat,0),geo,ix,idx,seen:set.map(()=>0),col,key,at,set});
+    out.push({mesh:roomMesh(geo,mat),geo,ix,idx,seen:set.map(()=>0),col,key,at,set});
   }
   far.dispose();
   return out;
 }
-/* `patches` are grids of {p,uv,w}: a strip's light on one surface */
-function farPools(map,list,order){
-  const pos=[], uv=[], W=[], P=[];
-  for(const q of list){
-    const a=pos.length/3, idx=[];
-    q.v.forEach(([x,y,z,u,v,w])=>{ pos.push(x,y,z); uv.push(u,v); W.push(w); });
-    for(const f of q.f) idx.push(...f.map(i=>i+a));
-    const s=new THREE.Box3().setFromPoints(q.v.map(p=>new THREE.Vector3(p[0],p[1],p[2]))).getBoundingSphere(new THREE.Sphere());
-    P.push({L:q.L,a,n:q.v.length,idx,on:0,r:0,g:0,b:0,x:s.center.x,y:s.center.y,z:s.center.z,R:s.radius});
-  }
-  const geo=new THREE.BufferGeometry(), col=new THREE.BufferAttribute(new Float32Array(pos.length),3), ix=new THREE.BufferAttribute(new Uint16Array(P.reduce((s,p)=>s+p.idx.length,0)),1);
-  col.setUsage(THREE.DynamicDrawUsage); ix.setUsage(THREE.DynamicDrawUsage);
-  geo.setAttribute("position",new THREE.Float32BufferAttribute(pos,3)); geo.setAttribute("uv",new THREE.Float32BufferAttribute(uv,2)); geo.setAttribute("color",col); geo.setIndex(ix);
-  const mesh=layer(geo,basic(map,Object.assign({polygonOffset:true, polygonOffsetFactor:-1, polygonOffsetUnits:-1},ADD)),order);
-  return {mesh,geo,col,ix,P,W,pos};
-}
-function floorPatch(L){
-  const N=AIR_LOW?4:5, R=7.6, h=L.fixY, v=[], f=[], lim=WALL_IN, SZ=LW*CELL;
-  for(let j=0;j<=N;j++)for(let i=0;i<=N;i++){
-    const x=clamp(L.world.x+(i/N*2-1)*R,-lim,lim), z=clamp(L.world.z+(j/N*2-1)*R,-lim,lim), r=Math.hypot(x-L.world.x,z-L.world.z);
-    v.push([x,0.018,z,(x+SZ/2)/SZ,(SZ/2-z)/SZ,r>=R? 0 : fall(h,r)*Math.min(1,(R-r)/2.5)]);
-    if(i<N&&j<N){ const a=j*(N+1)+i; f.push([a,a+N+1,a+N+2,a,a+N+2,a+1]); }
-  }
-  return {L,v,f};
-}
-/* one strip on one wall, stepping out over the pilasters it crosses */
-function wallPatch(L,W,s,d){
-  const R=6.6, v=[], f=[], xs=[], A=[[-1.7,1.7,3.3]];
-  for(let i=0;i<=6;i++) xs.push(s+(i/3-1)*R);
-  for(let k=1;k<BAYS;k++) for(const e of[-1,1]) xs.push(pilS(k)+e*PIL_W/2);
-  const X=[...new Set(xs.map(x=>+clamp(x,Math.max(-WALL_IN,s-R),Math.min(WALL_IN,s+R)).toFixed(3)))].sort((a,b)=>a-b);
-  const y0=Math.max(WAIN_H+0.12,L.fixY-R), y1=Math.min(LIB_WALL_H-1,L.fixY+R), NY=AIR_LOW?3:5;
-  for(let i=0;i<X.length-1;i++){
-    const m=(X[i]+X[i+1])/2, k=Math.round((m+WALL_IN)/BAY_W), pil=k>0&&k<BAYS&&Math.abs(m-pilS(k))<PIL_W/2, off=pil? PIL_D+0.012 : 0.014;
-    for(let j=0;j<NY;j++){
-      const a=lerp(y0,y1,j/NY), b=lerp(y0,y1,(j+1)/NY);
-      if(W.id==="C"&&A.some(([p,q,t])=>X[i+1]>p&&X[i]<q&&a<t)) continue;
-      const o=v.length;
-      for(const[x,y]of[[X[i],a],[X[i+1],a],[X[i+1],b],[X[i],b]]){
-        const p=wallPt(W,x,off), r=Math.hypot(x-s,y-L.fixY);
-        v.push([p.x,y,p.z,x/4,y/4,r>=R? 0 : fall(d,r)*Math.min(1,(R-r)/2)]);
-      }
-      f.push([o,o+1,o+2,o,o+2,o+3]);
-    }
-  }
-  return {L,v,f};
-}
-const MOTES=AIR_LOW?0:120, AIR_N=260;
-function buildRoomLight(carpetMat,hc,exC){
+function buildRoomLight(){
   scene.updateMatrixWorld(true);
-  const wall=[], floor=[];
-  for(const L of lights){
-    L.poolK=0; L.hue=[0.8,1,0.9];
-    if(L.fixY<8) floor.push(floorPatch(L));
-    for(const W of WALLS){
-      const dx=L.world.x-W.cx, dz=L.world.z-W.cz, d=dx*Math.sin(W.ry)+dz*Math.cos(W.ry), s=dx*Math.cos(W.ry)-dz*Math.sin(W.ry);
-      if(d>0.4&&d<7.5) wall.push(wallPatch(L,W,s,d));
-    }
-  }
-  const A=LIB.air={sink:0, on:0, hole:hc, holeCut:false, strips:litStrips(), pools:[farPools(texLibCarpet,floor,-3),farPools(texLibWall,wall,-3)], haze:new THREE.Color(0x030404)};
-  /* ---- what else burns ---- */
-  const V=new THREE.Vector3(), P=LIB.practicals, add=(o,x,y,z,p)=>{ o.localToWorld(V.set(x,y,z)); P.push(Object.assign({x:V.x,y:V.y,z:V.z,cold:true,I:0,k:0,poolK:0,halo:0.5},p)); return P[P.length-1]; };
-  for(const {obj,lit} of LIB.lamps) if(lit) add(obj,0,0.35,0.03,{kind:"lamp",poolCol:[1,0.62,0.27],power:2.1,reach:2.7,halo:0.85,flat:TABLE_TOP+0.012,flatR:1.0});
-  const door=addDoorSign();
-  if(door) add(door,0,2.93,0.34,{kind:"exit",poolCol:[1,0.11,0.06],power:0.62,reach:4.6,halo:0.7});
-  add(LIB.elev,0,1.05,0.75,{kind:"wreck",poolCol:[1,0.09,0.04],power:0.85,reach:6.5,halo:1.1});
-  for(const o of scene.children) o.traverse(c=>{ if(c.userData.screen) add(c,0,0.40,0.62,{kind:"screen",poolCol:[0,0,0],power:0.46,reach:3.2,halo:0.55,screen:c.userData.screen}); });
-  P.push({kind:"rim",x:0,y:0,z:0,cold:true,poolCol:[0.62,0.86,1],I:0,k:0,poolK:0,power:0.72,reach:6.5,halo:0});
-  /* ---- the air ---- */
-  const geo=new THREE.BufferGeometry(), n=AIR_N+MOTES, mk=(k,s)=>{ const a=new THREE.BufferAttribute(new Float32Array(n*4*s),s); a.setUsage(THREE.DynamicDrawUsage); geo.setAttribute(k,a); return a; };
-  A.pos=mk("position",3); A.uv=mk("uv",2); A.col=mk("color",3);
-  const ix=new Uint16Array(n*6); for(let i=0;i<n;i++) ix.set([0,1,2,0,2,3].map(k=>k+i*4),i*6);
-  geo.setIndex(new THREE.BufferAttribute(ix,1)); geo.setDrawRange(0,0); A.geo=geo;
-  A.mesh=layer(geo,basic(texAir,ADD),1);
+  const V=new THREE.Vector3(), add=(o,x,y,z,p)=>{ o.localToWorld(V.set(x,y,z)); LIB.practicals.push(Object.assign({x:V.x,y:V.y,z:V.z,cold:true,I:0,k:0},p)); };
+  for(const l of LIB.lamps) if(l.lit){ l.lining=new THREE.Color(0x000000); add(l.obj,0,0.35,0.03,{poolCol:[1,0.62,0.27],power:1.7,reach:1.2,lamp:l}); }
+  for(const o of scene.children) o.traverse(c=>{ if(c.userData.screen) add(c,0,0.40,0.62,{poolCol:[0,0,0],power:0.5,reach:1.7,screen:c.userData.screen}); });
+  LIB.strips=litStrips();
 }
-/* the EXIT sign over the first locked door, as an object the light hangs on */
-function addDoorSign(){ const it=interactables.find(i=>i.kind==="lockedDoor"); return it? it.mesh : null; }
-/* what burns apart from the strips and is near enough to earn a pool light,
-   nearest first. Called by lights.js before the strips are dealt theirs. */
+/* the practicals near enough to burn, nearest first. Called by lights.js
+   before the strips are dealt their pool lights. */
 const _near=[];
 export function practicalLights(){
-  const dim=STATE.libDim, px=STATE.pos.x, pz=STATE.pos.z, u=LIB.elev&&LIB.elev.userData;
   _near.length=0;
-  if(!LIB.air) return _near;
   for(const p of LIB.practicals){
-    let k=1;
-    if(p.kind==="lamp") k=dim?0.80:1;
-    else if(p.kind==="wreck") k=clamp((u.doorR.position.x-ELEV.LEAF_X)/ELEV.TRAVEL,0,1)*Math.min(1,u.cabLight.intensity/0.3);
-    else if(p.kind==="screen"){ const g=p.screen.glow; k=Math.max(g[0],g[1],g[2]); if(k>0) for(let i=0;i<3;i++) p.poolCol[i]=g[i]/k; }
-    else if(p.kind==="rim"){
-      /* the air behind the librarian: it is seen by what it stands in front of */
-      const m=spider.mesh; k=0;
-      if(m&&m.visible){
-        const dx=m.position.x-camera.position.x, dz=m.position.z-camera.position.z, d=Math.hypot(dx,dz)||1;
-        k=clamp((17-d)/6,0,1)*(0.72+0.28*LIB.air.on);
-        const r=dim?LIB.air.on:0; p.poolCol[0]=lerp(0.62,1,r); p.poolCol[1]=lerp(0.86,0.42,r); p.poolCol[2]=lerp(1,0.26,r);
-        p.x=m.position.x+dx/d*1.7; p.z=m.position.z+dz/d*1.7; p.y=m.position.y+2.5;
-      }
-    }
-    p.k=k;
-    const d=Math.hypot(p.x-px,p.z-pz), f=clamp((27-d)/10,0,1);
-    p.d=d; p.poolK=k>0.01? f*f*(3-2*f) : 0; p.I=p.power*k*p.poolK;
+    let k=STATE.libDim?0.80:1;
+    if(p.screen){ const g=p.screen.glow; k=Math.max(g[0],g[1],g[2]); if(k>0) for(let i=0;i<3;i++) p.poolCol[i]=g[i]/k; }
+    p.d=Math.hypot(p.x-STATE.pos.x,p.z-STATE.pos.z);
+    p.k=k*clamp((14-p.d)/5,0,1); p.I=p.power*p.k;
+    if(p.lamp) p.lamp.lining.setRGB(p.k,0.70*p.k,0.38*p.k);
     if(p.I>0.004) _near.push(p);
   }
   return _near.sort((a,b)=>a.d-b.d);
 }
-/* the air's colour in each of the room's states, and the floor under it */
-const HAZE=new THREE.Color(0.130,0.175,0.178), HAZE_DIM=new THREE.Color(0.180,0.043,0.018), HAZE_OUT=new THREE.Color(0.006,0.010,0.013);
-const SKY=new THREE.Color(0xc4dcdc), SKY_DIM=new THREE.Color(0xff9a62), SKY_OUT=new THREE.Color(0x6f98b8), GND=new THREE.Color(0x12171c), GND_DIM=new THREE.Color(0x190a06);
-const _hz=new THREE.Color(), _cr=new THREE.Vector3(), _cu=new THREE.Vector3(), _ax=new THREE.Vector3();
-const fogOut=d=>{ const f=clamp((d-scene.fog.near)/(scene.fog.far-scene.fog.near),0,1); return 1-f*f*(3-2*f); };
 const _fr=new THREE.Frustum(), _sp=new THREE.Sphere(), _pv=new THREE.Matrix4();
 const inView=(x,y,z,r)=>{ _sp.center.set(x,y,z); _sp.radius=r; return _fr.intersectsSphere(_sp); };
-export function roomLight(dt,t){
-  const A=LIB.air; if(!A) return;
-  const dim=STATE.libDim;
-  let on=0; for(const L of lights) on+=L.on; on/=lights.length||1;
-  A.on=clamp(dim? on/0.25 : on/0.85,0,1);
-  /* ---- the haze is lit by the strips, so it goes out with them ---- */
-  _hz.copy(HAZE_OUT).lerp(dim?HAZE_DIM:HAZE,A.on);
-  A.haze.lerp(_hz,Math.min(1,dt*9));
-  scene.fog.color.copy(A.haze).lerp(FOG_HOLE,A.sink);
-  if(scene.background&&scene.background.isColor) scene.background.copy(scene.fog.color);
-  _hz.copy(SKY_OUT).lerp(dim?SKY_DIM:SKY,A.on); hemi.color.lerp(_hz,0.1); hemi.groundColor.lerp(dim?GND_DIM:GND,0.1);
+/* the strips' own glass, fogged here because the program it shares has no fog */
+export function stripGlass(t){
+  if(!LIB.strips) return;
+  /* eyes that have a lamp in them see less of the dark round it */
+  let by=0; for(const p of LIB.practicals) if(p.lamp) by=Math.max(by,clamp((7-p.d)/4,0,1));
+  amb.intensity=0.03*(1-0.32*by);
   camera.updateMatrixWorld(); _fr.setFromProjectionMatrix(_pv.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse));
-  const cx=camera.position.x, cy=camera.position.y, cz=camera.position.z, up=clamp(1+cy/4,0,1);
-  /* ---- the strips' own glass, fogged here: the shader the room light shares has none ---- */
-  for(const s of A.strips){
-    const a=s.col.array; let dirty=false, moved=false;
+  const cx=camera.position.x, cy=camera.position.y, cz=camera.position.z, F=scene.fog, h=F.color;
+  for(const s of LIB.strips){
+    const a=s.col.array, tube=s.key==="tubeMat"; let dirty=false, moved=false;
     for(let i=0;i<s.set.length;i++){
-      const L=s.set[i], see=inView(L.world.x,L.fixY+0.35,L.world.z,1.3)? 1 : 0;
+      const L=s.set[i];
+      /* a tube that has just gone out holds a breath of green in its coating */
+      if(tube&&L.blackMul<0.1){ if(!(L.outAt>0)) L.outAt=t; } else if(tube) L.outAt=0;
+      const see=inView(L.world.x,L.fixY+0.35,L.world.z,1.3)? 1 : 0;
       if(see!==s.seen[i]){ s.seen[i]=see; moved=true; }
       if(!see) continue;
-      const q=L[s.key].color, o=s.at[i]*3, f=fogOut(Math.hypot(L.world.x-cx,L.fixY-cy,L.world.z-cz)), h=scene.fog.color, c=_hz.setRGB(q.r*f+h.r*(1-f),q.g*f+h.g*(1-f),q.b*f+h.b*(1-f));
-      if(Math.abs(a[o]-c.r)+Math.abs(a[o+1]-c.g)+Math.abs(a[o+2]-c.b)<0.006) continue;
-      for(let k=o;k<s.at[i+1]*3;k+=3){ a[k]=c.r; a[k+1]=c.g; a[k+2]=c.b; }
+      const d=Math.hypot(L.world.x-cx,L.fixY-cy,L.world.z-cz), u=clamp((d-F.near)/(F.far-F.near),0,1), f=1-u*u*(3-2*u), q=L[s.key].color, o=s.at[i]*3;
+      const e=L.outAt>0? (tube?0.075:0.03)*Math.exp((L.outAt-t)/0.6)*clamp((15-d)/5,0,1) : 0;
+      const r=(q.r+e*0.45)*f+h.r*(1-f), g=(q.g+e)*f+h.g*(1-f), b=(q.b+e*0.85)*f+h.b*(1-f);
+      if(Math.abs(a[o]-r)+Math.abs(a[o+1]-g)+Math.abs(a[o+2]-b)<0.006) continue;
+      for(let k=o;k<s.at[i+1]*3;k+=3){ a[k]=r; a[k+1]=g; a[k+2]=b; }
       dirty=true;
     }
     if(dirty) s.col.needsUpdate=true;
     if(moved){ let n=0; s.idx.forEach((t,i)=>{ if(s.seen[i]) for(const v of t) s.ix.array[n++]=v; }); s.ix.needsUpdate=true; s.geo.setDrawRange(0,n); s.mesh.visible=n>0; }
   }
-  /* the opened hole goes through the pools that lie across it */
-  if(STATE.holeOpen&&!A.holeCut){ A.holeCut=true; const p=A.pools[0]; for(let i=0;i<p.W.length;i++) if(Math.hypot(p.pos[i*3]-A.hole.x,p.pos[i*3+2]-A.hole.z)<HOLE_R+2.6) p.W[i]=0; for(const q of p.P) q.r=-1; }
-  /* ---- what the pool lights do not reach ---- */
-  for(const F of A.pools){
-    const a=F.col.array, ix=F.ix.array; let n=0, dirty=false, moved=false;
-    for(const p of F.P){
-      const L=p.L, k=1.39*L.on*(L.warm?0.5:L.bright)*(1-(L.near||0)*0.35)*(1-L.poolK)*up*fogOut(Math.hypot(L.world.x-cx,L.world.z-cz));
-      const on=k>0.012&&inView(p.x,p.y,p.z,p.R)? 1 : 0;
-      if(on!==p.on){ p.on=on; moved=true; }
-      if(!on) continue;
-      const r=L.hue[0]*k, g=L.hue[1]*k, b=L.hue[2]*k;
-      if(Math.abs(r-p.r)+Math.abs(g-p.g)+Math.abs(b-p.b)>0.012){
-        p.r=r; p.g=g; p.b=b; dirty=true;
-        for(let i=p.a;i<p.a+p.n;i++){ const w=F.W[i]; a[i*3]=r*w; a[i*3+1]=g*w; a[i*3+2]=b*w; }
-      }
-    }
-    if(dirty) F.col.needsUpdate=true;
-    if(moved){ for(const p of F.P) if(p.on) for(const i of p.idx) ix[n++]=i; F.ix.needsUpdate=true; F.geo.setDrawRange(0,n); F.mesh.visible=n>0; }
-  }
-  airQuads(A,dt,t,up);
-  /* ---- the lamps' glass ---- */
-  const q=dim?0.80:1; litGlassMat.emissive.setRGB(0.035*q,0.17*q,0.075*q); lampLining.setRGB(1.0*q,0.70*q,0.38*q);
-  exitSignMat.color.setRGB(0.95,0.95,0.95);
 }
-function airQuads(A,dt,t,up){
-  const e=camera.matrixWorld.elements, P=A.pos.array, U=A.uv.array, C=A.col.array, cx=camera.position.x, cy=camera.position.y, cz=camera.position.z;
-  _cr.set(e[0],e[1],e[2]); _cu.set(e[4],e[5],e[6]);
-  let n=0; const max=AIR_N+MOTES;
-  /* centre, two half-axes, tile (0 strip · 1 round), colour */
-  const quad=(x,y,z,ax,ay,az,bx,by,bz,tile,r,g,b)=>{
-    if(n>=max) return;
-    const o=n*12, w=n*8, u0=tile*0.5+0.004, u1=tile*0.5+0.496;
-    P[o]=x-ax-bx; P[o+1]=y-ay-by; P[o+2]=z-az-bz;       P[o+3]=x+ax-bx; P[o+4]=y+ay-by; P[o+5]=z+az-bz;
-    P[o+6]=x+ax+bx; P[o+7]=y+ay+by; P[o+8]=z+az+bz;     P[o+9]=x-ax+bx; P[o+10]=y-ay+by; P[o+11]=z-az+bz;
-    U[w]=u0; U[w+1]=0; U[w+2]=u1; U[w+3]=0; U[w+4]=u1; U[w+5]=1; U[w+6]=u0; U[w+7]=1;
-    for(let k=0;k<12;k+=3){ C[o+k]=r; C[o+k+1]=g; C[o+k+2]=b; }
-    n++;
-  };
-  const face=(x,y,z,w,h,tile,r,g,b)=>quad(x,y,z,_cr.x*w,_cr.y*w,_cr.z*w,_cu.x*h,_cu.y*h,_cu.z*h,tile,r,g,b);
-  for(const L of lights){
-    const dx=L.world.x-cx, dy=L.fixY-cy, dz=L.world.z-cz, d=Math.hypot(dx,dy,dz);
-    const k=0.115*L.on*(L.warm?0.6:L.bright)*fogOut(d)*clamp((d-1.5)/5,0.0,1)*up;
-    if(k<0.002||!inView(L.world.x,L.fixY,L.world.z,3)) continue;
-    /* as wide as the strip looks from here, and lying below it */
-    const along=Math.abs(L.alongZ? _cr.z : _cr.x), w=1.5+1.25*along, h=1.75;
-    face(L.world.x,L.fixY-0.10,L.world.z,w,h,0,L.hue[0]*k,L.hue[1]*k,L.hue[2]*k);
-  }
-  for(const p of LIB.practicals){
-    if(p.kind==="rim"&&p.k>0.01){ const k=0.15*p.k, c=p.poolCol; face(p.x,p.y-0.7,p.z,4.4,3.0,1,c[0]*k,c[1]*k,c[2]*k); }
-    if(!p.halo||p.k<0.01) continue;
-    const d=Math.hypot(p.x-cx,p.y-cy,p.z-cz), f=fogOut(d)*up, k=0.5*p.k*f*clamp((d-0.5)/2.2,0,1), c=p.poolCol;
-    face(p.x,p.y,p.z,p.halo,p.halo,1,c[0]*k,c[1]*k,c[2]*k);
-    if(p.flat&&p.poolK<0.98){ const q=0.5*p.k*f*(1-p.poolK); quad(p.x,p.flat,p.z,p.flatR,0,0,0,0,-p.flatR,1,c[0]*q,c[1]*q*0.72,c[2]*q*0.5); }
-  }
-  if(STATE.holeOpen&&LIB.hole){
-    /* the way down shows on the air above it from anywhere in the room */
-    const H=LIB.hole, k=0.5*H.lights[1].l.intensity/H.lights[1].I*up*fogOut(Math.hypot(H.x-cx,H.z-cz));
-    if(k>0.002) quad(H.x,0.9,H.z,_cr.x*4.2,0,_cr.z*4.2,0,2.6,0,1,0.05*k,0.19*k,0.30*k);
-  }
-  /* ---- dust, seen only where a strip or a lamp is shining through it ---- */
-  if(MOTES&&up>0.5){
-    const B=11, near=_dust; near.length=0;
-    for(const L of lights) if(L.fixY<8&&L.on>0.05&&Math.hypot(L.world.x-cx,L.world.z-cz)<13) near.push(L);
-    for(const p of LIB.practicals) if(p.kind==="lamp"&&p.d<9) near.push(p);
-    if(near.length) for(let i=0;i<MOTES;i++){
-      const s=i*7.31, wrap=(v,c)=>{ const q=((v-c)/B+0.5); return c+(q-Math.floor(q)-0.5)*B; };
-      const x=wrap(hash(s)*B+t*0.05*(hash(s+1)-0.5)+0.22*Math.sin(t*0.31+s),cx), z=wrap(hash(s+2)*B+t*0.05*(hash(s+3)-0.5)+0.22*Math.cos(t*0.27+s*1.3),cz);
-      const q=hash(s+4)-t*(0.010+0.012*hash(s+5)), y=0.15+(q-Math.floor(q))*3.5, d=Math.hypot(x-cx,y-cy,z-cz);
-      if(d<0.7||d>6) continue;
-      let r=0,g=0,b=0;
-      for(const L of near){
-        const lamp=!!L.kind, ly=lamp?L.y:L.fixY, l=Math.hypot(L.world?L.world.x-x:L.x-x,ly-y,L.world?L.world.z-z:L.z-z), R=lamp?2.4:7.5;
-        if(l>=R||y>ly) continue;
-        const k=(1-l/R)*(1-l/R)*(lamp?L.k:L.on), c=lamp?L.poolCol:L.hue; r+=c[0]*k; g+=c[1]*k; b+=c[2]*k;
-      }
-      const k=1.1*clamp((6-d)/2,0,1)*clamp((d-0.7)*2,0,1)*(0.55+0.45*Math.sin(t*(0.6+hash(s+6))+s)); if((r+g+b)*k<0.02) continue;
-      const w=Math.max(0.006+0.006*hash(s+7),d*0.0016); face(x,y,z,w,w,1,r*k,g*k,b*k);
-    }
-  }
-  A.geo.setDrawRange(0,n*6);
-  A.mesh.visible=n>0;
-  if(n){ for(const a of[A.pos,A.uv,A.col]){ a.updateRange.count=n*4*a.itemSize; a.needsUpdate=true; } }
-}
-const _dust=[];
 export function updateLibrary(dt){
   /* the intro's wake-up wave clock */
   if(STATE.libWakeT>=0){
@@ -4489,6 +4282,8 @@ export function updateLibrary(dt){
        deep red */
     for(const L of lights)
       L.burnW = Math.random()<0.4? rand(1.45,1.8) : rand(0.9,1.1);
+    hemi.color.setHex(0xff9a62); hemi.groundColor.setHex(0x190a06);
+    amb.color.setHex(0x5a3018);
     sfxLightsOut();
     escalateLibraryAmbience();
   }
@@ -4550,9 +4345,10 @@ export function updateLibrary(dt){
        denser the fog — a couple of turns down the world is nearly gone.
        Pure function of depth, so climbing back up restores the library. */
     const sink=clamp(-STATE.y/8,0,1);
-    LIB.air.sink=sink;                                   // roomLight colours it
-    scene.fog.near=lerp(FOG_NEAR,2,sink);
-    scene.fog.far=lerp(FOG_FAR,18,sink);
+    scene.fog.color.copy(FOG_LIB).lerp(FOG_HOLE,sink);
+    if(scene.background&&scene.background.isColor) scene.background.copy(scene.fog.color);
+    scene.fog.near=lerp(10,2,sink);
+    scene.fog.far=lerp(190,18,sink);
   }
   /* silk: live strands track the spider; severed ones shrivel once, then rest */
   for(const rec of LIB.webs){
@@ -4590,7 +4386,7 @@ markShared(wainPanelMat,wireMat,ghostMat,corkMat,clockFaceMat,bakeliteMat,exitSi
 markShared(deskShadeMat,closedCardMat,closedCardMat.map,MOUSE_GEO,MOUSE_KEY_GEO,texShadeGlow,pcBadgeMat,pcBadgeMat.map,returnsMat,returnsMat.map,filmBack,filmFront,texStretchFilm);
 markShared(ironMat,masonryMat,stepMat,earthMat,slabMat,dustMat,wellMat,CLOD,texShaftMasonry,texShaftMasonryBump,texSpoil,texSlabSection,texDigDust,texWellGlow);
 markShared(drawerHoleMat,wetFloorMat,ropeMat,paperMat,greenGlassMat,...LAMP_GEO,
-           texWetFloor,texPaperSheets,litGlassMat,texAir,texBlank);
+           texWetFloor,texPaperSheets,texBlank);
 markShared(texWrapFilm,texTape,texCartPaint,texMannequin,             // the graphics pass's own
            wrapTapeMat,cartRubberMat,cartSteelMat,mannequinIron,
            ...cartPaintMats, frameGiltMat,frameEbonyMat,frameOakMat,artGlassMat,artMatMat,artBackMat);

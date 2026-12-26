@@ -7,7 +7,7 @@ import { STATE, monster, spider } from "./state.js";
 import { lights, lightPool, hemi, LIGHT_BIND_RADIUS, LIGHT_FADE_START } from "./scene.js";
 import { AU, panTo, sfxFlickTick } from "./audio.js";
 import { WALL_H } from "./map.js";
-import { practicalLights, roomLight, stripHue } from "./library.js";
+import { practicalLights, stripGlass, stripHue } from "./library.js";
 
 const FLICKER_PATTERNS=5;
 /* the breaker's power-on: SURGE_DIP of brown-out as the load comes on, then
@@ -248,19 +248,12 @@ export function updateLights(dt,t){
   const setJob=(n,x,z,y,I,L)=>{ const j=_jobs[n]||(_jobs[n]={}); j.x=x; j.z=z; j.y=y; j.I=I; j.L=L; };
   let jobsN=0;
   const lib=STATE.level===1;
-  if(lib){
-    for(const L of lights) L.poolK=0;
-    for(const p of practicalLights()) if(jobsN<lightPool.length) setJob(jobsN++, p.x,p.z,p.y, p.I, p);
-  }
-  /* a strip hung out of reach of the floor takes a slot only when the low ones have theirs */
-  for(let ci=0, high=0; ; ci++){
-    if(ci>=candN){ if(!lib||high) break; high=1; ci=-1; continue; }
+  if(lib) for(const p of practicalLights()) if(jobsN<lightPool.length) setJob(jobsN++, p.x,p.z,p.y, p.I, p);
+  for(let ci=0; ci<candN; ci++){
     if(jobsN>=lightPool.length) break;
-    if(lib&&(_cand[ci].L.fixY>11.4?1:0)!==high) continue;
     const L=_cand[ci].L, dist=Math.sqrt(_cand[ci].d2);
     let fade=clamp((LIGHT_BIND_RADIUS-dist)/band,0,1);
     fade=fade*fade*(3-2*fade); // smoothstep
-    if(lib) L.poolK=fade;      // the rest of its light is laid on by roomLight
     /* dying tubes cast half the light; the entity's aura physically dims
        fixtures around it so floor & walls darken with it in true 3D */
     const I=base*L.on*fade*(L.warm? 0.5:L.bright)*(1-(L.near||0)*0.35);
@@ -313,5 +306,5 @@ export function updateLights(dt,t){
                  : STATE.level===1? (STATE.libDim? 0.032:0.048)
                  : (STATE.powerOn? 0.10:0.08)) * STATE.ambDim;
   hemi.intensity = lerp(hemi.intensity, hemiTgt, 0.1);
-  if(lib) roomLight(dt,t);
+  if(lib) stripGlass(t);
 }

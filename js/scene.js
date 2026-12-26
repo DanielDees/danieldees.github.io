@@ -451,9 +451,10 @@ export function mergeWallMeshes(){
 export function setLevelEnvironment(level){
   if(level===1){
     scene.background.setHex(0x030404);
-    /* clear at arm's length, half gone at the far wall. The colour is only a
-       start: library.js's roomLight drives it off the lamps that are burning. */
-    scene.fog = new THREE.Fog(0x030404, 6, 165);
+    /* linear fog, pinned at both ends: clear within 10m, ~50% at the 100m far wall.
+       three's linear fog is a smoothstep over [10,190], so 50% sits at the midpoint —
+       far=190 puts that midpoint at (10+190)/2 = 100m. */
+    scene.fog = new THREE.Fog(0x030404, 10, 190);
     hemi.color.setHex(0xe8e2d0); hemi.groundColor.setHex(0x14161c);
     hemi.intensity=0.048;
     amb.color.setHex(0x4a5060); amb.intensity=0.03;
