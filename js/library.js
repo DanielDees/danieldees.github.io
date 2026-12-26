@@ -2159,17 +2159,195 @@ const MOUSE_KEY_GEO=(()=>{
   J.quad([-0.0008,y,-0.0135],[0.0008,y,-0.0135],[0.0008,y,-0.033],[-0.0008,y,-0.033],0);
   return J.mesh(null).geometry;
 })();
+/* ---- the terminal's last face ----
+   A head held in 64×48 cells of red phosphor. It is worked out in the round
+   and drawn as seen from the player's eye through the glass, so it is always
+   square to them: walk, and it slides to your side of the tube, a beat late,
+   eyes first. Whatever about it changes for the worse changes while it is out
+   of your sight. `look` is weepLook()'s; `t` is any running clock. */
+const WEEP_W=64, WEEP_H=48, WEEP_RAMP=[[7,1,1],[34,4,4],[66,8,6],[104,14,9],[148,22,14],[196,38,25],[236,76,54],[255,168,142]];
+const WEEP_BAYER=[0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5].map(v=>(v+0.5)/16-0.5);
+function makeWeeper(ctx){
+  const W=WEEP_W, H=WEEP_H, tube=new Float32Array(W*H), wet=new Float32Array(W*H), scar=new Float32Array(W*H);
+  const pad=(w,h)=>{ const c=document.createElement("canvas"); c.width=w; c.height=h; return c.getContext("2d"); };
+  const cells=pad(W,H), soft=pad(16,12), img=cells.createImageData(W,H), px=img.data;
+  const veil=pad(192,144), lines=pad(192,144);
+  { const g=veil.createRadialGradient(96,70,50,96,72,122); g.addColorStop(0,"rgba(4,0,0,0)"); g.addColorStop(1,"rgba(4,0,0,0.72)"); veil.fillStyle=g; veil.fillRect(0,0,192,144);
+    lines.fillStyle="rgba(8,1,1,0.42)"; for(let y=0;y<144;y+=4) lines.fillRect(0,y,192,1); }
+  const S={t0:-1, t:0, head:0, nod:0.35, eyeX:0, worse:0, away:0, took:false, seenT:0, tilt:0, open:0.10, big:1, next:9, hx:W/2, ev:0, evT:9, evN:0, spill:0};
+  const dab=(u,v,cu,cv,ru,rv)=>{ const p=(u-cu)/ru, q=(v-cv)/rv, d=1-p*p-q*q; return d>0? d*d : 0; };
+  const step=(x,a,b)=>{ const k=clamp((x-a)/(b-a),0,1); return k*k*(3-2*k); };
+  /* the face on the unit head: u across, v down, both −1…1 */
+  const EU=0.39, EV=-0.12;
+  const skin=(u,v,z,open,eye)=>{
+    const a=Math.abs(u), side=0.84-0.20*step(u,-0.22,0.22)+0.16*step(-u,-0.22,0.22);   // the light it sits in comes from one side
+    let b=0.09+0.52*z*z+0.10*step(v,0.1,0.5);
+    b+=0.26*dab(a,v,0.40,0.22,0.24,0.12)+0.16*dab(a,v,0.20,-0.46,0.42,0.16)+0.26*dab(a,v,0,0.03,0.075,0.30)+0.26*dab(a,v,0,0.86,0.26,0.15)+0.12*dab(a,v,0,0.44,0.16,0.08);
+    b-=0.30*dab(a,v,0.58,0.52,0.24,0.34)+0.34*dab(a,v,0.15,-0.20,0.13,0.16)+0.42*dab(a,v,0.085,0.30,0.085,0.06);
+    b-=0.30*dab(a-0.62*(v-0.28),v,0.17,0.42,0.045,0.20)+0.20*dab(a,v,0,-0.30,0.035,0.12);
+    b*=side;
+    const e=u<0? eye : eye*1.10, eu=(a-EU)/(0.225*e), ev=(v-EV-0.42*(a-EU)-(u<0?0:0.02))/(0.245*e), er=Math.sqrt(eu*eu+ev*ev);
+    b*=step(er,0.70,1.22);
+    const mw=0.33, m=a/mw;
+    if(m<1.4){
+      const top=0.50+0.15*m*m-open*0.10*(1-m*m), bot=top+0.05+open*Math.sqrt(Math.max(0,1-m*m));
+      const d=Math.max(top-v,v-bot,(m-1)*mw);
+      b*=step(d,-0.03,0.07);
+    }
+    return b;
+  };
+  return {S,
+    paint(alpha,t,look){
+      if(S.t0<0){ S.t0=t; S.t=t; }
+      const dt=clamp(t-S.t,0,0.25), life=t-S.t0; S.t=t;
+      /* what it does when it thinks you are not looking */
+      if(look.seen){ S.seenT+=dt; S.away=0; S.took=false; }
+      else { S.away+=dt; if(S.away>1.1&&!S.took&&life>5){ S.took=true; S.worse=Math.min(5,S.worse+1); } }
+      const w=S.worse, awake=step(life,3.4,4.2), hid=!look.seen;
+      const creep=Math.min(1,S.seenT/75);
+      const goal={big:1+0.055*w+0.10*creep, open:0.12+0.05*w+0.06*creep, tilt:[0,0.05,-0.08,0.13,-0.17,0.2][w]};
+      const ease=r=> hid? 1 : 1-Math.exp(-dt*r);
+      S.big+=(goal.big-S.big)*ease(0.25); S.open+=(goal.open-S.open)*ease(0.3); S.tilt+=(goal.tilt-S.tilt)*ease(0.05);
+      /* the eyes go at once, the head comes after them */
+      const th=look.th*awake, lag=th-S.head;
+      S.head+=lag*(hid? 1 : 1-Math.exp(-dt*(Math.abs(lag)>0.12? 1.9 : 0.5)));
+      S.nod+=((1-awake)*0.42-S.nod)*(1-Math.exp(-dt*3.2));
+      /* rare, small, wrong: one at a time, with long quiet between */
+      if(life>S.next){ S.ev=1+Math.floor(hash(S.evN*7.3+2)*4); if(S.ev===S.last) S.ev=1+S.ev%4; S.last=S.ev; S.evT=life; S.evN++; S.next=life+8+hash(S.evN*3.1)*9; }
+      const e=life-S.evT, ev=e<1.6? S.ev : 0;
+      const mute=ev===1&&e<0.9, mouthing=ev===2? Math.max(0,Math.sin(e*5.2))*0.17*(1-e/1.6) : 0, torn=ev===3&&e<0.3, jerk=ev===4? (e<0.5?0.16:0) : 0;
+      const sob=Math.max(0,Math.sin(life*1.9)*Math.sin(life*0.63+1))**3;
+      const open=S.open+mouthing+sob*0.05;
+      /* the picture: a head behind the glass, stretched to undo the angle it is seen at */
+      const sth=Math.sin(look.th), wide=1/Math.max(0.55,Math.cos(look.th*0.92));
+      const far=step(look.d,2.4,5.5), RX=19*S.big*(1+far*0.06), RY=24*S.big*(1+far*0.06), sx=RX*Math.min(1.55,wide);
+      const hx=W/2+clamp(sth*24,-13,13)*awake, hy=23.2+clamp(look.ph*12,-5,6)*awake+S.nod*4+sob*1.2+(S.big-1)*4;
+      const yaw=clamp((S.head-th)*0.95+0.10*sth*awake,-1.1,1.1), nod=S.nod*1.2-look.ph*0.15, roll=S.tilt+jerk;
+      const cy=Math.cos(yaw), sy=Math.sin(yaw), cp=Math.cos(nod), sp=Math.sin(nod), cr=Math.cos(roll), sr=Math.sin(roll);
+      const jaw=Y=> 1-(Y>0? 0.24*Y*Y : 0.05*Y*Y);
+      const at=(u,v)=>{ const z=Math.sqrt(Math.max(0,1-u*u-v*v)), Y=v*cp+z*sp, z1=z*cp-v*sp, X=(u*cy+z1*sy)*jaw(Y);
+        return [hx+(X*cr*RX-Y*sr*RY)*sx/RX, hy+X*sr*RX+Y*cr*RY]; };
+      const q=life<2.85? 2 : 1;                    // it arrives as a sign of a face and comes up into one
+      const eye=1+0.045*w;
+      const dry=Math.abs(hx-S.hx)>0.35? 0.55 : 0.92; S.hx=hx;   // a sliding face must not paint a curtain with its tears
+      for(let y=0;y<H;y++){
+        const pull=torn&&y>13&&y<20? 8 : 0;
+        for(let x=0;x<W;x++){
+          const i=y*W+x, gx=q>1? (x&~1)+1 : x+0.5, gy=q>1? (y&~1)+1 : y+0.5;
+          const ax=(gx-pull-hx)*RX/sx, ay=gy-hy, Y=(-ax*sr+ay*cr)/RY; let b=0;
+          if(Y>-1&&Y<1){
+            const X=(ax*cr+ay*sr)/RX/jaw(Y), r2=X*X+Y*Y;
+            if(r2<1){ const z=Math.sqrt(1-r2), u=X*cy-z*sy, z1=X*sy+z*cy, v=Y*cp-z1*sp, zz=Y*sp+z1*cp;
+              b=(zz>0? skin(u,v,zz,open,eye) : 0.08)*step(1-r2,0.01,Y>0? 0.55-0.34*Y : 0.55); }
+          }
+          /* phosphor lets go slowly, and where the face stands longest it stays */
+          tube[i]=Math.max(b,tube[i]*0.80); wet[i]*=dry;
+          scar[i]+=(b-scar[i])*0.004;
+        }
+      }
+      /* the crying: out of the sockets, down the face, off the jaw, down the glass */
+      const run=(side,u0,seed,len)=>{
+        let last=null;
+        for(let k=0;k<=14;k++){
+          const v=EV+0.24+k*0.062, u=side*(u0+0.035*Math.sin(v*7+seed)+0.05*v); if(v>0.86||u*u+v*v>0.93) break;
+          const p=at(u,v); if(last) stroke(last,p,seed,len); last=p;
+        }
+        if(last) stroke(last,[last[0],H],seed,len,true);
+      };
+      const stroke=(a,b,seed,len,off)=>{
+        const y0=Math.max(0,Math.floor(a[1])), dim=off? 0.42 : 1, y1=Math.min(H-1,Math.floor(b[1]));
+        for(let y=y0;y<=y1;y++){
+          if(y>len*H) return;
+          const f=b[1]>a[1]? clamp((y+0.5-a[1])/(b[1]-a[1]),0,1) : 0, x=Math.floor(a[0]+(b[0]-a[0])*f);
+          if(x<0||x>=W) continue;
+          const s=(((y*0.041-t*0.62+seed)%1)+1)%1, k=(0.52+0.55*(s>0.72? (s-0.72)/0.28 : 0))*dim;
+          const i=y*W+x; if(k>wet[i]) wet[i]=k;
+          if(s>0.95&&x+1<W&&wet[i+1]<0.7*dim) wet[i+1]=0.7*dim;
+        }
+      };
+      const flow=step(life,0.4,2.4);
+      for(const s of[-1,1]){ run(s,EU,0.2+s*0.23,flow*1.2); if(w>0||life>22) run(s,EU+0.13,0.61+s*0.11,1); if(w>2||life>45) run(s,EU-0.12,0.35-s*0.17,1); }
+      /* what has run off the face stands in the bottom of the tube */
+      let sum=0; const deep=Math.min(7,life*0.09+w*0.4);
+      for(let y=0,i=0;y<H;y++) for(let x=0;x<W;x++,i++){
+        const o=i*4, sur=H-deep+0.55*Math.sin(x*0.55+t*1.3)+0.35*Math.sin(x*0.21-t*0.9);
+        let v=Math.max(tube[i],scar[i]*0.42,wet[i]>0.12? wet[i]*0.98 : 0);
+        if(y>=sur) v= y-sur<1? 0.50 : 0.20+0.45*tube[i]+0.07*Math.sin(x*0.9+y*1.7-t*1.1);
+        sum+=v; const n=clamp(Math.round((v*alpha*(1.15+0.35*far)+0.01)*7+WEEP_BAYER[(y&3)*4+(x&3)]*0.55),0,7), c=WEEP_RAMP[n];
+        px[o]=c[0]; px[o+1]=c[1]; px[o+2]=c[2]; px[o+3]=255;
+      }
+      S.spill=alpha*(0.55+sum/(W*H)*2.4);
+      cells.putImageData(img,0,0);
+      ctx.imageSmoothingEnabled=false; ctx.drawImage(cells.canvas,0,0,192,144);
+      /* two points of light, a long way back in the holes */
+      const lit=awake*(mute?0:1)*alpha;
+      if(lit>0.3){
+        S.eyeX+=(clamp(th-S.head,-0.5,0.5)-S.eyeX)*0.7;
+        for(const s of[-1,1]){
+          const p=at(s*(EU-0.01)+S.eyeX*0.24,EV+0.03-clamp(look.ph,-0.4,0.4)*0.12), x=Math.round(p[0]*1.5)*2, y=Math.round(p[1]*1.5)*2;
+          ctx.fillStyle="rgba(120,16,9,0.6)"; ctx.fillRect(x-3,y-3,6,6);
+          ctx.fillStyle="#ffcdb8"; ctx.fillRect(x-1-far,y-1-far,3+far*2,3+far*2);   // still two points from across the room
+        }
+      }
+      /* the glass blooms */
+      soft.globalCompositeOperation="copy"; soft.drawImage(ctx.canvas,0,0,16,12);
+      ctx.imageSmoothingEnabled=true; ctx.globalCompositeOperation="lighter"; ctx.globalAlpha=0.42; ctx.drawImage(soft.canvas,0,0,192,144);
+      ctx.globalCompositeOperation="source-over"; ctx.globalAlpha=1; ctx.drawImage(veil.canvas,0,0);
+      /* scanlines are gone before they are finer than the eye's own pixels */
+      ctx.globalAlpha=clamp((4.2-look.d)/1.8,0,1); if(ctx.globalAlpha>0) ctx.drawImage(lines.canvas,0,0); ctx.globalAlpha=1;
+    }};
+}
+/* where the player stands in the glass's own frame: th across, ph up, d away,
+   and whether the screen is anywhere they could be looking */
+const weepV=new THREE.Vector3(), weepF=new THREE.Vector3(), LOOK={th:0, ph:0, d:2, seen:true};
+export function weepLook(){
+  const pc=LIB.term.pc, v=pc.worldToLocal(weepV.copy(camera.position)); v.y-=0.41; v.z-=0.26;
+  const th=Math.atan2(v.x,v.z), flat=Math.hypot(v.x,v.z); LOOK.d=v.length();
+  LOOK.th=clamp(th,-1.15,1.15); LOOK.ph=clamp(Math.atan2(v.y,flat),-0.9,0.9);
+  camera.getWorldDirection(weepF); pc.localToWorld(weepV.set(0,0.41,0.26)).sub(camera.position).normalize();
+  LOOK.seen=Math.abs(th)<1.4&&weepF.dot(weepV)>0.6;
+  return LOOK;
+}
+/* what the lit glass throws on the machine, its keys and the counter: those
+   same surfaces over again, additive, each corner carrying the light the
+   screen's rectangle really gives it. It draws in the drive lamp's place
+   (whose box it includes), so the lit terminal costs what the dark one does. */
+const spillRamp=new THREE.DataTexture(new Uint8Array([0,0,0,255, 255,255,255,255]),2,1,THREE.RGBAFormat);
+spillRamp.minFilter=spillRamp.magFilter=THREE.LinearFilter; spillRamp.needsUpdate=true;
+function makeScreenSpill(led){
+  const pos=[], uv=[], P=[0,1,2].map(()=>new THREE.Vector3()), n=new THREE.Vector3(), E=[0,0,0];
+  const light=(p,m)=>{ let e=0; for(const x of[-0.15,0,0.15]) for(const y of[0.30,0.41,0.52]){
+    const dx=x-p.x, dy=y-p.y, dz=0.262-p.z, r2=dx*dx+dy*dy+dz*dz+0.0016, c=dx*m.x+dy*m.y+dz*m.z; if(c>0&&dz<0) e+=c*-dz/(r2*r2); } return Math.min(0.7,e*0.02); };
+  const add=(geo,m4,full)=>{
+    const A=geo.attributes.position, N=geo.attributes.normal, I=geo.index, nm=new THREE.Matrix3().getNormalMatrix(m4);
+    for(let t=0,c=I?I.count:A.count;t<c;t+=3){
+      for(let j=0;j<3;j++){ const i=I?I.getX(t+j):t+j; P[j].fromBufferAttribute(A,i).applyMatrix4(m4); n.fromBufferAttribute(N,i).applyMatrix3(nm).normalize(); E[j]=full||light(P[j],n); }
+      if(Math.max(...E)<0.012) continue;
+      for(let j=0;j<3;j++){ pos.push(P[j].x,P[j].y,P[j].z); uv.push(0.25+E[j]*0.5,0.5); }
+    }
+  };
+  const M=()=>new THREE.Matrix4();
+  for(const[geo]of pcBody().slice(0,2)) add(geo,M());
+  add(keycapGeo(),M().makeRotationX(0.07).setPosition(0,0.012,0.46));
+  const top=new THREE.PlaneGeometry(1.9,0.42,24,7); add(top,M().makeRotationX(-Math.PI/2).setPosition(0,0.0012,0.45)); top.dispose();
+  led.updateMatrix(); add(led.geometry,led.matrix,1);
+  const g=new THREE.BufferGeometry(); g.setAttribute("position",new THREE.Float32BufferAttribute(pos,3)); g.setAttribute("uv",new THREE.Float32BufferAttribute(uv,2));
+  const m=new THREE.Mesh(g,new THREE.MeshBasicMaterial({map:spillRamp, color:0x000000, transparent:true, blending:THREE.AdditiveBlending, depthWrite:false, polygonOffset:true, polygonOffsetFactor:-1, polygonOffsetUnits:-2}));
+  m.visible=false; m.userData.noBatch=true;
+  return m;
+}
 export function makeVintagePC(scale=1){
   const g=new THREE.Group();
   for(const[geo,mat]of pcBody()) g.add(new THREE.Mesh(geo,mat));
   const led=new THREE.Mesh(new THREE.BoxGeometry(0.02,0.02,0.012),
     new THREE.MeshBasicMaterial({color:0x201008}));
-  led.position.set(0.18,0.08,0.252); g.add(led); g.userData.led=led.material;
+  led.position.set(0.18,0.08,0.252); g.add(led); g.userData.led=led.material; g.userData.ledMesh=led;
   spend(1040);
   /* the screen: its own canvas so each machine can boot/static/die alone */
   const cv=document.createElement("canvas"); cv.width=192; cv.height=144;
   const tex=new THREE.CanvasTexture(cv); tex.minFilter=THREE.LinearFilter; tex.generateMipmaps=false;
   const ctx=cv.getContext("2d");
+  let weeper=null;
   const screen={
     tex,
     /* dead glass still reflects: a soft window of the room across the top
@@ -2200,69 +2378,12 @@ export function makeVintagePC(scale=1){
       ctx.fillStyle="rgba(120,128,126,0.05)";       // the faintest burn-in ghost
       ctx.font="bold 30px Courier New"; ctx.textAlign="center"; ctx.textBaseline="middle";
       ctx.fillText("THE END",96,72); tex.needsUpdate=true; },
-    /* the machine's last word, burning red — and it doesn't use words.
-       A crying face, drawn on the coarsest grid the glass can hold: 8px
-       cells, nothing off-grid, no antialiasing anywhere. The tears run on
-       their own clock (`t`), so the thing goes on weeping for as long as
-       you stand there. */
-    warn(alpha=1,t=0){
-      ctx.fillStyle="#0a0202"; ctx.fillRect(0,0,192,144);
-      const gr=ctx.createRadialGradient(96,72,8,96,72,112);
-      gr.addColorStop(0,`rgba(140,14,8,${0.55*alpha})`);
-      gr.addColorStop(1,"rgba(30,3,2,0)");
-      ctx.fillStyle=gr; ctx.fillRect(0,0,192,144);
-      /* 24×18 cells of 8px. The grid's centre is the SEAM between columns
-         11 and 12, so every feature is stamped as a mirrored pair and the
-         face cannot come out lopsided.
-
-         EVERY FEATURE HAS TO CLEAR THE OUTLINE. At this resolution the
-         head is only about seven cells of radius and a one-cell ring, so
-         anything drawn near the top of the face touches it — the first
-         pass put a lid over each eye at r 7.1 straight through a ring that
-         runs 6.5–7.5, and under the tube's bloom the whole top half fused
-         into one lump with two dark holes in it. The head is an ELLIPSE
-         (a face is taller than it is wide), the ring is tested in the
-         ellipse's own normalised radius, and there is a clear cell of
-         black between it and everything inside. */
-      const P=8, CX=11.5, CY=8.5, RX=7.5, RY=8.0;
-      const er=(x,y)=>Math.sqrt(((x-CX)/RX)**2+((y-CY)/RY)**2);
-      const px=(x,y,w=1,h=1)=>{
-        const yy=Math.round(y);
-        if(yy>17||yy+h<0) return;
-        ctx.fillRect(Math.round(x)*P,yy*P,w*P,h*P);
-      };
-      const mir=(x,y,w=1,h=1)=>{ px(x,y,w,h); px(23-x-(w-1),y,w,h); };
-      const face=()=>{
-        for(let y=0;y<18;y++)for(let x=0;x<24;x++){
-          const r=er(x,y);
-          if(r>0.875&&r<=1) px(x,y);
-        }
-        mir(8,6,2,2);                 // eyes
-        /* THE STREAK IS THE WHOLE THING. Three loose drops under an eye
-           read as noise on the tube; a standing wet line down the cheek is
-           what makes the face crying rather than merely sad, and the drops
-           below it are then legible as drops. */
-        mir(8,9,1,3);
-        /* the mouth: corners turned down — in screen space a frown is the
-           middle riding HIGHEST, so the row grows with the offset. It is
-           kept clear of column 8, which the tears own all the way down. */
-        mir(11,13); mir(10,14); mir(9,14);
-        for(let k=0;k<2;k++){
-          const y0=12+((t*3.2+k*3.0)%6.2), y1=12+((t*3.2+k*3.0+1.5)%6.2);
-          px(8,y0,1,y0>15?2:1); px(15,y1,1,y1>15?2:1);   // stretching as they fall
-        }
-      };
-      /* the glass blooms: one soft halo pass under one hard one. Two blur
-         passes closed every gap the layout just bought. */
-      ctx.save();
-      ctx.shadowColor=`rgba(255,58,34,${alpha})`; ctx.shadowBlur=5;
-      ctx.fillStyle=`rgba(226,46,28,${alpha*0.8})`;
-      face();
-      ctx.restore();
-      ctx.fillStyle=`rgba(255,138,112,${alpha})`;
-      face();
-      ctx.fillStyle="rgba(10,2,2,0.26)";            // the tube's own scanlines
-      for(let y=0;y<144;y+=3) ctx.fillRect(0,y,192,1);
+    /* the machine's last word, burning red — and it doesn't use words */
+    warn(alpha=1,t=0,look=LOOK){
+      if(!weeper) weeper=makeWeeper(ctx);
+      weeper.paint(alpha,t,look);
+      const sp=g.userData.spill;
+      if(sp){ const k=weeper.S.spill; sp.visible=true; led.visible=false; sp.material.color.setRGB(k,k*0.13,k*0.075); }
       tex.needsUpdate=true; },
   };
   screen.off();
@@ -2335,6 +2456,7 @@ function makeDesk(cx0,cy0){
   /* the terminal, facing the south approach (toward the elevator) */
   const pc=makeVintagePC(1);
   pc.position.set(0,1.19,0.1); g.add(pc);
+  pc.add(pc.userData.spill=makeScreenSpill(pc.userData.ledMesh));
   /* the one dependable lamp in the building: a weighted foot, two sprung
      arms and a spun shade turned down over the machine, open end toward it */
   const CT=1.19, V=(x,y,z)=>new THREE.Vector3(x,y,z);   // the counter's top
@@ -4210,11 +4332,11 @@ export function updateLibrary(dt){
     }
   }
   LIB.pcAnims=LIB.pcAnims.filter(a=>a.phase!=="dead");
-  /* the terminal keeps crying once the cutscene hands you back — a tear
-     frozen halfway down the glass is a picture, not a face */
+  /* the terminal keeps crying, and watching, once the cutscene hands you back;
+     nobody can see it from down the shaft */
   if(LIB.weeping&&LIB.term){
     LIB.weepT+=dt;
-    if(LIB.weepT-LIB.weepPaint>0.085){ LIB.weepPaint=LIB.weepT; LIB.term.screen.warn(1,LIB.weepT); }
+    if(LIB.weepT-LIB.weepPaint>0.085&&STATE.y>-2){ LIB.weepPaint=LIB.weepT; LIB.term.screen.warn(1,LIB.weepT,weepLook()); }
   }
   /* the open hole breathes: its glow discs swell and settle, out of phase */
   if(STATE.holeOpen&&LIB.hole){
@@ -4264,6 +4386,7 @@ markShared(shelfMat,shelfMatIn,deskMat,deskMatH,texDeskWoodH,texBeige,
            darkMetalMat,beigePlastic,beigePlasticDark,plasticWrap,
            bookendMat,accentWood,accentBrass,mannequinMat,mannequinDark,silkMat);
 markShared(jarGlassMat,jarDregsMat,hourGlassMat,sandMat,candleMat,JAR_GEO,JAR_LID_GEO,JAR_DREGS_GEO,...HOUR_GEO,STICK_GEO);
+markShared(spillRamp);
 markShared(wainPanelMat,wireMat,ghostMat,corkMat,clockFaceMat,bakeliteMat,exitSignMat,
            staffSignMat,darkWoodMat,doorGlassMat,...pinMats,
            texCork,texGhost,texClockFace,texExitSign,texStaffSign);

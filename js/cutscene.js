@@ -19,6 +19,7 @@ import { monsterRushTo, poseMonster, monsterVoiceAt, monsterVoices } from "./mon
 import { exitDoor, ELEV } from "./props.js";
 import { win, enterTheEnd, enterTheNest } from "./lifecycle.js";
 import { LIB, losCells2, revealHole } from "./library.js";
+import { weepLook } from "./library.js";
 import { CAVE } from "./cave.js";
 import { spiderPose, spiderDigPose, spiderFootWorld } from "./spider.js";
 import { startUpdraftWind, sfxHatchTap, sfxBodyFall } from "./audio.js";
@@ -977,7 +978,7 @@ function updateTerminal(dt){
     if(t-D.lastStatic>0.09){
       D.lastStatic=t;
       const a=Math.min(1,(t-TC_WARN)*1.1)*(0.82+0.18*hash(Math.floor(t*13)));
-      screen.warn(a,t);
+      screen.warn(a,t,weepLook());
     }
   }
   /* ---- camera: onto the screen, up and out, hold, back into your eyes ---- */
@@ -1010,8 +1011,8 @@ function updateTerminal(dt){
   STATE.yaw=yaw; STATE.pitch=pitch;
   setCam(cx,cy,cz,yaw,pitch);
   if(t>=TC_END){
-    screen.warn(1,t);                  // the face stays on the glass for good…
-    LIB.weeping=true; LIB.weepT=t;     // …and updateLibrary keeps the tears running
+    screen.warn(1,t,weepLook());       // the face stays on the glass for good…
+    LIB.weeping=true; LIB.weepT=t;     // …and updateLibrary keeps it crying, and watching
     endDigFx();
     CINE.active=false; CINE.kind=null; D=null;
     ui.dread.style.opacity=0;
