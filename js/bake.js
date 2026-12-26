@@ -99,6 +99,7 @@ const HALF_OK=!FLOAT_OK&&renderer.capabilities.isWebGL2&&!!renderer.extensions.g
    here all at once they compile side by side on the driver's threads while
    the level is being built, and nothing waits for them until bakeFlush(). */
 const _progs=new Map(), _jobs=[];
+let _late=false;
 const VS=(GL2? "#version 300 es\nin vec2 p; out vec2 vUv;" : "attribute vec2 p; varying vec2 vUv;")+
   "\nvoid main(){ vUv=p*0.5+0.5; gl_Position=vec4(p,0.0,1.0); }";
 const FS=body=>(GL2? "#version 300 es\nprecision highp float; precision highp int;\n#define texture2D texture\nin vec2 vUv; out vec4 oCol;\n"
@@ -132,6 +133,8 @@ export function bakeTexture(size,body,opts={}){
   rt.texture.bakeRT=rt;                        // r128 textures carry no userData
   if(!flt) markShared(rt.texture);
   _jobs.push({rt, P:program(body), seed:opts.seed||0, uniforms:opts.uniforms||{}, mip:!flt, drop:opts.drop});
+  /* a bake asked for after the build's own flush would otherwise stay blank for good */
+  if(!_late){ _late=true; queueMicrotask(()=>{ _late=false; bakeFlush(); }); }
   return rt.texture;
 }
 /* The cave's dressing is drawn from the game's random stream after the bakes,
@@ -158,9 +161,10 @@ export function bakeFlush(){
     }
     GL.uniform2f(GL.getUniformLocation(pr,"uSeed"),Math.floor(j.seed*37.13)%256,Math.floor(j.seed*91.71)%256);
     bind(j.P,0,"uRnd",rnd);
+    let unit=1;
     for(const k in j.uniforms){
       const u=j.uniforms[k], L=GL.getUniformLocation(pr,k);
-      if(u.isTexture) bind(j.P,1,k,u); else if(u.isVector2) GL.uniform2f(L,u.x,u.y); else GL.uniform1f(L,u);
+      if(u.isTexture) bind(j.P,unit++,k,u); else if(u.isVector2) GL.uniform2f(L,u.x,u.y); else GL.uniform1f(L,u);
     }
     GL.bindBuffer(GL.ARRAY_BUFFER,buf);
     if(j===_jobs[0]) GL.bufferData(GL.ARRAY_BUFFER,new Float32Array([-1,-1,3,-1,-1,3]),GL.STATIC_DRAW);
