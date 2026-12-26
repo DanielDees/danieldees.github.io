@@ -3851,7 +3851,7 @@ const wrapBlot=(g,w,x,y,r,rgba)=>{
    ventral side where it belongs: book-lung covers and the epigastric
    furrow at the front, the spinneret field darkening at the tail. */
 export const texSpiderAbd = makeCanvas(512,512,(g,w,h)=>{
-  g.fillStyle="#100d0a";g.fillRect(0,0,w,h);
+  g.fillStyle="#0f0e0d";g.fillRect(0,0,w,h);
   /* metre-scale mottle first: an even field is a product swatch */
   for(let i=0;i<46;i++){
     const lt=Math.random()<0.5;
@@ -3885,7 +3885,7 @@ export const texSpiderAbd = makeCanvas(512,512,(g,w,h)=>{
   for(let i=0;i<13;i++){
     const t=i/12, y=h*(0.12+t*0.74);
     const half=w*(0.13*Math.sin(Math.PI*(0.15+t*0.8))+0.025);
-    g.fillStyle=`rgba(${104-t*30|0},${98-t*28|0},${86-t*24|0},${0.13+0.09*Math.sin(t*Math.PI)})`;
+    g.fillStyle=`rgba(${100-t*28|0},${97-t*27|0},${91-t*25|0},${0.13+0.09*Math.sin(t*Math.PI)})`;
     g.beginPath();
     g.moveTo(cx-half,y);
     g.quadraticCurveTo(cx-half*0.45,y-h*0.012,cx,y-h*0.03);
@@ -3894,6 +3894,14 @@ export const texSpiderAbd = makeCanvas(512,512,(g,w,h)=>{
     g.quadraticCurveTo(cx-half*0.4,y+h*0.018,cx-half,y);
     g.fill();
     g.strokeStyle=`rgba(6,5,3,${0.26+Math.random()*0.14})`;g.lineWidth=2;g.stroke();
+    /* the pale edge is HAIR: strokes laid back off each chevron, longest
+       outside, so the marking frays into the dark instead of ending at a line */
+    g.lineCap="round";
+    for(let q=0;q<90;q++){
+      const s=(Math.random()*2-1), x=cx+s*half*1.15, y0=y-h*0.03*(1-Math.abs(s))+(Math.random()-0.5)*4, l=6+Math.random()*12;
+      g.strokeStyle=`rgba(150,146,138,${(0.05+0.14*Math.random())*(1-t*0.45)})`;g.lineWidth=0.8+Math.random();
+      g.beginPath();g.moveTo(x,y0);g.lineTo(x+s*3,y0+l);g.stroke();
+    }
   }
   /* paired sigilla — the muscle attachment dimples flanking the midline */
   for(let i=0;i<4;i++){
@@ -3932,7 +3940,7 @@ export const texSpiderCarapace = makeCanvas(512,256,(g,w,h)=>{
   /* ORIENTATION MATTERS HERE. u wraps the body, v runs front→rear, so a
      horizontal stroke is a RING — striae drawn that way turn the carapace
      into a cut tree stump. Striae are VERTICAL strokes on this canvas. */
-  g.fillStyle="#110d09";g.fillRect(0,0,w,h);
+  g.fillStyle="#100f0e";g.fillRect(0,0,w,h);
   for(let i=0;i<30;i++)
     wrapBlot(g,w,Math.random()*w,Math.random()*h,18+Math.random()*34,
       Math.random()<0.5? `rgba(60,54,46,${0.05+Math.random()*0.05})` : `rgba(0,0,0,${0.12+Math.random()*0.1})`);
@@ -3956,6 +3964,16 @@ export const texSpiderCarapace = makeCanvas(512,256,(g,w,h)=>{
     g.beginPath();g.moveTo(x,y0);
     g.quadraticCurveTo(x+(Math.random()-0.5)*9,(y0+y1)/2, x+(Math.random()-0.5)*16, y1);
     g.stroke();
+  }
+  /* the livery in hair: a pale stripe down the thorax that opens behind the
+     eyes, and a pale edge low on each side */
+  g.lineCap="round";
+  for(let i=0;i<900;i++){
+    const t=0.42+Math.random()*0.54, m=Math.random()<0.55;
+    const wd=w*(0.018+0.030*Math.exp(-Math.pow((t-0.46)/0.10,2)));
+    const x=m? cx+(Math.random()+Math.random()-1)*wd : cx+(Math.random()<0.5?-1:1)*w*(0.205+Math.random()*0.04);
+    g.strokeStyle=`rgba(146,142,134,${0.10+Math.random()*0.20})`;g.lineWidth=0.7+Math.random()*0.7;
+    g.beginPath();g.moveTo(x,t*h);g.lineTo(x+(Math.random()-0.5)*2,t*h+4+Math.random()*7);g.stroke();
   }
   /* the fovea: a compact dark pit on the dorsal midline, never a ring */
   wrapBlot(g,w,cx,h*0.6,15,"rgba(0,0,0,0.7)");
@@ -3989,25 +4007,25 @@ export const texSpiderLimb = makeCanvas(128,512,(g,w,h)=>{
   chitinSpeck(g,w,h,900,0.12);
   chitinPores(g,w,h,110);
 });
-/* the velvet: not a colour map — a field of strand cross-sections for the
-   abdomen's shell fur. Each dot peaks at its strand's LENGTH and falls to
-   zero at its edge, so a shell at height h keeps only what is taller than h
-   and every strand thins toward its tip. Drawn wrapped both ways (it tiles). */
+/* the coat: not a colour map — a field of strand cross-sections for the
+   spider's pelt. Red peaks at each strand's LENGTH and falls away at its
+   edge, so a ray at height h stops only on what is taller than h and every
+   strand thins toward its tip; green is that strand's own tone and
+   blue the way it leans. Drawn wrapped both ways (it tiles). */
 export const texSpiderFur = makeCanvas(512,512,(g,w,h)=>{
-  g.fillStyle="#000";g.fillRect(0,0,w,h);
-  g.globalCompositeOperation="lighten";
-  for(let i=0;i<12000;i++){
-    const x=Math.random()*w, y=Math.random()*h, r=1.8+Math.random()*1.8;
-    const v=Math.round(255*(0.3+0.7*Math.pow(Math.random(),0.7)));
+  g.fillStyle="#008080";g.fillRect(0,0,w,h);
+  for(let i=0;i<15000;i++){
+    const x=Math.random()*w, y=Math.random()*h, r=1.7+Math.random()*1.7;
+    const v=Math.round(255*(0.3+0.7*Math.pow(i/15000,0.8)));       // the tallest go down last, over the rest
+    const id=`${Math.random()*255|0},${Math.random()*255|0}`;
     for(const ox of[-w,0,w]) for(const oy of[-h,0,h]){
       const X=x+ox, Y=y+oy;
       if(X<-r||X>w+r||Y<-r||Y>h+r) continue;
       const gr=g.createRadialGradient(X,Y,0,X,Y,r);
-      gr.addColorStop(0,`rgb(${v},${v},${v})`);gr.addColorStop(1,"rgb(0,0,0)");
+      gr.addColorStop(0,`rgb(${v},${id})`);gr.addColorStop(0.65,`rgb(${v*0.6|0},${id})`);gr.addColorStop(1,`rgba(${v*0.4|0},${id},0)`);
       g.fillStyle=gr;g.beginPath();g.arc(X,Y,r,0,7);g.fill();
     }
   }
-  g.globalCompositeOperation="source-over";
 });
 
 
