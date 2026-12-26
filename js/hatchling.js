@@ -1,15 +1,16 @@
 /* ---------------- the brood — THE NEST's alarm system with legs ----------------
    A handful of cat-sized, photophobic hatchlings. Each patrols its own
-   territory in the dark and hunts by sound. One that reaches you LATCHES:
-   screen shake, stamina drain — and a continuous screech that tells the
-   matriarch exactly where its child is. They are not the death in this
-   level; they are the alarm. The lantern's beam physically drives them back. */
+   territory in the dark and hunts by sound. One that catches you dogs your
+   heels: on the ground, a foot or two away, screaming for its mother the
+   whole time, so she knows exactly where you are. They are not the death in
+   this level; they are the alarm. Light turns one over, fire turns it back,
+   and a long enough sprint loses it. */
 import { clamp, lerp, rand } from "./utils.js";
 import { STATE, spider } from "./state.js";
 import { CELL } from "./map.js";
-import { scene, camera, markShared } from "./scene.js";
+import { scene, markShared } from "./scene.js";
 import { CAVE, cellAt3, hatchBlocked, worldToCell3, cellToWorld3, surfaceNoiseGain,
-         floorYAt } from "./cave.js";
+         floorYAt, caveCollide } from "./cave.js";
 import { inBeam } from "./lantern.js";
 import { AU, panTo, sfxHatchTap, startLatchScreech } from "./audio.js";
 import { makeCanvas, texFor } from "./textures.js";
@@ -295,13 +296,12 @@ function makeHatchMesh(){
     list.push({b,s,q0:b.quaternion.clone()}); }
   const legs=K.legs.map(R=>{ const hip=bone(body,R.x,HIP_Y-BODY_Y,R.z); hip.rotation.y=-R.phi; const knee=bone(hip,R.kx,R.ky,0); return {R,hip,knee}; });
   const mesh=new THREE.SkinnedMesh(K.geo,hatchMat(pose));
-  mesh.renderOrder=-3;                    // before the rock: on your shoulder it hides a quarter of the frame
   g.add(mesh); g.updateMatrixWorld(true);
   mesh.bind(new THREE.Skeleton(bones));
   pose.value=mesh.skeleton.boneMatrices;
   mesh.onBeforeRender=()=>{ pose.value=mesh.skeleton.boneMatrices; };      // three swaps the array on the first draw
   g.userData={legs,body,abd,jaws,palps,animated:true,
-    P:{on:false,x:0,z:0,vx:0,vz:0,yaw:0,ph:0,amp:0,low:0,flinch:0,lit:false,swing:0,lookYaw:0,stun:9,from:new THREE.Vector3(),up:new THREE.Vector3(0,1,0)}};
+    P:{on:false,x:0,z:0,vx:0,vz:0,yaw:0,ph:0,amp:0,low:0,beg:0,cringe:0,flinch:0,lit:false,stun:0,feet:legs.map(()=>({x:0,z:0,ox:0,oz:0,air:false})),up:new THREE.Vector3(0,1,0)}};
   return g;
 }
 
@@ -324,15 +324,100 @@ export function makeHatchlings(){
     scene.add(mesh);
     HATCH.push({
       pos, home, mesh,
-      state:"lurk",                    // lurk | approach | latched | stun | flee
+      state:"lurk",                    // lurk | approach | trail | stun | flee
       wanderT:0, tgt:null, anim:Math.random()*7,
-      faceAng:Math.random()*7, latchCD:0, stunT:0,
-      burnT:0, shake:0, prevYaw:STATE.yaw,
+      faceAng:Math.random()*7, catchCD:0, stunT:0,
+      burnT:0, lostT:0, vx:0, vz:0, side:1, bear:0, seekT:0, stuckT:0,
       stepAcc:0, stepNext:rand(1.3,2.4), tapCD:0, screech:null,
     });
   }
 }
-export const anyLatched=()=>HATCH.some(h=>h.state==="latched");
+/* is one of them at your heels, screaming? (the matriarch asks) */
+export const anyTrailing=()=>HATCH.some(h=>h.state==="trail");
+
+/* ---- at your heels ----
+   The numbers are read against player.js: a walk is 4.6 m/s and a sprint 8,
+   so TRAIL_V keeps up with everything but a sprint, and a full bar of
+   stamina (3.3s) is just enough to open the gap and hold it. */
+const TRAIL_V=5.8, LOSE_D=4.5, LOSE_T=1, BURN_T=1.1, CATCH_CD=16, KEEP_R=0.36;
+const you={x:0,z:0,vx:0,vz:0,spd:0,still:0,on:false};
+function watchYou(dt){
+  let vx=(STATE.pos.x-you.x)/(dt||1), vz=(STATE.pos.z-you.z)/(dt||1);
+  if(!you.on||Math.hypot(vx,vz)>16){ vx=vz=0; you.vx=you.vz=0; you.on=true; }   // a respawn is not a sprint
+  you.x=STATE.pos.x; you.z=STATE.pos.z;
+  const k=ease(dt,12); you.vx+=(vx-you.vx)*k; you.vz+=(vz-you.vz)*k;
+  you.spd=Math.hypot(you.vx,you.vz);
+  you.still=you.spd<0.5? you.still+dt : 0;
+}
+/* its loop comes from where it is, not from the middle of your head: the
+   screech is built onto a pan and a gain of its own in place of the bus */
+function startScream(h){
+  if(!AU.ctx) return startLatchScreech();
+  const C=AU.ctx, bus=AU.sfx, g=C.createGain(), p=C.createStereoPanner? C.createStereoPanner():null;
+  let s;
+  AU.sfx=g; try{ s=startLatchScreech(); } finally { AU.sfx=bus; }
+  if(p){ g.connect(p); p.connect(bus); } else g.connect(bus);
+  return { stop:s.stop, set(d){
+    const t=C.currentTime;
+    g.gain.setTargetAtTime(1/(1+Math.max(0,d-0.8)*0.35),t,0.06);
+    if(p) p.pan.setTargetAtTime(panTo(h.pos.x,h.pos.z)*clamp(d/1.2,0,0.8),t,0.06);
+  } };
+}
+function letGo(h,state){
+  h.state=state; h.catchCD=CATCH_CD;
+  if(h.screech){ h.screech.stop(); h.screech=null; }
+}
+/* the drop, which the player's own collision lets you walk into */
+function keepOffDrop(p,r){
+  const c=worldToCell3(p.x,p.z);
+  for(let y=c.cy-1;y<=c.cy+1;y++) for(let x=c.cx-1;x<=c.cx+1;x++){
+    const w=cellToWorld3(x,y); if(cellAt3(w.x,w.z)!==5) continue;
+    const ax=p.x-w.x, az=p.z-w.z, R=CELL/2+r;
+    if(Math.abs(ax)<R&&Math.abs(az)<R){ if(Math.abs(ax)>Math.abs(az)) p.x=w.x+Math.sign(ax)*R; else p.z=w.z+Math.sign(az)*R; }
+  }
+  return p;
+}
+/* Where it wants to be is a bearing round you: behind and to one side while
+   you walk, in front of your feet once you have stood a moment. It gets there
+   by going round you, never through, with its face to you all the way.
+   Returns the ground it covered. */
+function hatchTrail(h,dt,lit){
+  const px=STATE.pos.x, pz=STATE.pos.z, rx=h.pos.x-px, rz=h.pos.z-pz, d=Math.hypot(rx,rz)||1e-3, a=Math.atan2(rx,rz), t=h.anim;
+  const view=STATE.yaw+Math.PI;
+  if(you.spd>0.8){
+    const back=Math.atan2(-you.vx,-you.vz), off=wrapA(a-back);
+    if(Math.abs(off)<1.2&&Math.abs(off)>0.15) h.side=Math.sign(off);     // whichever heel it is already at
+    h.bear=back+h.side*(0.55+0.22*Math.sin(t*1.3)); h.seekT=0;
+  } else if(you.still>0.5){
+    /* and it comes round again if you turn away from it */
+    h.seekT=h.seekT<0||Math.abs(wrapA(h.bear-view))>0.7? h.seekT+dt : 0;
+    if(h.seekT>0.35){ h.bear=view+h.side*0.22; h.seekT=0; }
+  }
+  const stand=you.still>0.5, R=(stand? 0.70 : 0.54+0.09*Math.sin(t*1.9+1))+(lit? 0.22:0);
+  const swing=wrapA(h.bear-a), lead=Math.abs(swing)>1.6&&!stand? 1.4 : 0.7;      // walked at, it gets out from under you
+  const ga=d<1.4? a+clamp(swing,-lead,lead) : h.bear;
+  const gx=px+Math.sin(ga)*R-h.pos.x, gz=pz+Math.cos(ga)*R-h.pos.z;
+  /* a standing animal does not shuffle after a hand's breadth */
+  const idle=stand&&Math.hypot(gx,gz)<0.07;
+  let wx=idle? 0 : you.vx+gx*7, wz=idle? 0 : you.vz+gz*7;
+  const near=clamp((0.42-d)/0.2,0,1);                                    // about to be trodden on
+  wx+=rx/d*near*5; wz+=rz/d*near*5;
+  const top=TRAIL_V*(cellAt3(h.pos.x,h.pos.z)===3? 0.8:1), w=Math.hypot(wx,wz), lim=stand&&!near? 2.6 : top;
+  if(w>lim){ wx*=lim/w; wz*=lim/w; }
+  const k=ease(dt,11+24*near); h.vx+=(wx-h.vx)*k; h.vz+=(wz-h.vz)*k;
+  const p=keepOffDrop(caveCollide(h.pos.x+h.vx*dt,h.pos.z+h.vz*dt,KEEP_R,true),KEEP_R);
+  let mx=p.x-h.pos.x, mz=p.z-h.pos.z; const m=Math.hypot(mx,mz), cap=top*dt;
+  if(m>cap){ mx*=cap/m; mz*=cap/m; }                                    // pushed or not, it walks there
+  if(hatchBlocked(...cellOf(h.pos.x+mx,h.pos.z+mz))&&!hatchBlocked(...cellOf(h.pos.x,h.pos.z))) mx=mz=0;
+  h.pos.x+=mx; h.pos.z+=mz;
+  if(dt>0){ h.vx=mx/dt; h.vz=mz/dt; }
+  /* rock in the way round: it stays where it got to for a while */
+  h.stuckT=stand&&!idle&&m<0.2*dt? h.stuckT+dt : 0;
+  if(h.stuckT>0.5){ h.bear=a; h.seekT=-3; h.stuckT=0; }
+  if(d>0.2) h.faceAng=Math.atan2(px-h.pos.x,pz-h.pos.z);
+  return Math.hypot(mx,mz);
+}
+const cellOf=(x,z)=>{ const c=worldToCell3(x,z); return [c.cx,c.cy]; };
 
 /* try to move; slide along blocked cells. Returns the distance ACTUALLY
    covered — a hatchling wedged against rock has not taken a step, and the
@@ -354,11 +439,12 @@ function hatchMove(h,dx,dz,dt,spd){
 /* ---- how one carries itself ----
    Nothing here decides anything: it reads where the state machine put the
    animal and works out what its body is doing about it. Feet are planted —
-   the gait is clocked by ground covered and each leg is solved to its foot,
-   so they never skate — and the knee is always the upper of the two answers,
-   so no pose can turn a leg over. */
+   the gait is clocked by ground covered, a foot that is down keeps the spot
+   of floor it came down on, and each leg is solved to its foot — and the
+   knee is always the upper of the two answers, so no pose can turn a leg
+   over. */
 const _qa=new THREE.Quaternion(), _qb=new THREE.Quaternion(), _qi=new THREE.Quaternion(), _e=new THREE.Euler(),
-      _f=new THREE.Vector3(), _u=new THREE.Vector3(), _r=new THREE.Vector3(), _z=new THREE.Vector3(), _m=new THREE.Matrix4(), _Y=new THREE.Vector3(0,1,0);
+      _f=new THREE.Vector3(), _u=new THREE.Vector3(), _Y=new THREE.Vector3(0,1,0);
 const wrapA=a=>Math.atan2(Math.sin(a),Math.cos(a));
 const ease=(dt,k)=>1-Math.exp(-dt*k);
 /* the foot at (x,y,z) in the animal's own frame, whatever the body is doing */
@@ -373,13 +459,13 @@ function setFoot(u,leg,x,y,z){
   leg.knee.rotation.z=wrapA(s-R.b0-(a-R.a0));
 }
 function poseHatch(h,dt,beamed){
-  const u=h.mesh.userData, P=u.P, latched=h.state==="latched", stunned=h.state==="stun";
+  const u=h.mesh.userData, P=u.P, trailing=h.state==="trail", stunned=h.state==="stun";
   const t=h.anim;
   let dx=h.pos.x-P.x, dz=h.pos.z-P.z; P.x=h.pos.x; P.z=h.pos.z;
-  if(!P.on||Math.hypot(dx,dz)>0.8){ dx=dz=0; if(!P.on) P.yaw=h.faceAng; P.on=true; }
+  if(!P.on||Math.hypot(dx,dz)>0.8){ dx=dz=0; if(!P.on) P.yaw=h.faceAng; P.on=true; for(const f of P.feet) f.x=1e9; }
   const go=ease(dt,14);
   if(dt>0){ P.vx+=(dx/dt-P.vx)*go; P.vz+=(dz/dt-P.vz)*go; }
-  const v=latched||stunned? 0 : Math.hypot(P.vx,P.vz);
+  const v=stunned? 0 : Math.hypot(P.vx,P.vz);
   /* caught in the light: it throws up its front legs and backs off looking at
      you, and only then turns and runs */
   if(beamed&&!P.lit&&P.flinch<0.1) P.flinch=1;
@@ -389,90 +475,81 @@ function poseHatch(h,dt,beamed){
   const turn=clamp(wrapA(want-P.yaw)*ease(dt,16),-13*dt,13*dt); P.yaw+=turn;
   const hunt=h.state==="approach";
   P.low+=((hunt||beamed?1:0)-P.low)*ease(dt,6);
-  P.amp+=(clamp(v/0.5+Math.abs(turn)/(dt||1)*0.12,0,1)-P.amp)*ease(dt,12);
-  const cyc=0.27+0.055*v; P.ph=(P.ph+Math.hypot(dx,dz)/cyc+Math.abs(turn)*0.22)%1;
+  /* stood at your feet it rears a little to look up at you; in the lamp it cringes */
+  const beg=trailing&&v<0.9? 1:0, burn=trailing? clamp(h.burnT/BURN_T,0,1) : 0;
+  P.beg+=(beg-P.beg)*ease(dt,beg?5:14); P.cringe+=(burn-P.cringe)*ease(dt,14);
+  const spin=dt>0? turn/dt : 0;
+  P.amp+=(clamp(v/0.25+Math.abs(spin)*0.5,0,1)-P.amp)*ease(dt,12);
+  const cyc=0.27+0.055*v, rate=v/cyc+Math.abs(spin)*0.9; P.ph=(P.ph+Math.hypot(dx,dz)/cyc+Math.abs(turn)*0.9)%1;
 
-  let pitch=0, roll=0, by=BODY_Y, grip=0, curl=0, slip=0, burn=0;
-  const breath=Math.sin(t*2.3);
-  if(latched){
-    /* your left shoulder — the lantern hand has the right. It hangs on facing
-       you, swings out when you whip round, and cringes from a lit lamp */
-    let dy=dt>0? wrapA(STATE.yaw-P.lookYaw)/dt : 0; if(!P.grip){ dy=0; P.swing=0; P.grip=true; } P.lookYaw=STATE.yaw;
-    P.swing+=(clamp(dy*0.10,-1,1)-P.swing)*ease(dt,9);
-    slip=clamp(h.shake/5.5,0,1); burn=clamp(h.burnT/1.1,0,1); grip=1;
-    const sy=Math.sin(STATE.yaw), cy=Math.cos(STATE.yaw), jit=(1+2*slip+3*burn)*0.0035;
-    const R=-0.27+P.swing*0.10-0.05*burn, F=0.43+0.05*slip+0.05*burn, U=-0.40-0.05*slip-0.07*burn+breath*0.004;
-    h.mesh.position.set(camera.position.x+cy*R-sy*F+Math.sin(t*31)*jit, camera.position.y+U+Math.sin(t*37+1)*jit, camera.position.z-sy*R-cy*F+Math.sin(t*29+2)*jit);
-    /* its back is to the room, its face to yours */
-    _z.set(camera.position.x-h.mesh.position.x,camera.position.y-0.02-h.mesh.position.y,camera.position.z-h.mesh.position.z).normalize();
-    _z.y*=0.35; _z.normalize();
-    _u.set(-sy*0.45-cy*0.25,1,-cy*0.45+sy*0.25); _r.crossVectors(_u,_z).normalize(); _u.crossVectors(_z,_r);
-    h.mesh.quaternion.setFromRotationMatrix(_m.makeBasis(_r,_u,_z)).multiply(_qa.setFromEuler(_e.set(0.10*Math.sin(t*5.3)*(0.4+slip)+burn*0.25,0.16*Math.sin(t*2.9),-P.swing*0.5+0.06*Math.sin(t*4.1))));
-    P.from.copy(h.mesh.position);
+  let pitch=0, roll=0, by=BODY_Y, curl=0;
+  const breath=Math.sin(t*2.3), cr=P.cringe, rear=P.beg*(1-cr);
+  const y=floorYAt(h.pos.x,h.pos.z), q=0.24;
+  _u.set(floorYAt(h.pos.x-q,h.pos.z)-floorYAt(h.pos.x+q,h.pos.z),2*q,floorYAt(h.pos.x,h.pos.z-q)-floorYAt(h.pos.x,h.pos.z+q)).normalize();
+  P.up.lerp(_u,ease(dt,10)).normalize();
+  h.mesh.position.set(h.pos.x,y,h.pos.z);
+  h.mesh.quaternion.setFromUnitVectors(_Y,P.up).multiply(_qa.setFromAxisAngle(_Y,P.yaw));
+  if(stunned){
+    /* it throws itself over: down on its back, legs folded in over it and
+       twitching, and up again just before it bolts */
+    P.stun+=dt; const on=clamp(P.stun/0.32,0,1), over=on*on*(3-2*on)*clamp(h.stunT/0.45,0,1);
+    curl=over; roll=Math.PI*over;
+    by=lerp(BODY_Y,0.150,over)+0.07*Math.sin(Math.PI*over);      // its back on the rock, not under it
   } else {
-    P.grip=false;
-    const y=floorYAt(h.pos.x,h.pos.z), q=0.24;
-    _u.set(floorYAt(h.pos.x-q,h.pos.z)-floorYAt(h.pos.x+q,h.pos.z),2*q,floorYAt(h.pos.x,h.pos.z-q)-floorYAt(h.pos.x,h.pos.z+q)).normalize();
-    P.up.lerp(_u,ease(dt,10)).normalize();
-    h.mesh.position.set(h.pos.x,y,h.pos.z);
-    h.mesh.quaternion.setFromUnitVectors(_Y,P.up).multiply(_qa.setFromAxisAngle(_Y,P.yaw));
-    if(stunned){
-      /* thrown off: down on its back, legs folded in over it and twitching,
-         and over again just before it bolts */
-      P.stun+=dt; const drop=clamp(1-P.stun/0.34,0,1), over=1-clamp(1-h.stunT/0.45,0,1);
-      curl=over; roll=Math.PI*over;
-      by=lerp(BODY_Y,0.150,over);             // its back on the rock, not under it
-      if(drop>0&&P.from.y){ h.mesh.position.lerp(P.from,drop); h.mesh.position.y=lerp(y,P.from.y,1-(1-drop)*(1-drop)); }
-    } else {
-      P.stun=0;
-      const b2=Math.sin(P.ph*TAU*2);
-      by=BODY_Y+0.007*b2*P.amp+0.0025*breath-0.030*P.low-0.030*fl;
-      pitch=-0.42*fl+0.05*P.low+0.03*b2*P.amp+0.02*Math.sin(t*1.1)*(1-P.amp);
-      roll=0.035*Math.sin(P.ph*TAU)*P.amp;
-    }
+    P.stun=0;
+    const b2=Math.sin(P.ph*TAU*2);
+    by=BODY_Y+0.007*b2*P.amp+0.0025*breath-0.030*P.low-0.030*fl+0.012*rear-0.045*cr+0.004*cr*Math.sin(t*41);
+    pitch=-0.42*fl+0.05*P.low+0.03*b2*P.amp+0.02*Math.sin(t*1.1)*(1-P.amp)-(0.26+0.05*Math.sin(t*5.3))*rear+0.10*cr;
+    roll=0.035*Math.sin(P.ph*TAU)*P.amp+0.05*Math.sin(t*2.9)*rear;
   }
   u.body.position.set(0,by,0);
   u.body.quaternion.setFromEuler(_e.set(pitch,0,roll));
   _qi.copy(u.body.quaternion).invert();
 
   /* ---- the feet */
-  const cs=Math.cos(P.yaw), sn=Math.sin(P.yaw), lx=v>0.02? (P.vx*cs-P.vz*sn)/v : 0, lz=v>0.02? (P.vx*sn+P.vz*cs)/v : 0;
+  const cs=Math.cos(P.yaw), sn=Math.sin(P.yaw), lx=stunned? 0 : P.vx*cs-P.vz*sn, lz=stunned? 0 : P.vx*sn+P.vz*cs, step=rate>0.01? 0.31/rate*P.amp : 0, tuck=0.17*clamp(v/4.5,0,1);
   for(let i=0;i<8;i++){
     const leg=u.legs[i], R=leg.R, c=(P.ph+R.off)%1;
-    let x=R.fx, z=R.fz, y=0;
-    if(grip){
-      /* wrapped over the edge of you, the front pair feeling for your face */
-      const w=Math.sin(t*(3.1+i*0.37)+i*2.1), flail=slip*Math.sin(t*17+i*1.9);
-      if(R.row===0){ x=x*0.62+0.035*w+0.05*flail; z=z*0.98+0.030*Math.sin(t*4.3+i)-0.10*burn; y=0.075+0.055*Math.max(0,Math.sin(t*2.6+i*1.3))+0.05*flail-0.02*burn; }
-      else { const k=0.80-0.20*burn; x*=k; z*=k; y=-0.085+0.012*w+(R.row===1?0.05:0.09)*Math.max(0,flail); }
-    } else if(curl>0){
+    let x=lerp(R.fx,R.x,tuck), z=lerp(R.fz,R.z,tuck), y=0;
+    if(curl>0){
       const tw=Math.pow(Math.max(0,Math.sin(t*9+i*2.4)),6)*0.05+0.008*Math.sin(t*23+i*3), r=lerp(1,0.36,curl);
       /* rolled over, the frame's own up is under its back: the feet close in above */
       x=lerp(x,-(R.fx*0.34)-R.sg*(0.02+tw),curl); z=lerp(z,R.z+(R.fz-R.z)*r*0.9,curl); y=lerp(0,0.310+tw*0.8,curl);
     } else {
-      const half=cyc*0.31*P.amp;
-      let s, up=0;
-      if(c<0.62) s=1-2*c/0.62; else { const q=(c-0.62)/0.38; s=-1+2*q*q*(3-2*q); up=Math.sin(Math.PI*q); }
-      x+=lx*half*s; z+=lz*half*s; y=up*(0.040+0.010*Math.min(v,3))*P.amp;
+      /* it comes down half a stance ahead of where it rests, allowing for the turn */
+      const f=P.feet[i], tx=x+(lx+spin*z)*step, tz=z+(lz-spin*x)*step, gx=P.x+tx*cs+tz*sn, gz=P.z-tx*sn+tz*cs;
+      if(Math.abs(f.x-gx)+Math.abs(f.z-gz)>0.9){ f.x=f.ox=P.x+x*cs+z*sn; f.z=f.oz=P.z-x*sn+z*cs; }
+      if(c<0.62) f.air=false;
+      else {
+        if(!f.air){ f.air=true; f.ox=f.x; f.oz=f.z; }
+        const q=(c-0.62)/0.38, e=q*q*(3-2*q); f.x=lerp(f.ox,gx,e); f.z=lerp(f.oz,gz,e);
+        y=Math.sin(Math.PI*q)*(0.040+0.010*Math.min(v,3))*P.amp;
+      }
+      x=(f.x-P.x)*cs-(f.z-P.z)*sn; z=(f.x-P.x)*sn+(f.z-P.z)*cs;
       if(R.row===0){
         /* the front pair are its feelers: tapping while it waits, held out ahead when it comes */
         const tap=Math.pow(Math.max(0,Math.sin(t*1.9+(R.sg>0?0:2.2))),4)*(1-P.amp);
         y+=0.050*tap+0.030*P.low*(0.6+0.4*Math.sin(t*8+R.sg)); z+=0.030*tap+0.035*P.low;
       }
+      if(rear>0.01&&R.row===0){
+        /* feeling up toward your legs, one and then the other */
+        const w=Math.sin(t*3.4+(R.sg>0?0:2.6)); x-=x*0.30*rear; z+=(0.030+0.035*w)*rear; y+=(0.105+0.055*w+0.012*Math.sin(t*19+i))*rear;
+      }
+      if(cr>0.01){ x+=(R.x-x)*0.16*cr; z+=(R.z-z)*0.16*cr; if(R.row===0) y+=(0.10+0.02*Math.sin(t*27+R.sg))*cr; }
       if(fl>0&&R.row<2){ const k=R.row===0? 1:0.35; y+=fl*0.26*k; x-=x*fl*0.12*k; z+=fl*0.03*k; }
     }
     setFoot(u,leg,x,y,z);
   }
   /* ---- the rest of it: the abdomen lags and pulses, the jaws and palps work */
-  const work=latched? 1 : hunt? 0.6 : 0.2;
-  u.abd.rotation.set(-0.06-0.05*breath*0.4+0.10*fl+0.04*Math.sin(P.ph*TAU*2+0.9)*P.amp+0.10*burn, clamp(-turn/(dt||1)*0.03,-0.25,0.25)+0.05*Math.sin(P.ph*TAU+0.6)*P.amp, 0);
+  const work=trailing? 1 : hunt? 0.6 : 0.2;
+  u.abd.rotation.set(-0.06-0.05*breath*0.4+0.10*fl+0.04*Math.sin(P.ph*TAU*2+0.9)*P.amp+0.10*cr, clamp(-spin*0.03,-0.25,0.25)+0.05*Math.sin(P.ph*TAU+0.6)*P.amp, 0);
   const sw=1+0.012*breath; u.abd.scale.set(sw,sw,1);
   for(const j of u.jaws){
-    const o=work*(0.5+0.5*Math.sin(t*(latched?6.7:2.4)+j.s*0.8));
+    const o=work*(0.5+0.5*Math.sin(t*(trailing?6.7:2.4)+j.s*0.8));
     j.b.quaternion.copy(j.q0).multiply(_qb.setFromEuler(_e.set(-0.22*o,0,j.s*-0.16*o)));
   }
   for(const p of u.palps)
-    p.b.quaternion.copy(p.q0).multiply(_qb.setFromEuler(_e.set(0,0.12*Math.sin(t*2.1+p.s),0.10+0.16*Math.sin(t*(latched?7.3:3.1)+p.s*1.6)*(0.4+work)+0.3*fl)));
+    p.b.quaternion.copy(p.q0).multiply(_qb.setFromEuler(_e.set(0,0.12*Math.sin(t*2.1+p.s),0.10+0.16*Math.sin(t*(trailing?7.3:3.1)+p.s*1.6)*(0.4+work)+0.3*fl)));
 }
 /* one shared gate across the whole brood: six of them tapping independently
    is what turned the skitter bed into a bag of beads */
@@ -483,6 +560,7 @@ export function updateHatchlings(dt){
   const frenzy=STATE.frenzyT>0;
   const px=STATE.pos.x, pz=STATE.pos.z;
   tapGate-=dt;
+  watchYou(dt);
   /* A LIT LANTERN IS INVISIBILITY. They are eyeless and photophobic: the
      glow isn't something they see you by, it's something they get away
      from. So while it burns they cannot acquire you at all, and anything
@@ -498,14 +576,14 @@ export function updateHatchlings(dt){
   if(frenzy) hearR*=2;
   if(lampOn) hearR=0;
   for(const h of HATCH){
-    h.latchCD=Math.max(0,h.latchCD-dt);
+    h.catchCD=Math.max(0,h.catchCD-dt);
     const dx=px-h.pos.x, dz=pz-h.pos.z, d=Math.hypot(dx,dz);
     /* the beam is the sun and they hate it */
-    const beamed = h.state!=="latched" && inBeam(h.pos.x,floorYAt(h.pos.x,h.pos.z)+0.25,h.pos.z);
-    /* lit up while hunting: break off now, and don't re-latch immediately */
+    const beamed = h.state!=="trail" && inBeam(h.pos.x,floorYAt(h.pos.x,h.pos.z)+0.25,h.pos.z);
+    /* lit up while hunting: break off now, and don't come straight back */
     if(h.state==="approach"&&(beamed||lampOn)){
       h.state="flee";
-      h.latchCD=Math.max(h.latchCD,1.5);
+      h.catchCD=Math.max(h.catchCD,1.5);
     }
     /* fire is a wall */
     let fireDx=0, fireDz=0, inFire=false;
@@ -520,7 +598,7 @@ export function updateHatchlings(dt){
        that frame. That last part is the fix: the old code ran the pursuit
        move AND the shove, which summed to a 0.9 m/s creep away and left them
        orbiting the edge of the light with aggro still live. */
-    const shy = lampOn && h.state!=="latched" && h.state!=="stun" && d<11.5;
+    const shy = lampOn && h.state!=="trail" && h.state!=="stun" && d<11.5;
     if(shy){
       const spd = beamed? 4.6:2.6;
       moved=hatchMove(h,-dx,-dz,dt,spd); movedSpd=spd;
@@ -530,7 +608,7 @@ export function updateHatchlings(dt){
          bright 5.2kHz ticks inside 200ms, so a couple of them backing out
          of the lantern was a bag of beads being shaken, at close to full
          volume, continuously. The brood gets two voices and no more: their
-         footfalls, and the screech of one that's on you. Their reaction to
+         footfalls, and the screech of one that's at your heels. Their reaction to
          the light is something you SEE. */
     }
     else switch(h.state){
@@ -557,47 +635,39 @@ export function updateHatchlings(dt){
           const tdx=h.tgt.x-h.pos.x, tdz=h.tgt.z-h.pos.z;
           if(Math.hypot(tdx,tdz)>0.4){ moved=hatchMove(h,tdx,tdz,dt,1.4); movedSpd=1.4; }
         }
-        if(d<hearR&&h.latchCD<=0){ h.state="approach"; }
+        if(d<hearR&&h.catchCD<=0){ h.state="approach"; }
         break;
       }
       case "approach":{
         const spd=(frenzy?4.6:3.3);
-        moved=hatchMove(h,dx,dz,dt,spd); movedSpd=spd;
+        if(d<1.5&&anyTrailing()) h.faceAng=Math.atan2(dx,dz);      // one of them has you: the rest stand off
+        else { moved=hatchMove(h,dx,dz,dt,spd); movedSpd=spd; }
         /* lost you: too quiet, too far, or too far from home */
         const leash=frenzy? 999 : 30;
         if((d>hearR+6&&d>7) || Math.hypot(h.pos.x-h.home.x,h.pos.z-h.home.z)>leash){
           h.state="flee";
         }
-        if(d<0.7&&h.latchCD<=0&&!anyLatched()){
-          /* it's on you */
-          h.state="latched"; h.burnT=0; h.shake=0; h.prevYaw=STATE.yaw;
-          h.screech=startLatchScreech();
+        if(d<0.7&&h.catchCD<=0&&!anyTrailing()){
+          /* it has you */
+          h.state="trail"; h.burnT=0; h.lostT=0; h.seekT=0;
+          h.vx=dx/(d||1)*spd; h.vz=dz/(d||1)*spd; h.bear=Math.atan2(-dx,-dz);
+          h.side=wrapA(h.bear-STATE.yaw-Math.PI)<0? -1:1;
+          h.screech=startScream(h);
         }
         break;
       }
-      case "latched":{
-        /* riding your shoulder: stamina bleeds (faster than rest restores
-           it — a passenger is never free), and the parent listens */
-        STATE.stamina=Math.max(0,STATE.stamina-dt*0.30);
+      case "trail":{
+        /* no leash, and no giving up: the parent hears where you are for as
+           long as it is there */
+        moved=hatchTrail(h,dt,lampOn); movedSpd=moved/(dt||1);
         spider.lastKnown=STATE.pos.clone();
-        /* shaking it: whip the view side to side */
-        let dy=STATE.yaw-h.prevYaw;
-        while(dy>Math.PI)dy-=Math.PI*2; while(dy<-Math.PI)dy+=Math.PI*2;
-        h.prevYaw=STATE.yaw;
-        h.shake=Math.max(0,h.shake+Math.abs(dy)-dt*2.4);
-        /* burning it: the lantern's glass is right there */
-        if(STATE.lanternOn) h.burnT+=dt; else h.burnT=Math.max(0,h.burnT-dt*0.5);
-        if(h.shake>5.5||h.burnT>1.1){
-          h.state="stun"; h.stunT=2.2; h.latchCD=16;
-          /* the screech cutting out IS the confirmation you got it off —
-             the old one-shot here was the same five-tick rattle at 0.9 and
-             dead-centre pan, i.e. the worst instance of it in the game */
-          if(h.screech){ h.screech.stop(); h.screech=null; }
-          const a=Math.random()*Math.PI*2;
-          h.pos.set(px+Math.cos(a)*1.6, 0, pz+Math.sin(a)*1.6);
-          const c=worldToCell3(h.pos.x,h.pos.z);
-          if(hatchBlocked(c.cx,c.cy)) h.pos.set(px,0,pz);
-        }
+        const gap=Math.hypot(px-h.pos.x,pz-h.pos.z,STATE.y-floorYAt(h.pos.x,h.pos.z));
+        if(h.screech.set) h.screech.set(gap);
+        h.burnT=lampOn? h.burnT+dt : Math.max(0,h.burnT-dt*0.5);
+        h.lostT=gap>LOSE_D? h.lostT+dt : 0;
+        /* the screech cutting out IS the confirmation that you are rid of it */
+        if(h.burnT>BURN_T){ letGo(h,"stun"); h.stunT=2.2; }
+        else if(inFire||h.lostT>LOSE_T) letGo(h,"flee");
         break;
       }
       case "stun":
@@ -613,18 +683,17 @@ export function updateHatchlings(dt){
         if(lampOn){ h.state="lurk"; h.wanderT=rand(0.6,1.8); h.tgt=null; }
         else if(hd<2.5) h.state="lurk";
         else { moved=hatchMove(h,hdx,hdz,dt,3.6); movedSpd=3.6; }
-        if(!lampOn&&frenzy&&d<hearR&&h.latchCD<=0&&hd<8) h.state="approach";
+        if(!lampOn&&frenzy&&d<hearR&&h.catchCD<=0&&hd<8) h.state="approach";
         break;
       }
     }
-    /* fire is still a wall even in the dark (never while latched) */
-    if(h.state!=="latched"&&inFire){
+    /* fire is still a wall even in the dark */
+    if(h.state!=="stun"&&inFire){
       moved=Math.max(moved,hatchMove(h,fireDx,fireDz,dt,3.8));
       movedSpd=Math.max(movedSpd,3.8);
     }
     /* ---- render ---- */
     h.anim+=dt;
-    if(h.state==="latched") h.pos.set(px,0,pz);
     poseHatch(h,dt,beamed);
     /* Skitters: at distance, indistinguishable from dripwater — as long as
        they stay SPARSE. This used to accumulate intended speed, so a
@@ -652,9 +721,10 @@ export function silenceHatchlings(){
   for(const h of HATCH) if(h.screech){ h.screech.stop(); h.screech=null; }
 }
 export function resetHatchlings(){
+  you.on=false;
   for(const h of HATCH){
     if(h.screech){ h.screech.stop(); h.screech=null; }
-    h.state="lurk"; h.latchCD=8;
+    h.state="lurk"; h.catchCD=8; h.burnT=0; h.vx=h.vz=0;
     h.pos.set(h.home.x,0,h.home.z);
     h.mesh.position.copy(h.pos);
     h.mesh.rotation.set(0,0,0);

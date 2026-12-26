@@ -1838,7 +1838,7 @@ export function resetSpider(farFromX,farFromZ,minDist=33){
 import { CAVE, cellToWorld3, worldToCell3, isBlockedSpider3, bfsPath3, losCells3,
          cellAt3, randomReachCell3, surfaceNoiseGain, silkGainAt, CAVE_SPAN,
          floorYAt } from "./cave.js";
-import { anyLatched } from "./hatchling.js";
+import { anyTrailing } from "./hatchling.js";
 
 const inSqueeze=()=>cellAt3(STATE.pos.x,STATE.pos.z)===2;
 function corridorClear3(ax,az,bx,bz){
@@ -1924,7 +1924,7 @@ function snapMark(mark,r){
    is 188m across, 22% of its walkable cells are silk — and they are the
    22% the level REQUIRES you to stand on, four times, to win. So from a
    third of the map away, through solid rock, with no line of sight and no
-   hatchling on your shoulder, she knew where you were and came. That is
+   hatchling at your heels, she knew where you were and came. That is
    the "it just knows" the level shipped with.
    The product is CAPPED. One number, and it is the loudest the cave is
    ever allowed to be: 17.3m sprinting to you, 26.0m walking. Every plain
@@ -1939,7 +1939,7 @@ function snapMark(mark,r){
    drifts with you rather than jittering per frame. She arrives NEAR you
    and starts sniffing, which is what `investigate` was always for. The
    two channels that legitimately have you pinned keep the pin: sight
-   (`chase`), and a child of hers screaming from your shoulder. */
+   (`chase`), and a child of hers screaming at your heels. */
 const GAIN_CAP=1.7;
 function heardSpot(s,d){
   if(s.hearT<=0){
@@ -2051,9 +2051,8 @@ export function updateSpiderCave(dt){
   }
 
   /* ---- hearing ---- */
-  const latched=anyLatched();
-  if(latched){
-    /* its child is screaming from your shoulder */
+  if(anyTrailing()){
+    /* its child is screaming at your heels */
     s.lastKnown=STATE.pos.clone();
     if(s.state!=="chase"&&s.state!=="frenzy"){ s.state="seek"; s.seekRun=true; if(s.repath>0.35)s.repath=0.35; }
   } else if(STATE.cranking){

@@ -377,7 +377,7 @@ export function die(cause="caught"){
     if(AU.spiderBedGain) AU.spiderBedGain.gain.setTargetAtTime(0,t,0.2);
   }
   /* THE NEST holds live loops that only the (now-halted) update path can
-     close: the clutch fires, the stream, a latched hatchling's screech */
+     close: the clutch fires, the stream, a trailing hatchling's screech */
   if(STATE.level===2){ hushCave(); silenceHatchlings(); }
   /* dying mid-cinematic (the breaker scene keeps the entity live) used to
      leave CINE.active latched: main.js stops calling updateCinematic while

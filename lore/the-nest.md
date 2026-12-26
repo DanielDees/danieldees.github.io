@@ -46,9 +46,11 @@ sound carried to it. Near the eggs, it is faster than you have ever seen it.
 its mother's eight eyes and using none of them, each patrolling its own territory in the
 dark. They hunt by sound and they fear light: a strong
 beam physically drives them back, hissing, at its edge. Alone, one cannot kill you. That is
-not its job. One that reaches you *latches* — and screams, a continuous carrying shriek that
-tells the parent exactly where its child is and what its child has found. They are not the
-death in this level. They are the alarm system, and the alarm has legs.
+not its job. One that reaches you *stays*. It does not climb, it does not bite; it runs at
+your heels, a foot or two behind, and when you stop it comes round to look up at you. And it
+screams, a continuous carrying shriek that tells the parent exactly where its child is and
+what its child has found. They are not the death in this level. They are the alarm system,
+and the alarm has legs.
 
 ## Survival
 
@@ -62,8 +64,11 @@ death in this level. They are the alarm system, and the alarm has legs.
 - **Crouch discipline carries over.** Everything you learned on the library carpet is true on
   stone — except near the nests, where the silk-laced ground roughly doubles how far your
   steps carry. Read the web density and slow down accordingly.
-- **If one latches: burn it off or shake it off, immediately, and then move** — not away from
-  where you are, away from where you *were heard*. The parent is already coming.
+- **If one is at your heels: light the lantern or run, immediately, and then keep moving** —
+  not away from where you are, away from where you *were heard*. Held in the light it goes over
+  on its back, and then it goes. Or you can outrun it, if you have a few seconds of flat sprint
+  left in you and nothing better to spend the noise on. It will keep up with a walk all day.
+  The parent is already coming.
 - **Fire is shelter, briefly.** A burning clutch is the one light the brood will not cross.
   Stand in the glow while it lasts.
 
@@ -90,8 +95,8 @@ Nothing that has lost its whole brood stops hunting you. The climb is not a vict
 > cranked the lantern next to the waterfall like the dead man's journal said. it worked.
 > i'm alive. he isn't. read that however you need to.
 
-> one latched onto my shoulder in the dark and i learned the worst fact of my life: they
-> don't scream because they're hurting you. they scream to set the table.
+> one picked up my heels in the dark, close enough to step on, and i learned the worst fact of
+> my life: they don't scream because they want you. they scream to set the table.
 
 > the eggs glow the same blue as the stairwell did. it wasn't lighting our way down.
 > it was lighting theirs.
@@ -167,16 +172,19 @@ Librarian (glow-seek steering while lit beyond a threshold time).
 
 Territorial, sound-hunting, photophobic (the eight eyes are why the light hurts, not how
 they find you). Cheap steering (no BFS needed — territory
-leash + sound pursuit). On reach: latch — screen shake, stamina drain, continuous screech that
-beacons the Librarian (feeds its `lastKnown` every frame while latched). Removed by beam-burn
-or shake-off (mash/rapid-turn). Not individually lethal; they are the alarm system.
+leash + sound pursuit). On reach: trail — it stays on the ground at the player's heels, comes
+round to face them when they stand still, and screeches continuously, which beacons the
+Librarian (feeds its `lastKnown` every frame while it trails). Nothing touches the player: no
+stamina drain, no view shake. Removed by ~1s of lantern light (it flips onto its back, then
+flees), by a burning clutch, or by a sustained sprint (it keeps pace with a walk, not a
+sprint). Not individually lethal; they are the alarm system.
 
 ### The Librarian, at home
 
 Same AI core. Tending patrol between brood chambers instead of browse-wander. Near nests, the
 silk-laced ground doubles the player's effective noise radius; in open cave its reaction is
 duller (longer decide time, smaller radii). Crouch-silent rules carry over from THE END.
-Latched-hatchling screech and sustained lantern light are its two long-range senses.
+Trailing-hatchling screech and sustained lantern light are its two long-range senses.
 
 ### Objective loop — burn 4 egg clutches
 
@@ -200,7 +208,7 @@ updraft. Win / Level 3 TBD.
 
 Dripwater percussion with long echo repeats (extend the `sfxStoneStep` echo pattern), stream
 white-noise masking bed, hatchling skitters tuned to be indistinguishable from drips at
-distance, fungus-glow breathing (reuse the hole-glow pulse), lantern crank ratchet, latch
+distance, fungus-glow breathing (reuse the hole-glow pulse), lantern crank ratchet, trailing
 screech, clutch fire.
 
 ### Document pickup
