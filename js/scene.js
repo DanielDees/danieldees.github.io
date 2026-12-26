@@ -554,7 +554,7 @@ texFor(0);
    not a patch of ceiling; faint emissive keeps it readable right next
    to its own glowing tubes */
 const housingSide=new THREE.MeshPhongMaterial({map:texGalv,color:0xb4b2aa,emissive:0x0d0d0b,
-  specular:0x6a6960,shininess:55});
+  specular:0x2c2b26,shininess:26});
 /* build a set of positioned boxes and hand back ONE geometry. mergeStatic
    returns a Mesh (and freezes it) — the geometry is what's wanted here, so
    every fixture can hang its own Mesh on the same buffers. */
@@ -563,22 +563,48 @@ function bakeParts(parts,mat){
   for(const p of parts) p.geometry.dispose();
   return mg.geometry;
 }
+/* a rectangular ring of four mitred faces between two outlines (half-width,
+   half-depth, height), facing `out`ward or into the box */
+function ringFaces(w0,d0,y0,w1,d1,y1,out,uvOf){
+  const pos=[],nor=[],uv=[],idx=[], s=out?1:-1;
+  for(let k=0;k<4;k++){
+    const C=(w,d,q)=>[[w,-d],[w,d],[-w,d],[-w,-d]][q&3];
+    const [ax,az]=C(w0,d0,k),[bx,bz]=C(w0,d0,k+1),[cx,cz]=C(w1,d1,k+1),[ex,ez]=C(w1,d1,k);
+    const b=pos.length/3, N=new THREE.Vector3(cx-ax,y1-y0,cz-az).cross(new THREE.Vector3(bx-ax,0,bz-az)).normalize();
+    const away=N.x*ax+N.z*az+N.x*bx+N.z*bz, flat=Math.abs(N.y)>0.999;
+    if(flat? N.y>0 : away*s<0) N.negate();
+    for(const[x,y,z]of[[ax,y0,az],[bx,y0,bz],[cx,y1,cz],[ex,y1,ez]]){
+      pos.push(x,y,z); nor.push(N.x,N.y,N.z);
+      uv.push(...(uvOf? uvOf(x,z) : [(k&1? x:z)/0.5,(k&1? z:x)/0.5+y/0.5]));
+    }
+    const f=new THREE.Vector3(bx-ax,0,bz-az).cross(new THREE.Vector3(cx-ax,y1-y0,cz-az)).dot(N)>0;
+    idx.push(...(f? [b,b+1,b+2, b,b+2,b+3] : [b,b+2,b+1, b,b+3,b+2]));
+  }
+  const g=new THREE.BufferGeometry();
+  g.setAttribute("position",new THREE.Float32BufferAttribute(pos,3));
+  g.setAttribute("normal",new THREE.Float32BufferAttribute(nor,3));
+  g.setAttribute("uv",new THREE.Float32BufferAttribute(uv,2));
+  g.setIndex(idx);
+  return g;
+}
 const shellGeo=(()=>{
   const parts=[], P=(w,hh,d,x,y,z)=>{
     const m=new THREE.Mesh(scaleBoxUV(new THREE.BoxGeometry(w,hh,d),w,hh,d,0.5));
     m.position.set(x,y,z); parts.push(m);
   };
-  P(FW,0.012,FD, 0,-0.006,0);                              // the pan closes the top
+  // open-topped: the pan is above the ceiling, where nobody can be
   const H2=HOUSE_D-0.012, CY=-0.012-H2/2;
   for(const s of[-1,1]) P(SHEET,H2,FD, s*(FW/2-SHEET/2),CY,0);
   for(const s of[-1,1]) P(FW-2*SHEET,H2,SHEET, 0,CY,s*(FD/2-SHEET/2));
   /* the trim flange: a RING, at the ceiling line, lapping outward over the cut
-     tile edge. Its top sits 1.5mm proud of the ceiling plane so the two
+     tile edge. Its outer lip starts 1.5mm above the ceiling plane so the two
      intersect rather than fight for the same depth, and it must never be a
-     solid plate — that would close the opening it is trimming. */
-  const FY=-RISE-0.0075;
-  for(const s of[-1,1]) P(FW+2*FLANGE,0.018,FLANGE, 0,FY,s*(FD/2+FLANGE/2));
-  for(const s of[-1,1]) P(FLANGE,0.018,FD, s*(FW/2+FLANGE/2),FY,0);
+     solid plate — that would close the opening it is trimming. A short edge,
+     then a face that slopes in to the housing, so each side takes the room's
+     light at its own angle. */
+  const FY=-RISE+0.0015, hw=FW/2, hd=FD/2;
+  for(const g of[ringFaces(hw+FLANGE,hd+FLANGE,FY,hw+FLANGE,hd+FLANGE,FY-0.006,true),
+                 ringFaces(hw+FLANGE,hd+FLANGE,FY-0.006,hw,hd,FY-0.020,true)]) parts.push(new THREE.Mesh(g));
   for(const s of[-1,1]) P(0.028,0.018,FD, s*(FW/2-0.014),-HOUSE_D+0.009,0);   // the rim the
   for(const s of[-1,1]) P(FW-0.056,0.018,0.028, 0,-HOUSE_D+0.009,s*(FD/2-0.014)); // grid sits in
   return bakeParts(parts,housingSide);
@@ -598,7 +624,7 @@ const holderGeo=(()=>{
 const tubeGeo=(()=>{
   const parts=[];
   for(const sz of[-1,1]){
-    const g=new THREE.CylinderGeometry(TUBE_R,TUBE_R,TUBE_L,8);
+    const g=new THREE.CylinderGeometry(TUBE_R,TUBE_R,TUBE_L,10);
     g.rotateZ(Math.PI/2);                              // lie along x
     const m=new THREE.Mesh(g); m.position.set(0,TUBE_Y,sz*TUBE_Z); parts.push(m);
   }
@@ -612,7 +638,7 @@ const tubeGeo=(()=>{
 const louvreGeo=(()=>{
   const NX=12, NY=6, parts=[];
   const rod=(len,cross)=>{
-    const g=new THREE.CylinderGeometry(ROD_R,ROD_R,len,8,1,true);
+    const g=new THREE.CylinderGeometry(ROD_R,ROD_R,len,6,1,true);
     g.rotateZ(Math.PI/2);                              // lie along x
     if(cross) g.rotateY(Math.PI/2);                    // …or along z, same way up
     return g;
@@ -629,9 +655,18 @@ const louvreGeo=(()=>{
   }
   return bakeParts(parts,null);
 })();
-/* the backplate stops short of the side walls so its edge can't poke through
-   them; the walls close the gap from below */
-const glowGeo=new THREE.PlaneGeometry(FW-2*SHEET,FD-2*SHEET);
+/* the reflector is a TROUGH: a flat pan over the lamps and four sides folded
+   down to the mouth. It is one unlit draw, so the folds are told apart by the
+   print, which is laid straight down through it (texReflector) and keeps its
+   lanes over the tubes. */
+const glowGeo=(()=>{
+  const w=FW/2-SHEET-0.001, d=FD/2-SHEET-0.001, IN=0.105, Y0=-HOUSE_D+0.019, Y1=-0.016;
+  const at=(x,z)=>[0.5+x/(2*w),0.5+z/(2*d)];
+  const pan=new THREE.PlaneGeometry(2*(w-IN),2*(d-IN)); pan.rotateX(Math.PI/2); pan.translate(0,Y1,0);
+  const P=pan.attributes.position, U=pan.attributes.uv;
+  for(let i=0;i<P.count;i++) U.setXY(i,...at(P.getX(i),P.getZ(i)));
+  return bakeParts([pan,ringFaces(w,d,Y0,w-IN,d-IN,Y1,false,at)].map(g=>new THREE.Mesh(g)),null);
+})();
 markShared(tubeTex,warmTubeTex,texGalv,texReflector,texLouvre,
            shellGeo,holderGeo,tubeGeo,louvreGeo,glowGeo,housingSide,holderMat);
 /* the TUBES are the light source — the housing interior only catches spill,
@@ -648,16 +683,16 @@ function makeTroffer(warm){
   /* painted steel a few centimetres under a burning lamp: lights.js drives
      the emissive so the rods go dark WITH the fixture instead of hanging
      there lit under a dead one */
-  const louvMat=new THREE.MeshPhongMaterial({map:texLouvre,emissiveMap:texLouvre,
+  const louvMat=new THREE.MeshPhongMaterial({map:texLouvre,
     color:0x33322d,emissive:0x000000,specular:0x8e8b80,shininess:70});
+  louvMat.onBeforeCompile=wallCompile;
   const fix=new THREE.Group();
   /* the whole fixture rides up by RISE — see the header: the ceiling has a
      hole cut for it, so everything above WALL_H is seen THROUGH that hole */
   const add=(geo,mat,y)=>{ const m=new THREE.Mesh(geo,mat); m.position.y=WALL_H+RISE+(y||0); fix.add(m); return m; };
   add(shellGeo,housingSide);
   add(holderGeo,holderMat);
-  const backplate=add(glowGeo,glowMat,-0.016);   // right under the pan
-  backplate.rotation.x=Math.PI/2;
+  add(glowGeo,glowMat);
   add(tubeGeo,tubeMat);
   add(louvreGeo,louvMat);
   return {fix, glowMat, tubeMat, louvMat};
@@ -700,6 +735,170 @@ function ceilingGeometry(SZ,openings){
   return geo;
 }
 
+/* ---- the wall of one cell ----
+   Only the faces that look into a room, each carrying its two mouldings as
+   real sections: the skirting stands SKIRT_P proud with a bevelled top, and
+   the ceiling's L-trim has a leg down the paper and a leg out under the
+   tiles. Both sit exactly on the bands texWall prints for them, so the paper
+   is untouched. SKIRT_P must stay under the 20mm the mold hangs off the wall.
+   A strip runs past its cell at an outside corner and stops short at an
+   inside one, which mitres it against its neighbour. */
+const SKIRT_H=WALL_H*14/256, SKIRT_P=0.014, SKIRT_B=0.011;
+const TRIM_H=WALL_H*7/1024, TRIM_W=0.022, TRIM_T=0.003;
+/* `door` (a face's dx,dz) dresses the carved elevator cell: mouldings only,
+   and on that face the skirting stops under the jambs */
+const JAMB=1.21;
+function wallCellGeo(cx,cy,mouldOnly,door){
+  const pos=[],nor=[],uv=[],idx=[], E=CELL/2;
+  for(const[dx,dz]of[[1,0],[-1,0],[0,1],[0,-1]]){
+    if(isWall(cx+dx,cy+dz)) continue;
+    const rx=dz, rz=-dx;                                  // the viewer's right along the face
+    const end=s=> !isWall(cx+rx*s,cy+rz*s)? 1 : isWall(cx+rx*s+dx,cy+rz*s+dz)? -1 : 0;
+    const eL=end(-1), eR=end(1);
+    const strip=(o0,y0,o1,y1,a=-E,b=E,dv=0)=>{                 // offset from the wall and height, bottom then top
+      const L=Math.hypot(y1-y0,o0-o1), no=(y1-y0)/L, ny=(o0-o1)/L, i=pos.length/3;
+      for(const[t,o,y,e]of[[a,o0,y0,eL],[b,o0,y0,eR],[b,o1,y1,eR],[a,o1,y1,eL]]){
+        const r=t+(Math.abs(t)===E? Math.sign(t)*e*o : 0);
+        pos.push(dx*(E+o)+rx*r, y-WALL_H/2, dz*(E+o)+rz*r);
+        nor.push(dx*no,ny,dz*no);
+        uv.push(r/CELL+0.5,Math.min(0.9985,(y+dv)/WALL_H));
+      }
+      idx.push(i,i+1,i+2, i,i+2,i+3);
+    };
+    const isDoor=door&&door[0]===dx&&door[1]===dz;
+    for(const[a,b]of isDoor? [[-E,-JAMB],[JAMB,E]] : [[-E,E]]){
+      strip(SKIRT_P,0,SKIRT_P,SKIRT_H-SKIRT_B,a,b);
+      strip(SKIRT_P,SKIRT_H-SKIRT_B,0.0,SKIRT_H,a,b,-0.03);     // clear of the lit lip the map prints
+    }
+    if(!mouldOnly) strip(0,SKIRT_H,0,WALL_H-TRIM_H);
+    strip(0.002,WALL_H-TRIM_H,0.002,WALL_H-TRIM_T);
+    /* the leg under the tiles, seen from below: wall to lip, then the lip */
+    strip(0.002,WALL_H-TRIM_T,TRIM_W,WALL_H-TRIM_T-0.0004);
+    strip(TRIM_W,WALL_H-TRIM_T,TRIM_W,WALL_H+0.001);
+  }
+  const g=new THREE.BufferGeometry();
+  g.setAttribute("position",new THREE.Float32BufferAttribute(pos,3));
+  g.setAttribute("normal",new THREE.Float32BufferAttribute(nor,3));
+  g.setAttribute("uv",new THREE.Float32BufferAttribute(uv,2));
+  g.setIndex(idx);
+  return g;
+}
+/* ---- the room's own shade ----
+   The pool lights cast no shadows, so a lamp lit the far side of every wall
+   it stood behind and nothing in the level touched the thing next to it. The
+   walls run floor to ceiling, so whether a lamp is seen from a point does not
+   depend on height: ONE small map over the plan holds it for carpet, tiles
+   and paper alike. Eight texels a cell, one shared texture rewritten a build:
+     R  the share of the lamps' light that arrives, for anything level
+     G  the same for a wall facing ±x, B for one facing ±z — weighted by the
+        angle, or a lamp behind the wall would darken the lit side of it
+     A  distance to the nearest wall face, −0.25…2m, for the contact shade
+   A lamp is a 2.2m tube and is sampled along its length, which is where the
+   soft edges come from. It is a RATIO on the live light, so flicker, surge and
+   shockwave go through it unchanged. Texels inside a wall carry the average
+   of the open ones beside them, for the filter to read at the wall line. */
+const SHADE_N=8, SHADE_W=W*SHADE_N, SHADE_H=H*SHADE_N;
+const shadeTex=markShared(new THREE.DataTexture(new Uint8Array(SHADE_W*SHADE_H*4),SHADE_W,SHADE_H,THREE.RGBAFormat));
+shadeTex.minFilter=shadeTex.magFilter=THREE.LinearFilter;
+function bakeRoomShade(slots){
+  const D=shadeTex.image.data, solid=new Uint8Array(W*H);
+  for(let y=0;y<H;y++)for(let x=0;x<W;x++) solid[y*W+x]=isWall(x,y)?1:0;
+  const N=SHADE_N, F=slots.map(s=>({x:(s.x+0.5)*N,z:(s.y+0.5)*N,cx:s.x,cy:s.y,k:s.warm?0.5:1}));
+  const TUBE=[-1.0,-0.6,-0.2,0.2,0.6,1.0], M=CELL/N;
+  /* a straight walk through the plan, in cells */
+  const clear=(ax,az,bx,bz)=>{
+    let x=Math.floor(ax), z=Math.floor(az); const ex=Math.floor(bx), ez=Math.floor(bz);
+    const dx=bx-ax, dz=bz-az, sx=dx>0?1:-1, sz=dz>0?1:-1;
+    const tx=dx?Math.abs(1/dx):1e9, tz=dz?Math.abs(1/dz):1e9;
+    let nx=dx? (dx>0? x+1-ax : ax-x)*tx : 1e9, nz=dz? (dz>0? z+1-az : az-z)*tz : 1e9;
+    for(let i=0;i<12&&(x!==ex||z!==ez);i++){
+      if(nx<nz){ x+=sx; nx+=tx; } else { z+=sz; nz+=tz; }
+      if(solid[z*W+x]) return false;
+    }
+    return true;
+  };
+  for(let cy=0;cy<H;cy++)for(let cx=0;cx<W;cx++){
+    if(solid[cy*W+cx]) continue;
+    const near=F.filter(f=>Math.abs(f.cx-cx)<=3&&Math.abs(f.cy-cy)<=3);
+    /* nothing solid in the box between two cells: no ray across it can stop */
+    for(const f of near){
+      f.free=true;
+      for(let v=Math.min(cy,f.cy);v<=Math.max(cy,f.cy);v++)for(let u=Math.min(cx,f.cx);u<=Math.max(cx,f.cx);u++)
+        if(solid[v*W+u]) f.free=false;
+    }
+    const beside=[];
+    for(let v=-1;v<=1;v++)for(let u=-1;u<=1;u++) if(isWall(cx+u,cy+v)) beside.push([u,v]);
+    for(let j=0;j<N;j++)for(let i=0;i<N;i++){
+      const X=cx*N+i+0.5, Z=cy*N+j+0.5, fx=i<N/2?1:-1, fz=j<N/2?1:-1;
+      let a=0,b=0, ax=0,bx=0, az=0,bz=0;
+      for(const f of near){
+        const dx=(f.x-X)*M, dz=(f.z-Z)*M, d=Math.hypot(dx,dz,2);
+        if(d>=11) continue;
+        let see=f.free?6:0;
+        if(!see) for(let k=0;k<6;k++) if(clear(X/N,Z/N,f.x/N+TUBE[k]/CELL,f.z/N+(k&1?0.08:-0.08))) see++;
+        const e=f.k*Math.pow(1-d/11,2.2), v=see/6, gx=Math.max(0,fx*dx/d)*e, gz=Math.max(0,fz*dz/d)*e;
+        a+=e*v; b+=e; ax+=gx*v; bx+=gx; az+=gz*v; bz+=gz;
+      }
+      let q=2;                                            // to the nearest wall cell, in metres
+      for(const[u,v]of beside){
+        const du=u<0? i+0.5 : u>0? N-i-0.5 : 0, dv=v<0? j+0.5 : v>0? N-j-0.5 : 0;
+        q=Math.min(q,Math.hypot(du,dv)*M);
+      }
+      const o=((cy*N+j)*SHADE_W+cx*N+i)*4, s=0.004;        // no lamp near: nothing to shade
+      D[o]=255*(a+s)/(b+s); D[o+1]=255*(ax+s)/(bx+s); D[o+2]=255*(az+s)/(bz+s); D[o+3]=255*(q+0.25)/2.25;
+    }
+  }
+  const open=(x,y)=>x>=0&&y>=0&&x<SHADE_W&&y<SHADE_H&&!solid[((y/N)|0)*W+((x/N)|0)];
+  for(let y=0;y<SHADE_H;y++)for(let x=0;x<SHADE_W;x++){
+    if(open(x,y)) continue;
+    const o=(y*SHADE_W+x)*4; let n=0,r=0,g=0,b=0;
+    const i=x%N, j=y%N;
+    if(i===0||j===0||i===N-1||j===N-1)
+      for(let v=-1;v<=1;v++)for(let u=-1;u<=1;u++) if(open(x+u,y+v)){ const k=((y+v)*SHADE_W+x+u)*4; r+=D[k]; g+=D[k+1]; b+=D[k+2]; n++; }
+    D[o]=n?r/n:255; D[o+1]=n?g/n:255; D[o+2]=n?b/n:255; D[o+3]=0;
+  }
+  shadeTex.needsUpdate=true;
+}
+/* wire the map into a level-0 surface's shader. A wall reads it a quarter
+   metre out in front of itself — the centre of the first open texel — where
+   the distance only falls short of 0.25 beside an inside corner. */
+function shadeCompile(sh){
+  sh.uniforms.uShade={value:shadeTex};
+  sh.vertexShader=sh.vertexShader
+    .replace("#include <common>","#include <common>\nvarying vec2 vShUv;\nvarying vec4 vShSel;")
+    .replace("#include <project_vertex>",`#include <project_vertex>
+  {
+    vec3 wn=normalize(mat3(modelMatrix)*objectNormal), wp=(modelMatrix*vec4(transformed,1.0)).xyz;
+    bool up=dot(wn.xz,wn.xz)>0.25;
+    vShUv=(wp.xz+(up? normalize(wn.xz)*0.25 : vec2(0.0)))/${(W*CELL).toFixed(1)}+0.5;
+    vShSel=vec4(up? (abs(wn.x)>abs(wn.z)? vec2(1.0,0.0):vec2(0.0,1.0)) : vec2(0.0), up?1.0:0.0, wp.y);
+  }`);
+  sh.fragmentShader=sh.fragmentShader
+    .replace("#include <common>","#include <common>\nuniform sampler2D uShade;\nvarying vec2 vShUv;\nvarying vec4 vShSel;")
+    .replace("#include <lights_fragment_end>",`#include <lights_fragment_end>
+  {
+    vec4 S=texture2D(uShade,vShUv);
+    float d=S.a*2.25-0.25, up=vShSel.z, h=vShSel.w, t=${WALL_H.toFixed(2)}-h;
+    float lit=mix(S.r,dot(S.gb,vShSel.xy),up);
+    float flatAo=(1.0-0.50*exp(-max(d,0.0)*1.9))*(1.0-0.45*exp(-max(d,0.0)*14.0));
+    float k=1.0-clamp(d*4.0,0.0,1.0);
+    float wallAo=(1.0-0.46*k*k)*(1.0-0.38*exp(-h*2.0))*(1.0-0.25*exp(-h*22.0))
+      *(1.0-0.55*exp(-t*3.6));
+    float ao=mix(flatAo,wallAo,up);
+    reflectedLight.directDiffuse*=1.08*ao*mix(0.26,1.0,lit);      // the lift keeps the floor's mean level
+    reflectedLight.directSpecular*=ao*lit;
+    reflectedLight.indirectDiffuse*=ao;
+  }`);
+}
+/* the paper, the drips and the guard rods share this one program: a drip
+   shades with the wall it is on, and the rods' emissive takes their map */
+function wallCompile(sh){
+  shadeCompile(sh);
+  sh.fragmentShader=sh.fragmentShader
+    .replace("#include <emissivemap_fragment>","totalEmissiveRadiance*=texelColor.rgb;");
+}
+let wallMat=null;
+
 export function buildLevel(){
   genMap();
   wallMeshes=new Map();
@@ -707,12 +906,13 @@ export function buildLevel(){
   /* Phong = per-fragment lighting. Lambert is per-vertex in three r128,
      which is why huge planes/boxes lit "all or nothing" — the floor's only
      vertices are its corners. Near-black specular keeps it matte. */
-  const wallMat = new THREE.MeshPhongMaterial({map:texWall, specular:0x0d0c07, shininess:6});
+  wallMat = new THREE.MeshPhongMaterial({map:texWall, specular:0x0d0c07, shininess:6});
+  wallMat.onBeforeCompile=wallCompile;
   const wallGeo = new THREE.BoxGeometry(CELL,WALL_H,CELL);
   for(let y=0;y<H;y++)for(let x=0;x<W;x++){
     if(grid[y][x]===1){
       if(isWall(x-1,y)&&isWall(x+1,y)&&isWall(x,y-1)&&isWall(x,y+1)) continue;
-      const m=new THREE.Mesh(wallGeo,wallMat);
+      const m=new THREE.Mesh(wallGeo,wallMat);           // a stand-in: dressWalls gives it its faces
       const p=cellToWorld(x,y);
       m.position.set(p.x,WALL_H/2,p.z);
       scene.add(m);
@@ -747,6 +947,7 @@ export function buildLevel(){
     slots.push({x,y,p,warm:Math.random()<0.10});
     openings.set(y*W+x,{x:p.x,z:p.z,w:FW+2*OPEN_C,d:FD+2*OPEN_C});
   }
+  bakeRoomShade(slots);
   const ceil=new THREE.Mesh(ceilingGeometry(SZ,openings),ceilingMaterial());
   ceil.position.y=WALL_H; scene.add(ceil);
   /* rare water stains: overlay tiled at a non-integer rate (same trick as
@@ -942,6 +1143,7 @@ function carpetMaterial(){
   const m=new THREE.MeshPhongMaterial({map:texCarpet, bumpMap:texCarpetPile, bumpScale:0.0035,
     specular:0x000000, shininess:1});
   m.onBeforeCompile=sh=>{
+    shadeCompile(sh);
     sh.uniforms.uPile={value:texCarpetPile};
     sh.uniforms.uPileRep={value:PILE_REP};
     sh.uniforms.uPileMean={value:texCarpetPile.mean};
@@ -976,6 +1178,7 @@ function ceilingMaterial(){
   const m=new THREE.MeshPhongMaterial({map:texCeil, bumpMap:texCeilBump, bumpScale:0.008,
     specular:0x050503, shininess:2});
   m.onBeforeCompile=sh=>{
+    shadeCompile(sh);
     sh.uniforms.uFoam={value:texCeilFoam};
     sh.uniforms.uFoamMean={value:texCeilFoam.mean};
     sh.uniforms.uStains={value:texCeilStains};
@@ -1022,14 +1225,37 @@ function moldMat(t){
   m.onBeforeCompile=moldCompile;
   return m;
 }
-const dripMat=t=>new THREE.MeshPhongMaterial({map:t,
-  transparent:true, depthWrite:false, specular:0x000000, shininess:1});
+function dripMat(t){
+  const m=new THREE.MeshPhongMaterial({map:t,
+    transparent:true, depthWrite:false, specular:0x000000, shininess:1});
+  m.onBeforeCompile=wallCompile;
+  return m;
+}
 /* transparent layers that lie ON a surface draw before everything that
    floats in front of one: the ceiling spill, then the decals, then (at 0,
    depth-sorted) the entity's aura, glass and the rest. The merged decals and
    the spill both sit at the origin, so a depth sort alone would put them in
    front of or behind the aura depending on where you stood. */
 const LAYER_SPILL=-2, LAYER_DECAL=-1;
+/* the walls get their real faces only once everything is placed: a geometry
+   draws from Math.random for its uuid, and one a cell would move every fixture
+   and decal rolled after it. The elevator has carved its cell out by then and
+   stands its own flat boxes there: they take the room's paper material, or
+   that one wall would go unshaded, and the mouldings its neighbours carry run
+   on up to the jambs. */
+function dressWalls(){
+  const ex=scene.children.find(o=>o.userData.doorL);
+  if(ex) ex.traverse(o=>{ if(o.isMesh&&o.material.map===texWall) o.material=wallMat; });
+  for(const[key,m]of wallMeshes){
+    const cx=key%W, cy=(key/W)|0;
+    if(m.parent){ m.geometry=wallCellGeo(cx,cy); continue; }
+    if(!ex) continue;
+    const p=cellToWorld(cx,cy);
+    const dx=Math.round((ex.position.x-p.x)/(CELL/2)), dz=Math.round((ex.position.z-p.z)/(CELL/2));
+    const r=new THREE.Mesh(wallCellGeo(cx,cy,true,[dx,dz]),wallMat);
+    r.position.copy(m.position); scene.add(r); wallMeshes.set(key,r);
+  }
+}
 /* ---- the decals, packed ----
    Every colony and leak grows on its own canvas, and drawn that way each was
    its own material: ~300 draws a frame, each re-uploading the whole 30-light
@@ -1039,6 +1265,7 @@ const LAYER_SPILL=-2, LAYER_DECAL=-1;
    what ClampToEdge gave it on its own), and merged into one mesh a page. */
 const ATLAS=2048, APAD=2;
 export function mergeDecals(){
+  dressWalls();
   const kinds={mold:[], drip:[]};
   for(const m of wallDecals) kinds[m.material.onBeforeCompile===moldCompile? "mold":"drip"].push(m);
   for(const[kind,list]of Object.entries(kinds)){
@@ -1091,6 +1318,7 @@ export function mergeDecals(){
    there it only shimmers. */
 const MOLD_REP=1/0.7;
 function moldCompile(sh){
+  shadeCompile(sh);
   sh.uniforms.uMold={value:texMoldGrain};
   sh.vertexShader=sh.vertexShader
     .replace("#include <common>","#include <common>\nvarying vec2 vMoldP;")
@@ -1107,7 +1335,7 @@ function moldCompile(sh){
   {
     vec4 D=texture2D(uMold,vMoldP);
     float C=diffuseColor.a;
-    float e=D.r*0.92+C*1.25-1.0+(D.g-0.59)*0.1;   // the grain roughs up every edge
+    float e=D.r*0.92+C*1.38-1.0+(D.g-0.59)*0.1;   // the grain roughs up every edge
     float dots=smoothstep(-0.04,0.05,e);
     vec2 fw=fwidth(vMoldP)*512.0;
     float far=smoothstep(2.5,6.0,sqrt(fw.x*fw.y));   // geometric mean: anisotropic filtering holds the grazing axis
@@ -1115,7 +1343,8 @@ function moldCompile(sh){
     vec3 rim=diffuseColor.rgb*mix(1.35,mix(1.15,0.45,D.r),body)*(0.8+0.4*D.g);
     rim=mix(rim,vec3(dot(rim,vec3(0.3,0.5,0.2)))*vec3(1.0,1.0,0.8),0.45);
     diffuseColor.rgb=mix(diffuseColor.rgb,mix(diffuseColor.rgb,rim,dots),1.0-far);
-    diffuseColor.a=mix(max(dots*mix(0.78,1.0,C)*mix(0.82,1.0,D.r),C*0.62),C,far);
+    diffuseColor.a=mix(max(dots*mix(0.78,1.0,C)*mix(0.82,1.0,D.r),
+      0.6*smoothstep(0.06,0.85,C*1.15+(D.r-0.3)*0.55*min(1.0,C*4.0))),C,far);   // the stain breaks up on the grain too
     moldH=dots*(0.35+0.65*D.r)*(1.0-far);
   }`);
 }

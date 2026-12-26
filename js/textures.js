@@ -671,21 +671,23 @@ export function makeTubeTexture(warm){
    bright lanes under the lamps, the shadow the side walls throw, and thirty
    years of dust and grime all have to be printed. */
 export const texReflector = makeCanvas(256,128,(g,w,h)=>{
-  g.fillStyle="#efece2";g.fillRect(0,0,w,h);
-  /* the lamps sit on the thirds (v = 1/3 and 2/3); the sheet is brightest
-     right under each one and falls off toward the side walls */
-  for(const c of[1/3,2/3]){
-    const gr=g.createLinearGradient(0,(c-0.30)*h,0,(c+0.30)*h);
-    gr.addColorStop(0,"rgba(255,255,255,0)");
-    gr.addColorStop(0.5,"rgba(255,255,255,0.65)");
-    gr.addColorStop(1,"rgba(255,255,255,0)");
-    g.fillStyle=gr;g.fillRect(0,(c-0.30)*h,w,0.6*h);
+  /* The lamps sit on the thirds (v = 1/3 and 2/3): a wide wash over each, and
+     inside it the lamp's own reflection in the enamel. The folded sides (the
+     outer 8% of the depth, 4% of the length) lean away from the lamps and
+     darken to the mouth, with a line at the fold itself, and it dims past the
+     tubes' burnt ends. Written as pixels: a canvas gradient of more than a few
+     stops costs the page ~130ms the first time one is drawn. */
+  const img=g.createImageData(w,h), d=img.data, bell=(t,r)=>{ const k=1-(t/r)*(t/r); return k>0? k*k : 0; };
+  const side=s=>s<0.9? 0.62-0.46*s/0.9 : s<0.97? 0.16+0.18*(s-0.9)/0.07 : s<1? 0.34*(1-s)/0.03 : 0;
+  for(let y=0,i=0;y<h;y++)for(let x=0;x<w;x++,i+=4){
+    const v=(y+0.5)/h, e=Math.min(x+0.5,w-x-0.5)/w, f=Math.min(v,1-v), t=Math.abs(f-1/3);
+    const lit=1-(1-0.72*bell(t,0.21))*(1-0.75*bell(t,0.055));
+    const dark=(1-side(f/0.081))*(1-side(e/0.040))*(1-0.42*Math.max(0,1-e/0.15));
+    const c=[210,206,192];
+    for(let k=0;k<3;k++) d[i+k]=(c[k]+(254-c[k])*lit)*dark+[60,56,46][k]*(1-dark);
+    d[i+3]=255;
   }
-  for(const e of[0,1]){                                    // the side walls' shadow
-    const gr=g.createLinearGradient(0,e?h:0,0,e?h*0.86:h*0.14);
-    gr.addColorStop(0,"rgba(72,68,58,0.5)");gr.addColorStop(1,"rgba(72,68,58,0)");
-    g.fillStyle=gr;g.fillRect(0,e?h*0.86:0,w,h*0.14);
-  }
+  g.putImageData(img,0,0);
   for(let i=0;i<420;i++){                                  // dust film
     const v=Math.random()<0.5? 176:236;
     g.fillStyle=`rgba(${v},${v-3},${v-14},${0.05+Math.random()*0.12})`;
@@ -1034,18 +1036,28 @@ export function makeDripTextures(wid,len){
       }
       const rg=g.createLinearGradient(0,0,0,yEnd);
       rg.addColorStop(0,`rgba(${col},${a})`);rg.addColorStop(1,`rgba(${col},${a*0.55})`);
+      /* water runs in long curves: each edge is the walk averaged over its
+         neighbours, or the step shows as a sawtooth */
+      for(const S of[L,R]){
+        const X=S.map(q=>q[0]);
+        S.forEach((q,k)=>{ let t=0,n=0; for(let u=Math.max(0,k-2);u<=Math.min(X.length-1,k+2);u++){ t+=X[u]; n++; } q[0]=t/n; });
+      }
+      /* every other point, and no outline stroke: ~100 leaks are rasterised while
+         the page loads, and a stroke round each costs it ~100ms */
+      const thin=S=>S.filter((q,k)=>!(k&1)||k===S.length-1), Le=thin(L), Re=thin(R);
       g.fillStyle=rg;
-      g.beginPath();g.moveTo(L[0][0],L[0][1]);
-      for(const p of L) g.lineTo(p[0],p[1]);
-      for(let k=R.length-1;k>=0;k--) g.lineTo(R[k][0],R[k][1]);
+      g.beginPath();g.moveTo(Le[0][0],Le[0][1]);
+      for(const q of Le) g.lineTo(q[0],q[1]);
+      for(let k=Re.length-1;k>=0;k--) g.lineTo(Re[k][0],Re[k][1]);
       g.closePath();g.fill();
       g.fillStyle=`rgba(${col},${a*0.8})`;
       for(const[fx,fy]of flecks){ g.beginPath();g.ellipse(fx,fy,0.6*K,1.1*K,0,0,7);g.fill(); }
       /* the hanging droplet bead at the tip */
-      const br=baseW*(0.5+Math.random()*0.45);
-      const gr=g.createRadialGradient(x,yEnd,0.3,x,yEnd,br);
+      const br=baseW*(0.5+Math.random()*0.45)*0.62, xT=(L[steps-1][0]+R[steps-1][0])/2, yT=yEnd-br;
+      g.save(); g.translate(xT,yT); g.scale(1,2.1);
+      const gr=g.createRadialGradient(0,0,0.3,0,0,br);
       gr.addColorStop(0,`rgba(${col},${a*1.25})`);gr.addColorStop(1,`rgba(${col},0)`);
-      g.fillStyle=gr;g.beginPath();g.arc(x,yEnd,br,0,7);g.fill();
+      g.fillStyle=gr;g.beginPath();g.arc(0,0,br,0,7);g.fill(); g.restore();
     }
   });
   /* the small feed stain on the ceiling above the run: an irregular brown
