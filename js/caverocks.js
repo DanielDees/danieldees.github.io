@@ -11,18 +11,23 @@
    world position, so every stone carries the same limestone at the same
    scale as the wall it fell from. */
 import { markShared } from "./scene.js";
-import { rand } from "./utils.js";
+import { rand, hash } from "./utils.js";
 
 /* a closed stone, unit-ish radius. Every displacement is a function of the
    vertex's POSITION: an icosahedron's corners are duplicated per face, and
    anything keyed on the index opens the stone at its seams. */
-export function stoneGeo({detail=1, cuts=3, round=0.5, squash=0.7, seed=Math.random()*50}={}){
+export function stoneGeo({detail=1, cuts=3, round=0.5, squash=0.7, facets=0, seed=Math.random()*50}={}){
   const g=new THREE.IcosahedronGeometry(1,detail);
   const p=g.attributes.position;
   const planes=[];
   for(let i=0;i<cuts;i++){
     const a=Math.random()*Math.PI*2, e=Math.acos(rand(-1,1));
     planes.push({n:[Math.sin(e)*Math.cos(a),Math.cos(e),Math.sin(e)*Math.sin(a)], d:rand(0.55,0.82)});
+  }
+  /* smaller breaks, keyed on the seed: they draw nothing from the stream the cave is dressed from */
+  for(let i=0;i<facets;i++){
+    const a=hash(seed+i*3.1)*Math.PI*2, e=Math.acos(hash(seed+i*5.7+1)*2-1);
+    planes.push({n:[Math.sin(e)*Math.cos(a),Math.cos(e),Math.sin(e)*Math.sin(a)], d:0.62+0.2*hash(seed+i*7.3+2)});
   }
   for(let i=0;i<p.count;i++){
     let x=p.getX(i), y=p.getY(i), z=p.getZ(i);
@@ -42,7 +47,7 @@ export function stoneGeo({detail=1, cuts=3, round=0.5, squash=0.7, seed=Math.ran
     const k=Math.round(p.getX(i)*1e4)+","+Math.round(p.getY(i)*1e4)+","+Math.round(p.getZ(i)*1e4);
     let a=groups.get(k); if(!a) groups.set(k,a=[]); a.push(i);
   }
-  const src=Float32Array.from(N.array), crease=round>0.6? -1 : 0.55;
+  const src=Float32Array.from(N.array), crease=round>0.6? -1 : 0.86;
   for(const ids of groups.values()) for(const i of ids){
     let x=0,y=0,z=0;
     for(const j of ids){
@@ -51,6 +56,9 @@ export function stoneGeo({detail=1, cuts=3, round=0.5, squash=0.7, seed=Math.ran
     }
     const l=Math.hypot(x,y,z)||1; N.setXYZ(i,x/l,y/l,z/l);
   }
+  /* the stone's uv is shade and silt (cavemats.js): a stone lies in both */
+  const uv=g.attributes.uv;
+  for(let i=0;i<p.count;i++){ const u=p.getY(i)/squash; uv.setXY(i, 0.55*Math.max(0,Math.min(1,0.15-u*0.9)), 0.5*Math.max(0,Math.min(1,-0.1-u))); }
   g.computeBoundingSphere();
   return g;
 }
@@ -61,8 +69,8 @@ function shapes(){
   if(SHAPES) return SHAPES;
   SHAPES={
     pebble:[0,1,2].map(()=>stoneGeo({detail:0, cuts:1, round:0.85, squash:0.62})),
-    chip:[0,1,2].map(()=>stoneGeo({detail:0, cuts:4, round:0.15, squash:0.55})),
-    block:[0,1,2].map(()=>stoneGeo({detail:1, cuts:5, round:0.1, squash:0.72})),
+    chip:[0,1,2].map(()=>stoneGeo({detail:0, cuts:4, facets:3, round:0.15, squash:0.55})),
+    block:[0,1,2].map(()=>stoneGeo({detail:1, cuts:5, facets:7, round:0.05, squash:0.72})),
   };
   for(const k in SHAPES) SHAPES[k].forEach(g=>markShared(g));
   return SHAPES;

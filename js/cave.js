@@ -26,6 +26,7 @@ import { addInteractable } from "./props.js";
 import { stairTreadGeo, stairRailMeshes, STAIR } from "./library.js";
 import { die } from "./lifecycle.js";
 import { caveSurfaces, rippleNormals } from "./cavemats.js";
+import { bakeFlush } from "./bake.js";
 import { scatterStones, stoneGeo, cullStones } from "./caverocks.js";
 import { initDrips, releaseDrip, updateDrips, initSpores, updateSpores, initRockDust, puffRockDust, updateRockDust,
          initMist, updateMist, initShaftMotes, updateShaftMotes } from "./cavefx.js";
@@ -1090,9 +1091,11 @@ function vnoise3(x,y,z){
 const fbm3d=(x,y,z)=>vnoise3(x,y,z)+0.5*vnoise3(x*2.03+5.1,y*2.03+1.7,z*2.03+9.3)+0.25*vnoise3(x*4.1+2.2,y*4.1+7.9,z*4.1+3.3);
 const BAND_TINTS=[[1.1,1.1,1.08],[0.9,0.82,0.72],[0.78,0.78,0.77],[1.16,1.16,1.13],[0.7,0.68,0.64],[0.94,0.9,0.84]];
 function speleo(h,r,prof,o={}){
-  const segs=o.segs||(r<0.07?8:r<0.16?13:r<0.35?18:24);
-  const step=Math.max(0.028,Math.min(0.08,r*0.26));
-  const rows=o.rows||clamp(Math.round(h/step),10,64);
+  /* what hangs is never nearer than a couple of metres: it takes half the
+     rings. Up close a formation's rows matter, its columns less. */
+  const segs=o.segs||(o.hang? (r<0.07?6:r<0.16?9:r<0.35?13:18) : r<0.07?8:r<0.16?12:r<0.35?18:22);
+  const step=Math.max(0.028,Math.min(0.08,r*0.26))*(o.hang? 1.7 : 1.15);
+  const rows=o.rows||clamp(Math.round(h/step),8,o.hang? 36 : 56);
   const sd=Math.random()*20;
   const ribN=o.ribN||(4+Math.floor(Math.random()*4)), ribA=o.ribs===undefined? 0.10 : o.ribs;
   const lobes=(o.lobes||[]).map(L=>Object.assign({ph:Math.random()*7},L));
@@ -1103,7 +1106,7 @@ function speleo(h,r,prof,o={}){
   const knob=o.knob||0;
   /* never round, never straight: 3D lumps at the scale of the girth and a
      finer knobbling over them, and an axis that wanders as it grows */
-  const lump=o.lump===undefined? 0.2 : o.lump, bumpA=r<0.12? 0 : o.bump===undefined? 0.05 : o.bump;   // a knobble on a thin one is under a pixel
+  const lump=o.lump===undefined? 0.13 : o.lump, bumpA=r<0.12? 0 : o.bump===undefined? 0.05 : o.bump;   // a knobble on a thin one is under a pixel
   const nOff=[Math.random()*50,Math.random()*50,Math.random()*50];
   const wa=rand(1.2,2.8), wph=Math.random()*7, wph2=Math.random()*7, wamp=(o.wander===undefined? 0.1:o.wander)*r;
   /* some carry a stripe or two down one side, iron in the water that ran there */
@@ -1143,7 +1146,7 @@ function speleo(h,r,prof,o={}){
         /* squat in height and wide around, so the lumps STACK like growth;
            stretched the other way they hang in folds and the stone is cloth */
         const sx=Math.cos(a)*R/(r*1.5)+nOff[0], sy=y/(r*1.05)+nOff[1], sz=Math.sin(a)*R/(r*1.5)+nOff[2];
-        k+=lump*(r<0.08? vnoise3(sx,sy,sz)*1.4 : fbm3d(sx,sy,sz))*2*Math.min(1,t*h/Math.max(0.1,r*0.5))
+        k+=lump*(r<0.08? vnoise3(sx,sy,sz)*1.4 : fbm3d(sx,sy,sz))*2*(o.spread? 1 : Math.min(1,t*h/Math.max(0.1,r*0.5)))
           +(bumpA? bumpA*vnoise3(sx*4.3,sy*4.3,sz*4.3)*2 : 0);
       }
       const rad=Math.max(0.0012,R*(skirt? 1.08 : k));
@@ -1158,7 +1161,7 @@ function speleo(h,r,prof,o={}){
         cr*=1+(S.c[0]-1)*w; cg*=1+(S.c[1]-1)*w; cb*=1+(S.c[2]-1)*w; } }
       const gm=1-grime*Math.max(0,1-t*h/Math.max(0.15,r*0.9));
       col.push(cr*ao*gm,cg*ao*gm*0.97,cb*ao*gm*0.93);
-      uv.push(i/segs, y);
+      uv.push(0,0);
     }
     return o0;
   };
@@ -1202,7 +1205,7 @@ function stalagmiteGeo(r,h,lean=0.06){
   if(kind<0.30){                              // a CANDLE: straight-sided, wax runs down it
     const nL=2+Math.floor(Math.random()*3), lobes=[];
     for(let i=0;i<nL;i++) lobes.push({t:rand(0.1,0.8), a:rand(0.05,0.12)});
-    return speleo(h,r,t=>(0.92+0.08*(1-t))*crown(t,dome)+flare(t),{ribs:0.06,ribRoot:true,lobes,knob:0.01,lean,lump:0.24});
+    return speleo(h,r,t=>(0.74+0.26*(1-t))*crown(t,dome)+flare(t),{ribs:0.06,ribRoot:true,lobes,knob:0.01,lean,lump:0.14});
   }
   if(kind<0.55){                              // a CONE, ringed as it rose
     const lobes=[]; for(let i=0;i<4+Math.floor(Math.random()*5);i++) lobes.push({t:rand(0.08,0.85), a:rand(0.03,0.08), w:0.6});
@@ -1216,8 +1219,8 @@ function stalagmiteGeo(r,h,lean=0.06){
   /* a TOTEM: lumps on lumps, the drip having wandered */
   const ph=Math.random()*7, b=rand(2.2,4.2), lobes=[];
   for(let i=0;i<2+Math.floor(Math.random()*3);i++) lobes.push({t:rand(0.15,0.8), a:rand(0.1,0.22), w:1.2});
-  return speleo(h,r,t=>(0.9-0.35*t)*(1+0.2*Math.sin(t*Math.PI*b+ph))*crown(t,dome)+flare(t),
-    {ribs:0.06,ribRoot:true,lobes,knob:0.016,lean:lean*1.4,lump:0.26});
+  return speleo(h,r,t=>(0.9-0.35*t)*(1+0.11*Math.sin(t*Math.PI*b+ph))*crown(t,dome)+flare(t),
+    {ribs:0.06,ribRoot:true,lobes,knob:0.016,lean:lean*1.4,lump:0.16});
 }
 /* a stalactite: flared into the vault, a carrot ringed with its growth,
    fine flow lines, a fine tip that ends in the drop it is growing from */
@@ -1235,7 +1238,7 @@ function strawGeo(r,h){
   const g=new THREE.LatheGeometry(pts,6);
   g.rotateX(Math.PI);
   g.computeVertexNormals();
-  return g;
+  return plainUV(g);
 }
 /* a full column: stalagmite and stalactite met in the middle — waisted,
    flared into the floor and the vault, draped and ribbed like poured wax */
@@ -1257,7 +1260,7 @@ function stumpGeo(r,h){
    lips near its edge stood up out of the silt as claws. */
 function moundGeo(r,squash){
   const lobes=[]; for(let i=0;i<1+Math.floor(Math.random()*2);i++) lobes.push({t:rand(0.35,0.7), a:rand(0.04,0.08), w:0.5});
-  return speleo(r*squash,r,t=>Math.sqrt(Math.max(0,1-Math.pow(t,2/3)))*1.15,{ribs:0.05,ribN:9,lobes,knob:0.008,lean:0,segs:24,rows:16,lump:0.12,wander:0,stripes:0});
+  return speleo(r*squash,r,t=>Math.sqrt(Math.max(0,1-Math.pow(t,2/3)))*1.15,{ribs:0.05,ribN:9,lobes,knob:0.008,lean:0,segs:26,rows:12,lump:0.22,spread:true,wander:0,stripes:0});
 }
 
 /* ---------------- silk geometry: webs are structures, not decals ----------------
@@ -1395,12 +1398,51 @@ function chasmField(x,y,z){
     z:a*(Math.sin(z*0.57-y*0.27+x*0.29+1.3)*0.7+Math.sin(z*1.2+y*0.45-x*1.0+0.7)*0.3),
   };
 }
+/* ---- a corner of the rock is worn round ----
+   Every wall stands on a cell edge, so an outside corner was a razor-edged
+   4m block. The skin is drawn back INTO the rock round it (collision keeps
+   the square, so the wall only ever recedes from you), fading out before the
+   middle of the face, where the brackets and cords sit on wallField. Floor,
+   wall and vault all ask here, so they still share every vertex. */
+const NO_SHADE=[[0,0],[0,0],[0,0]];
+const plainUV=g=>{ g.attributes.uv.array.fill(0); return g; };
+const CORNER_R=0.44, CORNER_L=0.95;
+const cornerW=h=>0.7+0.3*clamp(h/0.9,0,1)-0.35*clamp((h-2.6)/3.6,0,1);
+/* nor beside a crawl, whose floor and vault are cut finer than the next
+   cell's: a shared edge holds between the two only while it is straight */
+const sharpAt=c=>c===2||c===5||c===6;
+function cornerOut(ax,ay,bx,by,cx,cy){           // the three open cells round it
+  const a=codeAt(ax,ay), b=codeAt(bx,by), c=codeAt(cx,cy);
+  return a!==1&&b!==1&&c!==1&&!sharpAt(a)&&!sharpAt(b)&&!sharpAt(c);
+}
+/* the pull on a point of the floor's or the vault's grid: only a cell corner has one */
+function cornerPull(wx,wz,h){
+  const gx=wx/CELL+CW/2, gz=wz/CELL+CH/2, i=Math.round(gx), j=Math.round(gz);
+  if(Math.abs(gx-i)>1e-4||Math.abs(gz-j)>1e-4) return null;
+  let rx=0, rz=0, n=0;
+  for(const sx of[-1,0])for(const sz of[-1,0]){
+    const c=codeAt(i+sx,j+sz);
+    if(sharpAt(c)) return null;
+    if(c===1){ n++; rx=sx*2+1; rz=sz*2+1; }
+  }
+  if(n!==1) return null;
+  const k=CORNER_R*cornerW(h);
+  return [rx*k,rz*k];
+}
+/* over the drop a wall runs on down as cliff: no foot, no silt */
+const overDrop=(wx,wz)=>[[-0.05,-0.05],[0.05,-0.05],[-0.05,0.05],[0.05,0.05]].some(([a,b])=>{ const c=cellAt3(wx+a,wz+b); return c===5||c===6; });
+/* how many of the four cells meeting at (or beside) a point are rock */
+function rockRound(wx,wz){
+  let n=0;
+  for(const sx of[-0.05,0.05])for(const sz of[-0.05,0.05]) if(cellAt3(wx+sx,wz+sz)===1) n++;
+  return n;
+}
 /* one cell of the chasm (or of the air under the bridge): the pit floor far
    below, and a cliff on every side that is not more chasm */
 function chasmCell(acc,x,y,p){
   const E=CELL/2, yB=CHASM_Y[CHASM_Y.length-1];
   acc.quad([p.x-E,yB,p.z+E],[p.x+E,yB,p.z+E],[p.x+E,yB,p.z-E],[p.x-E,yB,p.z-E],
-    [0,1,0],[[0,1],[1,1],[1,0],[0,0]]);
+    [0,1,0],[...NO_SHADE,[0,0]]);
   for(const[dx,dy]of[[1,0],[-1,0],[0,1],[0,-1]]){
     const nt=codeAt(x+dx,y+dy);
     if(nt===5||nt===6) continue;
@@ -1413,8 +1455,8 @@ function chasmCell(acc,x,y,p){
       return row; });
     for(let r=0;r<V.length-1;r++)for(let i=0;i<COLS;i++){
       const a=V[r][i], b=V[r][i+1], c=V[r+1][i+1], d=V[r+1][i];
-      acc.triF(a,b,c,[[0,0],[1,0],[1,1]],[-dx,0,-dy]);
-      acc.triF(a,c,d,[[0,0],[1,1],[0,1]],[-dx,0,-dy]);
+      acc.triF(a,b,c,NO_SHADE,[-dx,0,-dy]);
+      acc.triF(a,c,d,NO_SHADE,[-dx,0,-dy]);
     }
   }
 }
@@ -1442,7 +1484,7 @@ function buildBridge(acc){
     for(let j=0;j<NZ;j++)for(let r=0;r<NR;r++){
       const z0=zA+j/NZ*(zB-zA), z1=zA+(j+1)/NZ*(zB-zA), k0=r/NR, k1=(r+1)/NR;
       const a=flankPt(sx,z0,k0), b=flankPt(sx,z1,k0), c=flankPt(sx,z1,k1), d=flankPt(sx,z0,k1);
-      acc.triF(a,b,c,[[0,0],[1,0],[1,1]],[sx,0,0]); acc.triF(a,c,d,[[0,0],[1,1],[0,1]],[sx,0,0]);
+      acc.triF(a,b,c,NO_SHADE,[sx,0,0]); acc.triF(a,c,d,NO_SHADE,[sx,0,0]);
     }
   }
   const underPt=(i,z)=>{ const L=flankPt(-1,z,1), R=flankPt(1,z,1), t=i/NX;
@@ -1451,7 +1493,7 @@ function buildBridge(acc){
   for(let j=0;j<NZ;j++)for(let i=0;i<NX;i++){
     const z0=zA+j/NZ*(zB-zA), z1=zA+(j+1)/NZ*(zB-zA);
     const a=underPt(i,z0), b=underPt(i+1,z0), c=underPt(i+1,z1), d=underPt(i,z1);
-    acc.triF(a,b,c,[[0,0],[1,0],[1,1]],[0,-1,0]); acc.triF(a,c,d,[[0,0],[1,1],[0,1]],[0,-1,0]);
+    acc.triF(a,b,c,NO_SHADE,[0,-1,0]); acc.triF(a,c,d,NO_SHADE,[0,-1,0]);
   }
   /* broken rock along both edges of the deck, where the lips were */
   const S=rubbleShapes(), blocks=[];
@@ -1829,7 +1871,10 @@ export function buildCave(){
      line) and wall crowns weld to the vault (same nominal points, same
      field), so the skin is watertight without a single box. ---- */
   const fAcc=new QuadAcc(), pAcc=new QuadAcc(), wAcc=new QuadAcc();
-  const E=CELL/2, UVm=4;
+  const E=CELL/2;
+  /* the stone is mapped by world position, so its uv carries what the vertex
+     knows instead: x the shade of the crease it stands in, y silt */
+  const FLOOR_SHADE=[0,0.42,0.5,0.6,0.6], VAULT_SHADE=[0,0.3,0.36,0.5,0.5];
   const fpc=CAVE.fissurePocket;
   for(let y=0;y<CH;y++)for(let x=0;x<CW;x++){
     const t=grid3[y][x];
@@ -1856,9 +1901,10 @@ export function buildCave(){
       for(let j=0;j<S;j++)for(let i=0;i<S;i++){
         const x0=p.x-E+i*CELL/S, x1=x0+CELL/S;
         const z0=p.z-E+j*CELL/S, z1=z0+CELL/S;
-        const q=(xx,zz)=>[xx,floorYAt(xx,zz),zz];
-        const nq=(xx,zz)=>floorNormalAt(xx,zz);
-        const uv=(xx,zz)=>[xx/UVm,zz/UVm];
+        const at=(xx,zz)=>{ const P=cornerPull(xx,zz,0); return P? [xx+P[0],zz+P[1]] : [xx,zz]; };
+        const q=(xx,zz)=>{ const [a,b]=at(xx,zz); return [a,floorYAt(a,b),b]; };
+        const nq=(xx,zz)=>floorNormalAt(...at(xx,zz));
+        const uv=(xx,zz)=>[FLOOR_SHADE[rockRound(xx,zz)],0];
         fAcc.triN(q(x0,z1),q(x1,z1),q(x1,z0), nq(x0,z1),nq(x1,z1),nq(x1,z0),
                   [uv(x0,z1),uv(x1,z1),uv(x1,z0)]);
         fAcc.triN(q(x0,z1),q(x1,z0),q(x0,z0), nq(x0,z1),nq(x1,z0),nq(x0,z0),
@@ -1871,10 +1917,10 @@ export function buildCave(){
     if(!(fpc&&x===fpc.cx&&y===fpc.cy)){
       const S=t===2? 4:3;
       const cq=(xx,zz)=>{
-        const h=ceilYAt(xx,zz), F=wallField(xx,h,zz);
-        return [xx+F.x,h,zz+F.z];
+        const h=ceilYAt(xx,zz), F=wallField(xx,h,zz), P=cornerPull(xx,zz,h-floorYAt(xx,zz));
+        return P? [xx+F.x+P[0],h,zz+F.z+P[1]] : [xx+F.x,h,zz+F.z];
       };
-      const uv=(xx,zz)=>[xx/UVm,zz/UVm];
+      const uv=(xx,zz)=>[VAULT_SHADE[rockRound(xx,zz)],0];
       const M=CAVE.stairMouth;
       for(let j=0;j<S;j++)for(let i=0;i<S;i++){
         const x0=p.x-E+i*CELL/S, x1=x0+CELL/S;
@@ -1897,12 +1943,24 @@ export function buildCave(){
          shared points the polylines drifted apart and opened slivers you
          could see the void through. Same story at the floor line. */
       const COLS=t===2? 4:3;
-      const pts=[];
-      for(let i=0;i<=COLS;i++){
-        const tt=i/COLS*2-1;
+      /* The first and last rows carry exactly the floor's and the vault's
+         points; every row between has twice as many, which only this face
+         and its neighbours' shared corner columns see. */
+      const N2=COLS*2, tts=[];
+      for(let i=0;i<=N2;i++) tts.push(i/N2*2-1);
+      tts[1]=-0.76; tts[N2-1]=0.76;               // where a worn corner turns
+      const side=[-1,1].map(s=>{
+        const sx=x+rx*s, sy=y+rz*s;
+        if(codeAt(sx,sy)===1) return 1;           // an inside corner: it holds the dark
+        return cornerOut(x,y,sx,sy,sx+dx,sy+dy)? -1 : 0;
+      });
+      const pts=tts.map(tt=>{
         const px=p.x+dx*E+rx*E*tt, pz=p.z+dy*E+rz*E*tt;
-        pts.push({px,pz, yb:floorYAt(px,pz), yt:ceilYAt(px,pz)});
-      }
+        const s=tt<0? -1:1, a=E*(1-Math.abs(tt)), kind=side[tt<0? 0:1];
+        const f=kind===-1&&a<CORNER_L? CORNER_R*Math.pow(1-a/CORNER_L,2) : 0;
+        return {px,pz, foot:overDrop(px,pz)? 0:1, yb:floorYAt(px,pz), yt:ceilYAt(px,pz), mx:(dx-rx*s)*f, mz:(dy-rz*s)*f,
+          dark:kind===1? 0.42*Math.exp(-a/0.55) : 0};
+      });
       /* ROWS is GLOBAL, not per-face. It used to be ceil(span/1.1) off the
          face's own height, so two faces meeting at a corner column — or two
          coplanar faces either side of a cell boundary — subdivided that
@@ -1910,21 +1968,25 @@ export function buildCave(){
          evaluated per vertex and varies with height, so the two edges
          approximated the same curve at different y and split apart. Any
          constant works as long as every face uses the same one. */
-      const ROWS=WALL_ROWS;
-      const V=[];
+      const ROWS=WALL_ROWS, V=[], U=[];
       for(let r=0;r<=ROWS;r++){
-        V[r]=[];
-        for(let i=0;i<=COLS;i++){
-          const q=pts[i], yy=lerp(q.yb,q.yt,r/ROWS);
-          const F=wallField(q.px,yy,q.pz);
-          V[r][i]=[q.px+F.x,yy,q.pz+F.z];
+        V[r]=[]; U[r]=[];
+        for(let i=0;i<=N2;i++){
+          const q=pts[i], yy=lerp(q.yb,q.yt,r/ROWS), up=yy-q.yb;
+          const F=wallField(q.px,yy,q.pz), w=cornerW(up);
+          let bx=q.px, bz=q.pz, fy=yy;
+          if(r===0&&(q.mx||q.mz)) fy=floorYAt(bx+q.mx*w,bz+q.mz*w);   // the floor's own worn corner
+          V[r][i]=[bx+F.x+q.mx*w,fy,bz+F.z+q.mz*w];
+          const foot=q.foot*0.5*Math.exp(-up/0.55), crown=0.36*Math.exp(-(q.yt-yy)/0.8);
+          const wash=0.55+0.45*Math.sin(bx*1.7+bz*2.3)*Math.sin(bx*0.6-bz*0.9+1.0);
+          U[r][i]=[1-(1-foot)*(1-crown)*(1-q.dark), q.foot*Math.exp(-up/0.22)*wash];
         }
       }
-      for(let r=0;r<ROWS;r++)for(let i=0;i<COLS;i++){
-        const p00=V[r][i], p10=V[r][i+1], p11=V[r+1][i+1], p01=V[r+1][i];
-        const u=(pt)=>((rx? pt[0]:pt[2]))/UVm;
-        wAcc.tri(p00,p10,p11,[[u(p00),p00[1]/UVm],[u(p10),p10[1]/UVm],[u(p11),p11[1]/UVm]]);
-        wAcc.tri(p00,p11,p01,[[u(p00),p00[1]/UVm],[u(p11),p11[1]/UVm],[u(p01),p01[1]/UVm]]);
+      const tri=(ra,ia,rb,ib,rc,ic)=>wAcc.tri(V[ra][ia],V[rb][ib],V[rc][ic],[U[ra][ia],U[rb][ib],U[rc][ic]]);
+      for(let r=0;r<ROWS;r++){
+        if(r===0) for(let i=0;i<N2;i+=2){ tri(0,i,1,i+1,1,i); tri(0,i,0,i+2,1,i+1); tri(0,i+2,1,i+2,1,i+1); }
+        else if(r===ROWS-1) for(let i=0;i<N2;i+=2){ tri(r,i,r,i+1,r+1,i); tri(r,i+1,r+1,i+2,r+1,i); tri(r,i+1,r,i+2,r+1,i+2); }
+        else for(let i=0;i<N2;i++){ tri(r,i,r,i+1,r+1,i+1); tri(r,i,r+1,i+1,r+1,i); }
       }
     }
   }
@@ -2999,7 +3061,7 @@ export function buildCave(){
         P.setXYZ(i,x*k,y,z*k);
       }
       geo.computeVertexNormals();
-      const bore=new THREE.Mesh(geo,rockInMat);
+      const bore=new THREE.Mesh(plainUV(geo),rockInMat);
       bore.position.set(pc.x,TOP/2-1,pc.z); g.add(bore);
     }
     /* the treads are slabs of that rock set into the wall on the spiral —
@@ -3090,7 +3152,7 @@ export function buildCave(){
         acc.tri(a,b,c,[[u0,r],[u1,r],[u1,r+1]]);
         acc.tri(a,c,d,[[u0,r],[u1,r+1],[u0,r+1]]);
       }
-      const collar=acc.mesh(curtainMat); smoothShade(collar.geometry,0.3);
+      const collar=acc.mesh(curtainMat); plainUV(collar.geometry); smoothShade(collar.geometry,0.3);
       scene.add(collar);                         // DoubleSide calcite, like the drapery
     }
     /* the bore: earth-stained stone, slightly belled at the break like the
@@ -3213,6 +3275,7 @@ export function buildCave(){
   });
   /* freeze all the static matrices, then pre-warm every shader (the hidden
      fissure included) while the level is still behind the intro's black */
+  bakeFlush();                            // the stone paints itself: its programs have been compiling since the build began
   freezeStaticScene();
   initViewmodel();
   CAVE.fissure.group.visible=true;
@@ -3252,7 +3315,7 @@ export function igniteClutch(it){
 let RUB=null;
 function rubbleShapes(){
   if(RUB) return RUB;
-  RUB=[0,1,2,3].map(()=>markShared(stoneGeo({detail:1, cuts:5, round:0.08, squash:0.8})));
+  RUB=[0,1,2,3].map(()=>markShared(stoneGeo({detail:1, cuts:5, facets:7, round:0.05, squash:0.8})));
   return RUB;
 }
 function rubbleHeap(cx,cy){
@@ -3276,7 +3339,7 @@ function rubbleHeap(cx,cy){
       P.setXYZ(i,x*k,y+(y>0? n*0.3:0),z*k);
     }
     geo.computeVertexNormals(); }
-  const core=new THREE.Mesh(geo,rockMat);
+  const core=new THREE.Mesh(plainUV(geo),rockMat);
   core.position.set(p.x,H/2-0.4,p.z); heap.add(core);
   /* the talus: blocks piled against every open face, densest and highest at it */
   const blocks=[], obs=[], faces=[];
@@ -3292,15 +3355,22 @@ function rubbleHeap(cx,cy){
     const hgt=top-0.6-floorYAt(p.x+dx*E,p.z+dy*E);
     /* the slope itself: a ramp of rock from well up the heap's face down to
        the floor, knobbled, so what shows between the blocks is more rubble */
+    /* where the side is open the heap falls away there too: cut square, the
+       ramp was a sheet standing on its edge */
+    const openAt=s=>{ const c=codeAt(cx+dx+(dy!==0?s:0),cy+dy+(dx!==0?s:0)); return c!==1&&c!==7; };
+    const oN=openAt(-1), oP=openAt(1);
+    const edge=al=>{ const u=Math.abs(al)/(E*1.05); return (al<0? oN:oP)? 1-Math.pow(u,3) : 1; };
     const RUN=2.0, sl=d=>hgt*rand(0.40,0.46)*Math.pow(Math.max(0,1-d/RUN),1.35);
     const slope=d=>hgt*0.43*Math.pow(Math.max(0,1-d/RUN),1.35);
     {
-      const NA=10, ND=8, pos=[], idx=[], uv=[], sd=Math.random()*9;
+      const NA=18, ND=13, pos=[], idx=[], uv=[], sd=Math.random()*9;
       for(let i=0;i<=NA;i++)for(let j=0;j<=ND;j++){
         const along=-E*1.05+i/NA*E*2.1, d=-0.3+j/ND*(RUN+0.3);
         const [bx,bz]=face(d,along);
-        const nz=0.12*Math.sin(bx*2.7+bz*1.9+sd)+0.08*Math.sin(bx*5.3-bz*4.1+sd);
-        pos.push(bx, floorYAt(bx,bz)+Math.max(-0.05,slope(Math.max(0,d))+nz*(1-j/ND)), bz); uv.push(i/NA,j/ND);
+        const cl=vnoise3(bx*2.6+sd,1.5,bz*2.6), nz=0.55*Math.abs(cl)+0.32*vnoise3(bx*6.1,sd,bz*6.1);
+        pos.push(bx, floorYAt(bx,bz)-0.05+(slope(Math.max(0,d))+nz*(1-j/ND))*edge(along), bz);
+        /* what shows between the blocks is dirt in their shade, darkest in the hollows */
+        uv.push(clamp(0.5-nz*0.9,0.12,0.6),clamp(0.55-cl,0.15,0.75));
       }
       for(let i=0;i<NA;i++)for(let j=0;j<ND;j++){ const q=i*(ND+1)+j, r=q+ND+1; idx.push(q,q+1,r, r,q+1,r+1); }
       const rg=new THREE.BufferGeometry();
@@ -3315,7 +3385,7 @@ function rubbleHeap(cx,cy){
       const d=Math.pow(Math.random(),1.3)*RUN*1.05, along=rand(-E,E);
       const [bx,bz]=face(d,along);
       const s=rand(0.14,0.42)*(0.7+0.5*d/RUN);
-      put(blocks,bx,bz,floorYAt(bx,bz)+sl(d)+s*0.25,s);
+      put(blocks,bx,bz,floorYAt(bx,bz)+sl(d)*edge(along)+s*0.25,s);
     }
     for(let i=0;i<14;i++){                             // the spread beyond it
       const d=rand(0.8,2.8), along=rand(-E,E);
