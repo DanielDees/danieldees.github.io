@@ -1058,8 +1058,8 @@ const NOTICE_T=0.4;                    // in sight this long before it lets on: 
 const PRESS=10;                        // its corner gone from behind it and nowhere to run: what is left of it goes by the metres inside this
 const SHY=[12,20];                     // away from any corner it is never there to be seen nearer than this: what is left of it goes by the metres left
 const DUCK_V=3.4;                      // back behind its corner with your eye on it: a flinch, not a walk
-const FLANK_T=0.9, FLANK_R=3;          // it leaves a corner before you can be where the corner no longer covers it
-const CLOSE_T=1.2;                     // …or where it stands, at the pace you are coming
+const FLANK_T=[0.3,0.7], FLANK_R=3;    // it leaves a corner before you can be where the corner no longer covers it: hidden, it needs less warning than leaning out
+const CLOSE_T=0.85;                    // …or where it stands, at the pace you are coming
 const COVER=8;                         // metres it will walk in view to one
 const AIR_T=0.7;                       // its dark goes after it, so nothing jumps when it does
 const LONE_T=60;                       // watching this long unseen, it may take up the other manner
@@ -1163,12 +1163,13 @@ function pastCorner(eye,cx,cz,wx,wz,t,side){
 }
 const edge=show=>PEEK_R*(1-2*show);
 /* Will the corner still hide it from wherever you could be in a moment? From a ring
-   of places round (ex,ez) that you could walk to, either where it hides is out of
-   sight, or some depth behind the corner is: it has only to step there */
+   of places round (ex,ez) that you could walk to, further out the way you are
+   moving (vx,vz), either where it hides is out of sight, or some depth behind the
+   corner is: it has only to step there */
 const _ring={x:0,z:0};
-function coverHolds(ex,ez,ring,cx,cz,wx,wz,hx,hz){
+function coverHolds(ex,ez,ring,vx,vz,cx,cz,wx,wz,hx,hz){
   for(let k=-1;k<8;k++){
-    let r=k<0? 0 : ring; const sx=Math.sin(k*Math.PI/4), sz=Math.cos(k*Math.PI/4);
+    const sx=Math.sin(k*Math.PI/4), sz=Math.cos(k*Math.PI/4); let r=k<0? 0 : Math.max(ring,sx*vx+sz*vz);
     while(r>1&&!sightLine(ex,ez,ex+sx*r,ez+sz*r)) r-=0.75;
     if(k>=0&&r<=1) continue;
     _ring.x=ex+sx*r; _ring.z=ez+sz*r;
@@ -1215,7 +1216,7 @@ function takePost(m,eye){
       const see=showAt(nx,ox,oz,true);
       if(see<least||see>SHOW[1]) continue;
       const s=rand(0,0.5)-Math.abs(see-aim)*0.05-Math.abs(off-0.35)*0.5;
-      if(s>bs&&coverHolds(nx.x,nx.z,FLANK_R+1,x,z,wx,wz,hx,hz)&&coverHolds(eye.x,eye.z,FLANK_R+1,x,z,wx,wz,hx,hz)){ bs=s; best={x,z,wx,wz,t,hx,hz}; }
+      if(s>bs&&coverHolds(nx.x,nx.z,FLANK_R+1,0,0,x,z,wx,wz,hx,hz)&&coverHolds(eye.x,eye.z,FLANK_R+1,0,0,x,z,wx,wz,hx,hz)){ bs=s; best={x,z,wx,wz,t,hx,hz}; }
     }
   }
   if(!best) return false;
@@ -1348,7 +1349,8 @@ function beWatching(m,dt,d,knows){
   const good=roomFor(q.hx,q.hz);
   const r=pastCorner(eye,q.cx,q.cz,q.wx,q.wz,q.t,READY), ready=roomFor(r.x,r.z), rx=ready? r.x : q.hx, rz=ready? r.z : q.hz;
   /* a corner is only worth keeping while there is still somewhere behind it, wherever you go next */
-  const holds=good&&(q.mode==="back"||coverHolds(eye.x,eye.z,Math.max(FLANK_R,Math.hypot(STATE.velX,STATE.velZ)*FLANK_T),q.cx,q.cz,q.wx,q.wz,q.hx,q.hz));
+  const lead=FLANK_T[q.mode==="peek"? 1 : 0];
+  const holds=good&&(q.mode==="back"||coverHolds(eye.x,eye.z,FLANK_R,STATE.velX*lead,STATE.velZ*lead,q.cx,q.cz,q.wx,q.wz,q.hx,q.hz));
   const near=Math.max(NEAR_D,(STATE.velX*(q.cx-eye.x)+STATE.velZ*(q.cz-eye.z))/(cd||1)*CLOSE_T);
   const p=pastCorner(eye,q.cx,q.cz,q.wx,q.wz,q.t,edge(bold(B_SHOW)));
   const off=Math.abs(wrap(Math.atan2(-(p.x-eye.x),-(p.z-eye.z))-eye.yaw));
@@ -1356,7 +1358,7 @@ function beWatching(m,dt,d,knows){
   if(q.mode!=="back"&&!q.sink) q.lit+=(showAt(eye,p.x,p.z)-q.lit)*Math.min(1,dt/SHOW_OVER);
   if(q.mode==="wait"){
     q.gx=rx; q.gz=rz;
-    if(!holds||cd<near+2||q.wait<=0){ q.mode="back"; }
+    if(!holds||cd<Math.max(NEAR_D+2,near)||q.wait<=0){ q.mode="back"; }
     /* it does not step out under your eyes, or behind your back; and it holds on for the
        light behind it to come up, until you are nearly on it or it has waited long enough */
     else if(!q.sink&&off>0.16&&off<0.85&&roomFor(p.x,p.z)&&!inPool(p.x,p.z)&&glimpse(eye,p.x,p.z)&&q.lit<=SHOW[1]+2*SHOW_SLACK
