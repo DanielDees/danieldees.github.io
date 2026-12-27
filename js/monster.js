@@ -788,6 +788,8 @@ function glimpse(eye,x,z){
    the next frame is asked of glimpse and witness, to which a sliver is a sighting. */
 const SEEN_SHARE=0.30;                 // of its width, inside the frame and clear of the rock
 const SEEN_LEFT=1.2;                   // of 255: a tenth of what it takes out of the dark at arm's length
+const SEEN_EDGE=0.05;                  // of the frame, each side: nobody is looking there
+const SEEN_FAR=25;                     // past this it is a shape in the dark, and nobody is sure of one
 /** How much of the width of a body at (x,z) the eye has, 0…1. */
 export function shareInView(eye,x,z){
   const dx=x-eye.x, dz=z-eye.z, d=Math.hypot(dx,dz);
@@ -801,7 +803,7 @@ export function shareInView(eye,x,z){
   let n=0;
   for(let k=0;k<20;k++){
     const o=((k+0.5)/10-1)*PEEK_R, ox=-dz/d*o, oz=dx/d*o;
-    if(Math.abs(side+ox*c-oz*s)>eye.tw*Math.max(zt,zl)) continue;
+    if(Math.abs(side+ox*c-oz*s)>eye.tw*(1-2*SEEN_EDGE)*Math.max(zt,zl)) continue;
     if(sightLine(eye.x,eye.z,x+ox,z+oz)) n++;
   }
   return n/20;
@@ -813,7 +815,7 @@ export function leftToSee(eye,x,z,solid){
   const t=clamp((Math.hypot(x-eye.x,z-eye.z)-5.4)/49.6,0,1), clear=1-t*t*(3-2*t);
   return solid*(4.5*clear+68*backdrop(eye,x,z,0));
 }
-const isSeen=(eye,x,z,solid)=>leftToSee(eye,x,z,solid)>=SEEN_LEFT && shareInView(eye,x,z)>=SEEN_SHARE;
+const isSeen=(eye,x,z,solid)=>Math.hypot(x-eye.x,z-eye.z)<=SEEN_FAR && leftToSee(eye,x,z,solid)>=SEEN_LEFT && shareInView(eye,x,z)>=SEEN_SHARE;
 const _eye={x:0,y:0,z:0,yaw:0,pitch:0,th:1,tw:1,half:1}, _next={};
 export function playerEye(){
   const o=_eye;
@@ -1049,7 +1051,7 @@ const OUT=1.35;                        // from the edge of cover to a body's wid
 const PAD=0.42;                        // rock this near its middle is in its way
 const KEEP=20;                         // unseen and away from its corner, it lets you get no nearer than this
 const AWAY=[25,36];                    // where it goes when a sighting is over: out of reach of its own rumble
-const NOTICE_T=0.2;                    // in sight this long before it lets on: an eye takes that long to get to it
+const NOTICE_T=0.4;                    // in sight this long before it lets on: an eye takes that long to get to it
 const PRESS=10;                        // in sight and this near, there is no time to walk to a corner
 const COVER=8;                         // metres it will walk in view to one
 const AIR_T=0.7;                       // its dark goes after it, so nothing jumps when it does
