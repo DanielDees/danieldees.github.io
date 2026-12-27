@@ -12,6 +12,7 @@ const FLICKER_PATTERNS=5;
 /* the breaker's power-on: SURGE_DIP of brown-out as the load comes on, then
    a ring rolling out from the board at SURGE_V, each tube striking as it passes */
 const SURGE_DIP=0.4, SURGE_V=24, SURGE_T=0.8; // 0 strobe · 1 stutter · 2 brown-out sag · 3 blink-off · 4 dying sputter
+const SINK_V=0.6;                            // monster.js waits this out before it shows itself (SINK_T)
 function panelValue(L,t){
   if(L.mode==="steady") return 0.92+Math.sin(t*1.7+L.phase)*0.06;
   if(L.warm){
@@ -85,7 +86,11 @@ export function updateLights(dt,t){
       const dm=Math.hypot(L.world.x-disPos.x,L.world.z-disPos.z);
       near=clamp(1-dm/(22*escD),0,1);   // disruption AOE, widening per objective
     }
+    /* it changes places unseen, and the lamps are slower than it is: where it is
+       going sinks by degrees with nothing there yet, where it was comes back */
+    if(monster.lurk&&STATE.level===0) near=clamp(near,L.near-dt*SINK_V,L.near+dt*SINK_V);
     L.near=near;                 // pool dimming reads this below
+    if(STATE.level===0) L.sunk=clamp(monster.lurk?near:0,(L.sunk||0)-dt*SINK_V,(L.sunk||0)+dt*SINK_V);
     L.timer-=dt;
     if(near>0.2) L.timer-=dt*near*7.7;     // its approach collapses calm periods already in progress
     if(L.mode==="steady"){
@@ -252,7 +257,8 @@ export function updateLights(dt,t){
     fade=fade*fade*(3-2*fade); // smoothstep
     /* dying tubes cast half the light; the entity's aura physically dims
        fixtures around it so floor & walls darken with it in true 3D */
-    const I=base*L.on*fade*(L.warm? 0.5:L.bright)*(1-(L.near||0)*0.35);
+    /* …and deeper yet while it is only stalking: it keeps to the dark it makes */
+    const I=base*L.on*fade*(L.warm? 0.5:L.bright)*(1-(L.near||0)*0.35)*(1-(L.sunk||0)*0.45);
     const fy=L.fixY||WALL_H-0.5;
     if(!L.fixY && dist<TUBE_SPLIT_D && jobsN+2<=lightPool.length){
       setJob(jobsN++, L.world.x, L.world.z-0.32, fy, I*0.55, L);

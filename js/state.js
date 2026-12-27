@@ -57,6 +57,9 @@ export const monster={
   knockAnim:0,          // >0: the arm is up, rapping on the wall it walked to
   teleT:20,             // countdown to the next space-fold (see monster.js)
   rush:false,           // hunt at full chase speed (final-objective sprint)
+  lurk:false,           // stalking, not after you: the lamps follow it by degrees (lights.js)
+  manner:"watch",       // how it stalks: "watch" | "follow", rolled in monster.js
+  pin:null,             // set to either, every roll comes up that way (tests, the console)
   holdAt30:false,       // breaker cinematic: arm the 30m freeze ring
   held:false,           // frozen by the cinematic until control returns
 };
