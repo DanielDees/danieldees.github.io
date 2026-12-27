@@ -1050,29 +1050,56 @@ export function sfxStoneStep(vol=1){
   });
 }
 
-export function sfxKnock(vol,raps,pan=0){
-  /* knuckles on wood/drywall: two fast-decaying mid partials + a sharp tap,
-     rather than a bassy thump */
-  if(!AU.ctx)return; const C=AU.ctx;
+/* the walls between you and a sound `dist` metres off: tone only, the caller's
+   volume already knows how far it is. Under 8m there is nothing in the way */
+const farness=dist=>clamp((dist-8)/32,0,1);
+function throughWalls(out,dist){
+  const k=farness(dist); if(!k) return out;
+  const f=AU.ctx.createBiquadFilter(); f.type="lowpass"; f.Q.value=-3;
+  f.frequency.value=2400*Math.pow(230/2400,k);
+  f.connect(out); return f;
+}
+/* knuckles on a hollow partition with old paper on it. The panel is STRUCK, a
+   push and some grit into three damped modes that share no pitch: sines at fixed
+   notes are a woodblock. `dist` only dulls it, until just the thump comes through */
+export function sfxKnock(vol,raps,pan=0,dist=0){
+  if(!AU.ctx)return; const C=AU.ctx, sr=C.sampleRate, near=1-farness(dist);
   const p=C.createStereoPanner?C.createStereoPanner():null;
-  const out=C.createGain(); out.gain.value=1;
-  if(p){p.pan.value=pan; out.connect(p); p.connect(AU.sfx);} else out.connect(AU.sfx);
+  const end=C.createGain();
+  if(p){p.pan.value=pan; end.connect(p); p.connect(AU.sfx);} else end.connect(AU.sfx);
+  const out=throughWalls(end,dist);
+  const spot=rand(0.88,1.14);                         // where on the wall it stands
+  let t=C.currentTime+0.05;
   for(let i=0;i<raps;i++){
-    const t=C.currentTime + 0.05 + i*0.27 + rand(-0.02,0.03);
-    // wood body resonances — short, dry
-    [[185+rand(-12,18),0.9,0.075],[322+rand(-20,28),0.5,0.05],[96,0.3,0.09]].forEach(([f,v,dec])=>{
-      const o=C.createOscillator();o.type="sine";o.frequency.setValueAtTime(f,t);
-      o.frequency.exponentialRampToValueAtTime(f*0.92,t+dec);
-      const g=C.createGain();env(g,t,0.002,vol*v,dec);
-      o.connect(g);g.connect(out);o.start(t);o.stop(t+dec+0.08);
-    });
-    // sharp tap transient
-    const len=Math.floor(C.sampleRate*0.018), buf=C.createBuffer(1,len,C.sampleRate);
-    const dd=buf.getChannelData(0); for(let j=0;j<len;j++)dd[j]=(Math.random()*2-1)*(1-j/len);
-    const src=C.createBufferSource();src.buffer=buf;
-    const f=C.createBiquadFilter();f.type="bandpass";f.frequency.value=1350;f.Q.value=1.4;
-    const g2=C.createGain();g2.gain.value=vol*0.7;
-    src.connect(f);f.connect(g2);g2.connect(out);src.start(t);
+    const v=vol*(i? rand(0.5,0.82) : 1), at=spot*rand(0.94,1.06);
+    const push=sr*rand(0.0025,0.0038), len=Math.floor(sr*0.022);
+    const buf=C.createBuffer(1,len,sr), d=buf.getChannelData(0);
+    for(let j=0;j<len;j++)
+      d[j]=(j<push? Math.sin(j/push*Math.PI):0) + (Math.random()*2-1)*0.4*Math.min(1,j/(sr*0.0015))*Math.pow(1-j/len,3);
+    const src=C.createBufferSource(); src.buffer=buf;
+    const mode=(freq,Q,gain)=>{
+      const f=C.createBiquadFilter(); f.type="bandpass"; f.frequency.value=freq; f.Q.value=Q;
+      const g=C.createGain(); g.gain.value=v*gain;
+      src.connect(f); f.connect(g); g.connect(out);
+    };
+    mode(160*at,3.8,2.9);
+    mode(258*at*rand(0.94,1.07),4,3.1*rand(0.7,1.2));
+    mode(480*at*rand(0.9,1.1),3.5,2.4*rand(0.6,1.2));
+    if(near>0){                                       // the knuckle itself, through the paper
+      const n=Math.floor(sr*0.014), kb=C.createBuffer(1,n,sr), kd=kb.getChannelData(0);
+      for(let j=0;j<n;j++) kd[j]=(Math.random()*2-1)*Math.min(1,j/(sr*0.0018))*Math.pow(1-j/n,2);
+      const ks=C.createBufferSource(); ks.buffer=kb;
+      const g=C.createGain(); g.gain.value=v*2.3*near*rand(0.7,1.15);
+      let last=ks;
+      for(const hz of [1100,1500]){
+        const f=C.createBiquadFilter(); f.type="lowpass"; f.frequency.value=hz*rand(0.85,1.15); f.Q.value=-3;
+        last.connect(f); last=f;
+      }
+      last.connect(g); g.connect(out); ks.start(t);
+    }
+    src.start(t);
+    /* a hand, sometimes late with its last; a lone pair stays wider than the heartbeat's 0.18s */
+    t+= raps<3? rand(0.24,0.31) : i===raps-2&&Math.random()<0.4? rand(0.34,0.46) : rand(0.15,0.225);
   }
 }
 
