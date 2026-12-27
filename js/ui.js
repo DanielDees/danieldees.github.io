@@ -1,6 +1,6 @@
 /* ---------------- HUD, overlays, settings & mixer ---------------- */
 import { $, clamp } from "./utils.js";
-import { STATE, TOUCH } from "./state.js";
+import { STATE, TOUCH, LOOK } from "./state.js";
 import { AU, applyVolumes, audioInit } from "./audio.js";
 import { renderer, setRenderQuality } from "./scene.js";
 import { SETTINGS_KEY, readSettings } from "./settings.js";
@@ -158,7 +158,11 @@ export function renderObjectives(force=false){
    touch layer steers the view there, and MENU pauses */
 export function lockPointer(){
   const el=renderer.domElement;
-  if(!TOUCH.on && el.requestPointerLock) el.requestPointerLock();
+  if(TOUCH.on || !el.requestPointerLock) return;
+  /* raw counts where the browser has them: Chrome reads the adjusted ones off a hidden cursor it keeps
+     throwing back to the middle of the window, and a fast hand gets a throw handed over as movement */
+  let p; try{ p=el.requestPointerLock({unadjustedMovement:true}); }catch(e){ el.requestPointerLock(); }
+  if(p&&p.then) p.then(()=>{ LOOK.raw=true; },e=>{ LOOK.raw=false; if(e&&e.name==="NotSupportedError") el.requestPointerLock(); });
 }
 
 /* ---------------- overlay logic ---------------- */

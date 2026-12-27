@@ -37,6 +37,7 @@ export const STATE={
   frenzyT:0,                     // >0: the brood is frenzied, the matriarch enraged
 };
 export const KEYS={};
+export const LOOK={raw:false};   // the pointer lock is giving raw mouse counts (ui.js lockPointer)
 /* ---- touch input (phones and tablets) ----
    The on-screen controls write here and into KEYS; player.js reads both, so
    the keyboard path is untouched. `on` is decided once, from the primary

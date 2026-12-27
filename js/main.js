@@ -11,7 +11,7 @@
      airborne; crouching slips under the library's tables and through the
      cave's squeezes; the crank lantern is THE NEST's other heartbeat.
    ===================================================================== */
-import { STATE, TOUCH, monster, spider } from "./state.js";
+import { STATE, TOUCH, LOOK, monster, spider } from "./state.js";
 import { scene, camera, renderer, lights, updateFogCull } from "./scene.js";
 import { updatePlayer } from "./player.js";
 import { updateMonster } from "./monster.js";
@@ -93,7 +93,7 @@ requestAnimationFrame(loop);
 setTimeout(prewarmLevel0,120);
 
 /* console/debug handle (also used by automated smoke tests) */
-window.NOCLIP_DEBUG={STATE, TOUCH, monster, spider, CINE, scene, camera, renderer,
+window.NOCLIP_DEBUG={STATE, TOUCH, LOOK, monster, spider, CINE, scene, camera, renderer,
   startBreakerCine, startElevatorCine, startTheEndIntro, startTerminalCine,
   startDescentEnd, startAscentEnd, revealHole,
   enterTheEnd, enterTheNest, debugSkipToTheEnd, debugWarpToTerminal, debugWarpToNest, respawn,
