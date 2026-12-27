@@ -531,10 +531,11 @@ export function makeWearTexture(){
 }
 /* ---- what has come off the building ----
    One 512×256 sheet for all the litter on level 0's floor (strewLitter,
-   scene.js): four drifts of dust on the left (three thrown, one swept along a
-   wall that stands at its v=0), and on the right a swatch of each thing that
-   breaks. LITTER gives the windows in pixels, already clear of the neighbour. */
-export const LITTER={dust:[[0,0,128,128],[128,0,128,128],[0,128,128,128]], sweep:[128,128,128,128],
+   scene.js): two drifts of dust (one thrown, one swept along a wall that
+   stands at its v=0) and a swatch of each thing that breaks. Board comes in
+   five tones, because no two pieces of it rotted alike. LITTER gives the
+   windows in pixels, already clear of the neighbour. */
+export const LITTER={dust:[0,0,128,128], sweep:[128,128,128,128], mould:[134,6,116,116], soaked:[6,134,116,116],
   face:[262,6,116,116], wet:[262,134,116,116], core:[390,6,116,116],
   paper:[390,134,52,52], plaster:[454,134,52,52], steel:[390,198,52,52], shade:[454,198,52,52]};
 export function makeLitterTexture(){
@@ -544,12 +545,12 @@ export function makeLitterTexture(){
   const noise=(x,y)=>{ const X=Math.floor(x), Y=Math.floor(y), f=x-X, g=y-Y, u=f*f*(3-2*f), v=g*g*(3-2*g), a=X&63, b=X+1&63, p=(Y&63)*64, q=(Y+1&63)*64;
     return (L[p+a]*(1-u)+L[p+b]*u)*(1-v)+(L[q+a]*(1-u)+L[q+b]*u)*v; };
   const put=(x,y,r,g,b,a=1)=>{ const o=(y*W+x)*4; d[o]=r; d[o+1]=g; d[o+2]=b; d[o+3]=Math.max(0,Math.min(255,a*255)); };
-  const K=[...LITTER.dust,LITTER.sweep];
+  const K=[LITTER.dust,LITTER.sweep];
   K.forEach(([X,Y,w,h],k)=>{
     for(let y=0;y<h;y++)for(let x=0;x<w;x++){
-      const u=(x+0.5)/w*2-1, v=(y+0.5)/h*2-1, n=noise(x/21+k*17,y/21+k*9), m=noise(x/6+k*5,y/6+31), g=rnd();
+      const u=(x+0.5)/w*2-1, v=(y+0.5)/h*2-1, n=noise(x/21+k*51,y/21+k*27), m=noise(x/6+k*15,y/6+31), g=rnd();
       let q;                                       // 1 where it lies thickest, 0 before the window's edge
-      if(k<3) q=1-Math.hypot(u,v)*(1.02+0.75*n);
+      if(k<1) q=1-Math.hypot(u,v)*(1.02+0.75*n);
       else q=Math.min(1-Math.abs(u)*(1.02+0.5*n),1-(v+1)*(0.62+0.55*n));
       q=Math.max(0,q);
       const thin=q*q*(3-2*q), a=thin*(0.16+0.55*m*n)+(g>1-0.20*thin? 0.30*Math.min(1,q*3):0), t=0.86+0.24*rnd();
@@ -565,7 +566,9 @@ export function makeLitterTexture(){
     return tone([base[0]*(1-0.34*w),base[1]*(1-0.42*w),base[2]*(1-0.52*w)],k);
   };
   fill(LITTER.face,board([146,135,97],0)); fill(LITTER.wet,board([140,128,90],1));
-  fill(LITTER.core,(x,y)=>tone([116,102,69],0.58+0.22*noise(x/3,y/3)+0.20*noise(x/13,y/13+3)+0.20*rnd()));
+  fill(LITTER.soaked,board([84,69,46],0.6));
+  fill(LITTER.mould,(x,y)=>{ const n=noise(x/9+5,y/9+20)*0.65+noise(x/3,y/3+9)*0.35, k=Math.min(1,Math.max(0,(n-0.38)*3.2)); return tone([112-54*k,104-44*k,80-38*k],0.80+0.22*rnd()); });
+  fill(LITTER.core,(x,y)=>tone([142,129,95],0.58+0.22*noise(x/3,y/3)+0.20*noise(x/13,y/13+3)+0.20*rnd()));
   fill(LITTER.plaster,(x,y)=>tone([124,114,86],0.74+0.20*noise(x/7,y/7+5)+0.12*rnd()));
   fill(LITTER.paper,(x,y)=>tone((x/26|0)&1? [150,130,58]:[160,142,68],0.62+0.34*noise(x/11,y/11+40)));
   fill(LITTER.steel,(x,y)=>{ const r=noise(x/6+9,y/6); return r>0.72? [92,66,40]:tone([138,132,114],0.7+0.3*noise(x/14,y/14)); });
