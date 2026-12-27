@@ -30,6 +30,7 @@ import { makeCanvas, texFor, texLibWall, texLibCarpet, texLibCeil, texShelfWood,
 import { texLibTrough } from "./textures.js";
 import { MAS_COURSES, texDigDust, texWellGlow } from "./textures.js";
 import { SPINE_BANDS } from "./textures.js";
+import { concatGeos } from "./scene.js";
 import { makeElevator, ELEV, addInteractable } from "./props.js";
 import { makeDustSystem, makeDebris } from "./particles.js";
 import { sfxLightsOut, escalateLibraryAmbience, sfxComputerBoot, sfxComputerStatic } from "./audio.js";
@@ -54,6 +55,7 @@ export const LIB={
   blackActive:false, blackElapsed:0, blackDur:0, nextBlack:35,   // periodic light failures (staggered 2s wave)
   webs:[], webGroup:null,             // the spider's silk: live rappel strands + shrivelled coils left on the ceiling
   hole:null,                          // the dug way down: {x,z,r,group,plug,lights,glow,stair} (see buildHole)
+  lamps:[], practicals:[], strips:null, // reading lamps, everything that burns apart from the strips, and the strips' lit glass (see buildRoomLight)
   weeping:false, weepT:0, weepPaint:0,// the terminal's last face, still crying after the cutscene hands you back
 };
 /* the stacks' shared dimensions: collision, the ladders and the disc sites
@@ -1033,10 +1035,17 @@ const accentWood=new THREE.MeshPhongMaterial({color:0x4a3522, specular:0x161208,
 const accentBrass=new THREE.MeshPhongMaterial({color:0x6e5a2e, specular:0x8a7340, shininess:55});
 const jarGlassMat=new THREE.MeshPhongMaterial({color:0x7e8a80, specular:0x8a9690, shininess:80,
   transparent:true, opacity:0.42, depthWrite:false});
-const jarDregsMat=new THREE.MeshPhongMaterial({color:0x4a4632, specular:0x111111, shininess:6});
+/* small plain things that differ only in colour share a material over a strip of
+   them, so the batch draws them together; `dab` points a geometry at one */
+const paintBox=(cols,o)=>{
+  const map=makeCanvas(8*cols.length,8,(g,w,h)=>cols.forEach((c,i)=>{ g.fillStyle=c; g.fillRect(i*8,0,8,h); }));
+  map.minFilter=map.magFilter=THREE.NearestFilter; map.generateMipmaps=false;
+  const m=new THREE.MeshPhongMaterial(Object.assign({map},o)); m.userData.n=cols.length; return m;
+};
+const dab=(geo,mat,i)=>{ const u=geo.attributes.uv; for(let k=0;k<u.count;k++) u.setXY(k,(i+0.5)/mat.userData.n,0.5); return geo; };
+const mattMat=paintBox(["#d8cfb4","#9a8358","#4a4632"],{specular:0x111111, shininess:4}), CARD=0, SAND=1, DREGS=2;
 const hourGlassMat=new THREE.MeshPhongMaterial({color:0x9aa496, specular:0x6a7468,
   shininess:70, transparent:true, opacity:0.45, depthWrite:false});
-const sandMat=new THREE.MeshPhongMaterial({color:0x9a8358, specular:0x111111, shininess:4});
 const candleMat=new THREE.MeshPhongMaterial({color:0xd8d2c0, specular:0x222018, shininess:14});
 const JAR_GEO=new THREE.LatheGeometry([[0.001,0.004],[0.066,0],[0.077,0.008],[0.080,0.022],[0.080,0.158],
   [0.074,0.183],[0.056,0.204],[0.050,0.214],[0.056,0.224],[0.056,0.231]].map(([r,y])=>new THREE.Vector2(r,y)),14);
@@ -1052,6 +1061,7 @@ const HOUR_GEO=(()=>{
   return [F.mesh(null).geometry,S.mesh(null).geometry,glass];
 })();
 const STICK_GEO=(()=>{ const J=new Joiner(); turn(J,[[0.064,0],[0.064,0.010],[0.016,0.026],[0.010,0.044],[0.019,0.054],[0.009,0.066],[0.012,0.090],[0.034,0.100],[0.018,0.102]],10); return J.mesh(null).geometry; })();
+dab(HOUR_GEO[1],mattMat,SAND); dab(JAR_DREGS_GEO,mattMat,DREGS);
 /* a non-book accent sitting in line with the books: archive boxes, dusty
    jars, hourglasses, candle stubs — library things, abandoned mid-task.
    (sx,yTop,sz) = spot on the board. */
@@ -1069,12 +1079,12 @@ function placeAccent(g,sx,yTop,sz){
     jar.position.set(sx,yTop,sz); g.add(jar);
     const lid=new THREE.Mesh(JAR_LID_GEO,accentBrass);
     lid.position.set(sx,yTop,sz); g.add(lid);
-    const dregs=new THREE.Mesh(JAR_DREGS_GEO,jarDregsMat);
+    const dregs=new THREE.Mesh(JAR_DREGS_GEO,mattMat);
     dregs.position.set(sx,yTop,sz); g.add(dregs);
   } else if(r<0.78){
     /* an hourglass, long since run out: all of the sand is in the bottom */
     const hg=new THREE.Group();
-    [accentWood,sandMat,hourGlassMat].forEach((m,i)=>hg.add(new THREE.Mesh(HOUR_GEO[i],m)));
+    [accentWood,mattMat,hourGlassMat].forEach((m,i)=>hg.add(new THREE.Mesh(HOUR_GEO[i],m)));
     hg.position.set(sx,yTop,sz); hg.rotation.y=Math.random()*Math.PI*2;
     g.add(hg);
   } else {
@@ -2159,17 +2169,195 @@ const MOUSE_KEY_GEO=(()=>{
   J.quad([-0.0008,y,-0.0135],[0.0008,y,-0.0135],[0.0008,y,-0.033],[-0.0008,y,-0.033],0);
   return J.mesh(null).geometry;
 })();
+/* ---- the terminal's last face ----
+   A head held in 64×48 cells of red phosphor. It is worked out in the round
+   and drawn as seen from the player's eye through the glass, so it is always
+   square to them: walk, and it slides to your side of the tube, a beat late,
+   eyes first. Whatever about it changes for the worse changes while it is out
+   of your sight. `look` is weepLook()'s; `t` is any running clock. */
+const WEEP_W=64, WEEP_H=48, WEEP_RAMP=[[7,1,1],[34,4,4],[66,8,6],[104,14,9],[148,22,14],[196,38,25],[236,76,54],[255,168,142]];
+const WEEP_BAYER=[0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5].map(v=>(v+0.5)/16-0.5);
+function makeWeeper(ctx){
+  const W=WEEP_W, H=WEEP_H, tube=new Float32Array(W*H), wet=new Float32Array(W*H), scar=new Float32Array(W*H);
+  const pad=(w,h)=>{ const c=document.createElement("canvas"); c.width=w; c.height=h; return c.getContext("2d"); };
+  const cells=pad(W,H), soft=pad(16,12), img=cells.createImageData(W,H), px=img.data;
+  const veil=pad(192,144), lines=pad(192,144);
+  { const g=veil.createRadialGradient(96,70,50,96,72,122); g.addColorStop(0,"rgba(4,0,0,0)"); g.addColorStop(1,"rgba(4,0,0,0.72)"); veil.fillStyle=g; veil.fillRect(0,0,192,144);
+    lines.fillStyle="rgba(8,1,1,0.42)"; for(let y=0;y<144;y+=4) lines.fillRect(0,y,192,1); }
+  const S={t0:-1, t:0, head:0, nod:0.35, eyeX:0, worse:0, away:0, took:false, seenT:0, tilt:0, open:0.10, big:1, next:9, hx:W/2, ev:0, evT:9, evN:0, spill:0};
+  const dab=(u,v,cu,cv,ru,rv)=>{ const p=(u-cu)/ru, q=(v-cv)/rv, d=1-p*p-q*q; return d>0? d*d : 0; };
+  const step=(x,a,b)=>{ const k=clamp((x-a)/(b-a),0,1); return k*k*(3-2*k); };
+  /* the face on the unit head: u across, v down, both −1…1 */
+  const EU=0.39, EV=-0.12;
+  const skin=(u,v,z,open,eye)=>{
+    const a=Math.abs(u), side=0.84-0.20*step(u,-0.22,0.22)+0.16*step(-u,-0.22,0.22);   // the light it sits in comes from one side
+    let b=0.09+0.52*z*z+0.10*step(v,0.1,0.5);
+    b+=0.26*dab(a,v,0.40,0.22,0.24,0.12)+0.16*dab(a,v,0.20,-0.46,0.42,0.16)+0.26*dab(a,v,0,0.03,0.075,0.30)+0.26*dab(a,v,0,0.86,0.26,0.15)+0.12*dab(a,v,0,0.44,0.16,0.08);
+    b-=0.30*dab(a,v,0.58,0.52,0.24,0.34)+0.34*dab(a,v,0.15,-0.20,0.13,0.16)+0.42*dab(a,v,0.085,0.30,0.085,0.06);
+    b-=0.30*dab(a-0.62*(v-0.28),v,0.17,0.42,0.045,0.20)+0.20*dab(a,v,0,-0.30,0.035,0.12);
+    b*=side;
+    const e=u<0? eye : eye*1.10, eu=(a-EU)/(0.225*e), ev=(v-EV-0.42*(a-EU)-(u<0?0:0.02))/(0.245*e), er=Math.sqrt(eu*eu+ev*ev);
+    b*=step(er,0.70,1.22);
+    const mw=0.33, m=a/mw;
+    if(m<1.4){
+      const top=0.50+0.15*m*m-open*0.10*(1-m*m), bot=top+0.05+open*Math.sqrt(Math.max(0,1-m*m));
+      const d=Math.max(top-v,v-bot,(m-1)*mw);
+      b*=step(d,-0.03,0.07);
+    }
+    return b;
+  };
+  return {S,
+    paint(alpha,t,look){
+      if(S.t0<0){ S.t0=t; S.t=t; }
+      const dt=clamp(t-S.t,0,0.25), life=t-S.t0; S.t=t;
+      /* what it does when it thinks you are not looking */
+      if(look.seen){ S.seenT+=dt; S.away=0; S.took=false; }
+      else { S.away+=dt; if(S.away>1.1&&!S.took&&life>5){ S.took=true; S.worse=Math.min(5,S.worse+1); } }
+      const w=S.worse, awake=step(life,3.4,4.2), hid=!look.seen;
+      const creep=Math.min(1,S.seenT/75);
+      const goal={big:1+0.055*w+0.10*creep, open:0.12+0.05*w+0.06*creep, tilt:[0,0.05,-0.08,0.13,-0.17,0.2][w]};
+      const ease=r=> hid? 1 : 1-Math.exp(-dt*r);
+      S.big+=(goal.big-S.big)*ease(0.25); S.open+=(goal.open-S.open)*ease(0.3); S.tilt+=(goal.tilt-S.tilt)*ease(0.05);
+      /* the eyes go at once, the head comes after them */
+      const th=look.th*awake, lag=th-S.head;
+      S.head+=lag*(hid? 1 : 1-Math.exp(-dt*(Math.abs(lag)>0.12? 1.9 : 0.5)));
+      S.nod+=((1-awake)*0.42-S.nod)*(1-Math.exp(-dt*3.2));
+      /* rare, small, wrong: one at a time, with long quiet between */
+      if(life>S.next){ S.ev=1+Math.floor(hash(S.evN*7.3+2)*4); if(S.ev===S.last) S.ev=1+S.ev%4; S.last=S.ev; S.evT=life; S.evN++; S.next=life+8+hash(S.evN*3.1)*9; }
+      const e=life-S.evT, ev=e<1.6? S.ev : 0;
+      const mute=ev===1&&e<0.9, mouthing=ev===2? Math.max(0,Math.sin(e*5.2))*0.17*(1-e/1.6) : 0, torn=ev===3&&e<0.3, jerk=ev===4? (e<0.5?0.16:0) : 0;
+      const sob=Math.max(0,Math.sin(life*1.9)*Math.sin(life*0.63+1))**3;
+      const open=S.open+mouthing+sob*0.05;
+      /* the picture: a head behind the glass, stretched to undo the angle it is seen at */
+      const sth=Math.sin(look.th), wide=1/Math.max(0.55,Math.cos(look.th*0.92));
+      const far=step(look.d,2.4,5.5), RX=19*S.big*(1+far*0.06), RY=24*S.big*(1+far*0.06), sx=RX*Math.min(1.55,wide);
+      const hx=W/2+clamp(sth*24,-13,13)*awake, hy=23.2+clamp(look.ph*12,-5,6)*awake+S.nod*4+sob*1.2+(S.big-1)*4;
+      const yaw=clamp((S.head-th)*0.95+0.10*sth*awake,-1.1,1.1), nod=S.nod*1.2-look.ph*0.15, roll=S.tilt+jerk;
+      const cy=Math.cos(yaw), sy=Math.sin(yaw), cp=Math.cos(nod), sp=Math.sin(nod), cr=Math.cos(roll), sr=Math.sin(roll);
+      const jaw=Y=> 1-(Y>0? 0.24*Y*Y : 0.05*Y*Y);
+      const at=(u,v)=>{ const z=Math.sqrt(Math.max(0,1-u*u-v*v)), Y=v*cp+z*sp, z1=z*cp-v*sp, X=(u*cy+z1*sy)*jaw(Y);
+        return [hx+(X*cr*RX-Y*sr*RY)*sx/RX, hy+X*sr*RX+Y*cr*RY]; };
+      const q=life<2.85? 2 : 1;                    // it arrives as a sign of a face and comes up into one
+      const eye=1+0.045*w;
+      const dry=Math.abs(hx-S.hx)>0.35? 0.55 : 0.92; S.hx=hx;   // a sliding face must not paint a curtain with its tears
+      for(let y=0;y<H;y++){
+        const pull=torn&&y>13&&y<20? 8 : 0;
+        for(let x=0;x<W;x++){
+          const i=y*W+x, gx=q>1? (x&~1)+1 : x+0.5, gy=q>1? (y&~1)+1 : y+0.5;
+          const ax=(gx-pull-hx)*RX/sx, ay=gy-hy, Y=(-ax*sr+ay*cr)/RY; let b=0;
+          if(Y>-1&&Y<1){
+            const X=(ax*cr+ay*sr)/RX/jaw(Y), r2=X*X+Y*Y;
+            if(r2<1){ const z=Math.sqrt(1-r2), u=X*cy-z*sy, z1=X*sy+z*cy, v=Y*cp-z1*sp, zz=Y*sp+z1*cp;
+              b=(zz>0? skin(u,v,zz,open,eye) : 0.08)*step(1-r2,0.01,Y>0? 0.55-0.34*Y : 0.55); }
+          }
+          /* phosphor lets go slowly, and where the face stands longest it stays */
+          tube[i]=Math.max(b,tube[i]*0.80); wet[i]*=dry;
+          scar[i]+=(b-scar[i])*0.004;
+        }
+      }
+      /* the crying: out of the sockets, down the face, off the jaw, down the glass */
+      const run=(side,u0,seed,len)=>{
+        let last=null;
+        for(let k=0;k<=14;k++){
+          const v=EV+0.24+k*0.062, u=side*(u0+0.035*Math.sin(v*7+seed)+0.05*v); if(v>0.86||u*u+v*v>0.93) break;
+          const p=at(u,v); if(last) stroke(last,p,seed,len); last=p;
+        }
+        if(last) stroke(last,[last[0],H],seed,len,true);
+      };
+      const stroke=(a,b,seed,len,off)=>{
+        const y0=Math.max(0,Math.floor(a[1])), dim=off? 0.42 : 1, y1=Math.min(H-1,Math.floor(b[1]));
+        for(let y=y0;y<=y1;y++){
+          if(y>len*H) return;
+          const f=b[1]>a[1]? clamp((y+0.5-a[1])/(b[1]-a[1]),0,1) : 0, x=Math.floor(a[0]+(b[0]-a[0])*f);
+          if(x<0||x>=W) continue;
+          const s=(((y*0.041-t*0.62+seed)%1)+1)%1, k=(0.52+0.55*(s>0.72? (s-0.72)/0.28 : 0))*dim;
+          const i=y*W+x; if(k>wet[i]) wet[i]=k;
+          if(s>0.95&&x+1<W&&wet[i+1]<0.7*dim) wet[i+1]=0.7*dim;
+        }
+      };
+      const flow=step(life,0.4,2.4);
+      for(const s of[-1,1]){ run(s,EU,0.2+s*0.23,flow*1.2); if(w>0||life>22) run(s,EU+0.13,0.61+s*0.11,1); if(w>2||life>45) run(s,EU-0.12,0.35-s*0.17,1); }
+      /* what has run off the face stands in the bottom of the tube */
+      let sum=0; const deep=Math.min(7,life*0.09+w*0.4);
+      for(let y=0,i=0;y<H;y++) for(let x=0;x<W;x++,i++){
+        const o=i*4, sur=H-deep+0.55*Math.sin(x*0.55+t*1.3)+0.35*Math.sin(x*0.21-t*0.9);
+        let v=Math.max(tube[i],scar[i]*0.42,wet[i]>0.12? wet[i]*0.98 : 0);
+        if(y>=sur) v= y-sur<1? 0.50 : 0.20+0.45*tube[i]+0.07*Math.sin(x*0.9+y*1.7-t*1.1);
+        sum+=v; const n=clamp(Math.round((v*alpha*(1.15+0.35*far)+0.01)*7+WEEP_BAYER[(y&3)*4+(x&3)]*0.55),0,7), c=WEEP_RAMP[n];
+        px[o]=c[0]; px[o+1]=c[1]; px[o+2]=c[2]; px[o+3]=255;
+      }
+      S.spill=alpha*(0.55+sum/(W*H)*2.4);
+      cells.putImageData(img,0,0);
+      ctx.imageSmoothingEnabled=false; ctx.drawImage(cells.canvas,0,0,192,144);
+      /* two points of light, a long way back in the holes */
+      const lit=awake*(mute?0:1)*alpha;
+      if(lit>0.3){
+        S.eyeX+=(clamp(th-S.head,-0.5,0.5)-S.eyeX)*0.7;
+        for(const s of[-1,1]){
+          const p=at(s*(EU-0.01)+S.eyeX*0.24,EV+0.03-clamp(look.ph,-0.4,0.4)*0.12), x=Math.round(p[0]*1.5)*2, y=Math.round(p[1]*1.5)*2;
+          ctx.fillStyle="rgba(120,16,9,0.6)"; ctx.fillRect(x-3,y-3,6,6);
+          ctx.fillStyle="#ffcdb8"; ctx.fillRect(x-1-far,y-1-far,3+far*2,3+far*2);   // still two points from across the room
+        }
+      }
+      /* the glass blooms */
+      soft.globalCompositeOperation="copy"; soft.drawImage(ctx.canvas,0,0,16,12);
+      ctx.imageSmoothingEnabled=true; ctx.globalCompositeOperation="lighter"; ctx.globalAlpha=0.42; ctx.drawImage(soft.canvas,0,0,192,144);
+      ctx.globalCompositeOperation="source-over"; ctx.globalAlpha=1; ctx.drawImage(veil.canvas,0,0);
+      /* scanlines are gone before they are finer than the eye's own pixels */
+      ctx.globalAlpha=clamp((4.2-look.d)/1.8,0,1); if(ctx.globalAlpha>0) ctx.drawImage(lines.canvas,0,0); ctx.globalAlpha=1;
+    }};
+}
+/* where the player stands in the glass's own frame: th across, ph up, d away,
+   and whether the screen is anywhere they could be looking */
+const weepV=new THREE.Vector3(), weepF=new THREE.Vector3(), LOOK={th:0, ph:0, d:2, seen:true};
+export function weepLook(){
+  const pc=LIB.term.pc, v=pc.worldToLocal(weepV.copy(camera.position)); v.y-=0.41; v.z-=0.26;
+  const th=Math.atan2(v.x,v.z), flat=Math.hypot(v.x,v.z); LOOK.d=v.length();
+  LOOK.th=clamp(th,-1.15,1.15); LOOK.ph=clamp(Math.atan2(v.y,flat),-0.9,0.9);
+  camera.getWorldDirection(weepF); pc.localToWorld(weepV.set(0,0.41,0.26)).sub(camera.position).normalize();
+  LOOK.seen=Math.abs(th)<1.4&&weepF.dot(weepV)>0.6;
+  return LOOK;
+}
+/* what the lit glass throws on the machine, its keys and the counter: those
+   same surfaces over again, additive, each corner carrying the light the
+   screen's rectangle really gives it. It draws in the drive lamp's place
+   (whose box it includes), so the lit terminal costs what the dark one does. */
+const spillRamp=new THREE.DataTexture(new Uint8Array([0,0,0,255, 255,255,255,255]),2,1,THREE.RGBAFormat);
+spillRamp.minFilter=spillRamp.magFilter=THREE.LinearFilter; spillRamp.needsUpdate=true;
+function makeScreenSpill(led){
+  const pos=[], uv=[], P=[0,1,2].map(()=>new THREE.Vector3()), n=new THREE.Vector3(), E=[0,0,0];
+  const light=(p,m)=>{ let e=0; for(const x of[-0.15,0,0.15]) for(const y of[0.30,0.41,0.52]){
+    const dx=x-p.x, dy=y-p.y, dz=0.262-p.z, r2=dx*dx+dy*dy+dz*dz+0.0016, c=dx*m.x+dy*m.y+dz*m.z; if(c>0&&dz<0) e+=c*-dz/(r2*r2); } return Math.min(0.7,e*0.02); };
+  const add=(geo,m4,full)=>{
+    const A=geo.attributes.position, N=geo.attributes.normal, I=geo.index, nm=new THREE.Matrix3().getNormalMatrix(m4);
+    for(let t=0,c=I?I.count:A.count;t<c;t+=3){
+      for(let j=0;j<3;j++){ const i=I?I.getX(t+j):t+j; P[j].fromBufferAttribute(A,i).applyMatrix4(m4); n.fromBufferAttribute(N,i).applyMatrix3(nm).normalize(); E[j]=full||light(P[j],n); }
+      if(Math.max(...E)<0.012) continue;
+      for(let j=0;j<3;j++){ pos.push(P[j].x,P[j].y,P[j].z); uv.push(0.25+E[j]*0.5,0.5); }
+    }
+  };
+  const M=()=>new THREE.Matrix4();
+  for(const[geo]of pcBody().slice(0,2)) add(geo,M());
+  add(keycapGeo(),M().makeRotationX(0.07).setPosition(0,0.012,0.46));
+  const top=new THREE.PlaneGeometry(1.9,0.42,24,7); add(top,M().makeRotationX(-Math.PI/2).setPosition(0,0.0012,0.45)); top.dispose();
+  led.updateMatrix(); add(led.geometry,led.matrix,1);
+  const g=new THREE.BufferGeometry(); g.setAttribute("position",new THREE.Float32BufferAttribute(pos,3)); g.setAttribute("uv",new THREE.Float32BufferAttribute(uv,2));
+  const m=new THREE.Mesh(g,new THREE.MeshBasicMaterial({map:spillRamp, color:0x000000, transparent:true, blending:THREE.AdditiveBlending, depthWrite:false, polygonOffset:true, polygonOffsetFactor:-1, polygonOffsetUnits:-2}));
+  m.visible=false; m.userData.noBatch=true;
+  return m;
+}
 export function makeVintagePC(scale=1){
   const g=new THREE.Group();
   for(const[geo,mat]of pcBody()) g.add(new THREE.Mesh(geo,mat));
   const led=new THREE.Mesh(new THREE.BoxGeometry(0.02,0.02,0.012),
     new THREE.MeshBasicMaterial({color:0x201008}));
-  led.position.set(0.18,0.08,0.252); g.add(led); g.userData.led=led.material;
+  led.position.set(0.18,0.08,0.252); g.add(led); g.userData.led=led.material; g.userData.ledMesh=led;
   spend(1040);
   /* the screen: its own canvas so each machine can boot/static/die alone */
   const cv=document.createElement("canvas"); cv.width=192; cv.height=144;
   const tex=new THREE.CanvasTexture(cv); tex.minFilter=THREE.LinearFilter; tex.generateMipmaps=false;
   const ctx=cv.getContext("2d");
+  let weeper=null;
   const screen={
     tex,
     /* dead glass still reflects: a soft window of the room across the top
@@ -2200,71 +2388,20 @@ export function makeVintagePC(scale=1){
       ctx.fillStyle="rgba(120,128,126,0.05)";       // the faintest burn-in ghost
       ctx.font="bold 30px Courier New"; ctx.textAlign="center"; ctx.textBaseline="middle";
       ctx.fillText("THE END",96,72); tex.needsUpdate=true; },
-    /* the machine's last word, burning red — and it doesn't use words.
-       A crying face, drawn on the coarsest grid the glass can hold: 8px
-       cells, nothing off-grid, no antialiasing anywhere. The tears run on
-       their own clock (`t`), so the thing goes on weeping for as long as
-       you stand there. */
-    warn(alpha=1,t=0){
-      ctx.fillStyle="#0a0202"; ctx.fillRect(0,0,192,144);
-      const gr=ctx.createRadialGradient(96,72,8,96,72,112);
-      gr.addColorStop(0,`rgba(140,14,8,${0.55*alpha})`);
-      gr.addColorStop(1,"rgba(30,3,2,0)");
-      ctx.fillStyle=gr; ctx.fillRect(0,0,192,144);
-      /* 24×18 cells of 8px. The grid's centre is the SEAM between columns
-         11 and 12, so every feature is stamped as a mirrored pair and the
-         face cannot come out lopsided.
-
-         EVERY FEATURE HAS TO CLEAR THE OUTLINE. At this resolution the
-         head is only about seven cells of radius and a one-cell ring, so
-         anything drawn near the top of the face touches it — the first
-         pass put a lid over each eye at r 7.1 straight through a ring that
-         runs 6.5–7.5, and under the tube's bloom the whole top half fused
-         into one lump with two dark holes in it. The head is an ELLIPSE
-         (a face is taller than it is wide), the ring is tested in the
-         ellipse's own normalised radius, and there is a clear cell of
-         black between it and everything inside. */
-      const P=8, CX=11.5, CY=8.5, RX=7.5, RY=8.0;
-      const er=(x,y)=>Math.sqrt(((x-CX)/RX)**2+((y-CY)/RY)**2);
-      const px=(x,y,w=1,h=1)=>{
-        const yy=Math.round(y);
-        if(yy>17||yy+h<0) return;
-        ctx.fillRect(Math.round(x)*P,yy*P,w*P,h*P);
-      };
-      const mir=(x,y,w=1,h=1)=>{ px(x,y,w,h); px(23-x-(w-1),y,w,h); };
-      const face=()=>{
-        for(let y=0;y<18;y++)for(let x=0;x<24;x++){
-          const r=er(x,y);
-          if(r>0.875&&r<=1) px(x,y);
-        }
-        mir(8,6,2,2);                 // eyes
-        /* THE STREAK IS THE WHOLE THING. Three loose drops under an eye
-           read as noise on the tube; a standing wet line down the cheek is
-           what makes the face crying rather than merely sad, and the drops
-           below it are then legible as drops. */
-        mir(8,9,1,3);
-        /* the mouth: corners turned down — in screen space a frown is the
-           middle riding HIGHEST, so the row grows with the offset. It is
-           kept clear of column 8, which the tears own all the way down. */
-        mir(11,13); mir(10,14); mir(9,14);
-        for(let k=0;k<2;k++){
-          const y0=12+((t*3.2+k*3.0)%6.2), y1=12+((t*3.2+k*3.0+1.5)%6.2);
-          px(8,y0,1,y0>15?2:1); px(15,y1,1,y1>15?2:1);   // stretching as they fall
-        }
-      };
-      /* the glass blooms: one soft halo pass under one hard one. Two blur
-         passes closed every gap the layout just bought. */
-      ctx.save();
-      ctx.shadowColor=`rgba(255,58,34,${alpha})`; ctx.shadowBlur=5;
-      ctx.fillStyle=`rgba(226,46,28,${alpha*0.8})`;
-      face();
-      ctx.restore();
-      ctx.fillStyle=`rgba(255,138,112,${alpha})`;
-      face();
-      ctx.fillStyle="rgba(10,2,2,0.26)";            // the tube's own scanlines
-      for(let y=0;y<144;y+=3) ctx.fillRect(0,y,192,1);
+    /* the machine's last word, burning red — and it doesn't use words */
+    warn(alpha=1,t=0,look=LOOK){
+      if(!weeper) weeper=makeWeeper(ctx);
+      weeper.paint(alpha,t,look);
+      const sp=g.userData.spill;
+      if(sp){ const k=weeper.S.spill; sp.visible=true; led.visible=false; sp.material.color.setRGB(k,k*0.13,k*0.075); }
       tex.needsUpdate=true; },
   };
+  /* what each picture throws on the keys in front of it (practicalLights reads it);
+     the face throws nothing here, because it lays its own red (makeScreenSpill) */
+  screen.glow=[0,0,0];
+  for(const[k,c]of[["off",()=>[0,0,0]],["dead",()=>[0,0,0]],["boot",(a=1)=>[0.62*a,0.78*a,a]],["static",(a=1)=>[0.72*a,0.82*a,0.9*a]],["warn",()=>[0,0,0]]]){
+    const paint=screen[k]; screen[k]=(...v)=>{ paint(...v); screen.glow=c(...v); };
+  }
   screen.off();
   const scrMat=new THREE.MeshBasicMaterial({map:tex});
   /* the glass BULGES. A CRT face is a section of a very large sphere, and a
@@ -2290,7 +2427,9 @@ export function makeVintagePC(scale=1){
   g.scale.setScalar(scale);
   return g;
 }
-const deskShadeMat=new THREE.MeshPhongMaterial({color:0x3a3d40, specular:0x404448, shininess:40, side:THREE.DoubleSide});
+/* a blank map, so the two-sided metal and glass share the two-sided paper's program */
+const texBlank=makeCanvas(4,4,(g,w,h)=>{ g.fillStyle="#fff"; g.fillRect(0,0,w,h); });
+const deskShadeMat=new THREE.MeshPhongMaterial({map:texBlank, color:0x3a3d40, specular:0x404448, shininess:40, side:THREE.DoubleSide});
 const closedCardMat=new THREE.MeshPhongMaterial({specular:0x111111, shininess:4, side:THREE.DoubleSide,
   map:makeCanvas(256,96,(g,w,h)=>{
     g.fillStyle="#e4dcc4"; g.fillRect(0,0,w,h);
@@ -2335,6 +2474,7 @@ function makeDesk(cx0,cy0){
   /* the terminal, facing the south approach (toward the elevator) */
   const pc=makeVintagePC(1);
   pc.position.set(0,1.19,0.1); g.add(pc);
+  pc.add(pc.userData.spill=makeScreenSpill(pc.userData.ledMesh));
   /* the one dependable lamp in the building: a weighted foot, two sprung
      arms and a spun shade turned down over the machine, open end toward it */
   const CT=1.19, V=(x,y,z)=>new THREE.Vector3(x,y,z);   // the counter's top
@@ -2372,7 +2512,7 @@ function makeDesk(cx0,cy0){
     const T=new Joiner(0.34), x=-1.4, z=0.2, P=new Joiner();
     T.ring(0.245,0.165,[[-0.004,CT],[0,CT+0.004],[0.010,CT+0.068],[0.012,CT+0.073],[0.007,CT+0.076],[0.002,CT+0.073],[-0.007,CT+0.010]],{cx:x,cz:z,ch:0.02});
     T.quad([x-0.245,CT+0.010,z+0.165],[x+0.245,CT+0.010,z+0.165],[x+0.245,CT+0.010,z-0.165],[x-0.245,CT+0.010,z-0.165],0);
-    g.add(T.mesh(beigePlasticDark)); P.box(0.215,0.052,0.300, x-0.09,CT+0.036,z,0,0,"-y"); P.box(0.200,0.046,0.280, x+0.125,CT+0.033,z-0.005,0,0,"-y"); g.add(P.mesh(cardMat));
+    g.add(T.mesh(beigePlasticDark)); P.box(0.215,0.052,0.300, x-0.09,CT+0.036,z,0,0,"-y"); P.box(0.200,0.046,0.280, x+0.125,CT+0.033,z-0.005,0,0,"-y"); { const c=P.mesh(mattMat); dab(c.geometry,mattMat,CARD); g.add(c); }
   }
   scatterPapers(g,-1.4,1.255,0.2,4,0.06);
   for(const [x,z,n] of[[-2.5,0.3,5],[-2.9,-0.2,3],[2.3,0.35,4]]){
@@ -2404,7 +2544,7 @@ function makeDesk(cx0,cy0){
     W.m=new THREE.Matrix4().makeRotationX(-1.9).setPosition(f[0],CT+0.100,f[2]-0.150); W.box(0.200,0.012,0.300, 0,0.006,0.150,0); W.m=null;
     B.box(0.030,0.016,0.003, f[0],CT+0.05,f[2]+0.156,0,0,"-z");
     C.box(0.176,0.070,0.250, f[0],CT+0.050,f[2]-0.008,0,0,"-y"); for(let i=0;i<5;i++) C.box(0.034,0.014,0.0022, f[0]-0.066+(i*0.066)%0.15,CT+0.092,f[2]+0.095-i*0.048,0,0,"-y");
-    g.add(B.mesh(accentBrass),D.mesh(darkMetalMat),W.mesh(darkWoodMat),K.mesh(bakeliteMat),C.mesh(cardMat));
+    g.add(B.mesh(accentBrass),D.mesh(darkMetalMat),W.mesh(darkWoodMat),K.mesh(bakeliteMat),C.mesh(mattMat)); dab(g.children[g.children.length-1].geometry,mattMat,CARD);
   }
   /* the librarian's chair, pushed back from the counter */
   {
@@ -2423,8 +2563,8 @@ function makeDesk(cx0,cy0){
    ends, lampholders take the glass, a wire guard hangs off the lips and two
    stems carry it up into the dark. All of that is galvanized sheet and one
    mesh. The inside of the trough is the backplate, wings and all, so the lit
-   fixture has a shape; it and the tubes stay separate because lights.js
-   repaints their materials every frame. */
+   fixture has a shape; it and the tubes are drawn for every strip at once by
+   litStrips, which carries each strip's live colour in its vertices. */
 const tubeGeo2=new THREE.CylinderGeometry(0.036,0.036,2.0,8,1,true); tubeGeo2.rotateZ(Math.PI/2);
 const housingMat2=new THREE.MeshPhongMaterial({map:texGalv,color:0x7c8078,emissive:0x070706,
   specular:0x3a3c36,shininess:40});
@@ -2477,22 +2617,13 @@ function fixtureShell(FY){
 }
 function makeFixture(wx,wz,alongZ,fy=3.78){     // base layer hung +20% higher (3.15→3.78) to widen each pool against the new dropoff
   const g=new THREE.Group();
-  const glowMat=new THREE.MeshBasicMaterial({map:texLibTrough, color:0x111008});
-  const tubeMat=new THREE.MeshBasicMaterial({map:tubeTex, color:0x111008});
   const FY=fy;                                     // hung this high; the stems reach up from here to the ceiling
   g.add(fixtureShell(FY));
-  const plate=new THREE.Mesh(TROUGH_GEO,glowMat);
-  plate.position.y=FY; g.add(plate);
-  {
-    const t=[];
-    for(const tz of[-0.09,0.09]){
-      const tube=new THREE.Mesh(tubeGeo2); tube.position.set(0,FY-0.02,tz); t.push(tube);
-    }
-    g.add(mergeStatic(t,tubeMat));                 // both tubes, one draw, one material
-  }
   g.position.set(wx,0,wz);
   if(alongZ) g.rotation.y=Math.PI/2;
-  return {group:g, glowMat, tubeMat, fixY:FY-0.35};
+  /* the lit parts of every strip are two meshes for the whole room (litStrips);
+     lights.js writes these two colours as it does any fixture's */
+  return {group:g, glowMat:{color:new THREE.Color(0x111008)}, tubeMat:{color:new THREE.Color(0x111008)}, fixY:FY-0.35, alongZ};
 }
 
 /* Silk hung in open air: a thread is far thinner than a pixel from across the
@@ -2794,7 +2925,7 @@ const stepMat=shaftMaterial({map:texCaveRock, bumpScale:0.05, color:0xc8c8c4, em
 const earthMat=shaftMaterial({map:texSpoil, bumpScale:0.075, color:0xffffff, specular:0x0a0806, shininess:4});
 const masonryMat=shaftMaterial({map:texShaftMasonry, bumpMap:texShaftMasonryBump, bumpScale:0.03, color:0x94908a, specular:0x1a1e24, shininess:14, emissive:0x03060a});
 /* multiplied, so it wears the carpet's own light instead of working it out again */
-const dustMat=new THREE.MeshBasicMaterial({map:texDigDust, transparent:true, blending:THREE.MultiplyBlending, depthWrite:false, fog:false, toneMapped:false,
+const dustMat=new THREE.MeshBasicMaterial({map:texDigDust, transparent:true, blending:THREE.MultiplyBlending, depthWrite:false, fog:false, toneMapped:false, vertexColors:true,   // white, so it shares the strips' program
   polygonOffset:true, polygonOffsetFactor:-2, polygonOffsetUnits:-2});
 /* the light in the well: a stack of soft discs in one mesh, deepest first,
    which is back to front from anywhere you can look down it */
@@ -3002,6 +3133,7 @@ function buildHole(hc,carpetMat){
   {
     const m=new THREE.Mesh(new THREE.RingGeometry(HOLE_R+0.02,6.3,48,1),dustMat), p=m.geometry.attributes.position, uv=m.geometry.attributes.uv;
     for(let i=0;i<uv.count;i++) uv.setXY(i,p.getX(i)/12.6+0.5,p.getY(i)/12.6+0.5);
+    m.geometry.setAttribute("color",new THREE.BufferAttribute(new Float32Array(p.count*3).fill(1),3));
     m.rotation.x=-Math.PI/2; m.position.set(hc.x,0.011,hc.z); m.renderOrder=-1; g.add(m);
   }
   g.add(wall.mesh(masonryMat)); g.add(steps.mesh(stepMat)); g.add(dirt.mesh(earthMat)); g.add(slab.mesh(slabMat));
@@ -3082,7 +3214,8 @@ const exitSignMat=new THREE.MeshBasicMaterial({map:texExitSign, color:0x9a9a9a})
 const staffSignMat=new THREE.MeshPhongMaterial({map:texStaffSign, specular:0x111111, shininess:6});
 const darkWoodMat=new THREE.MeshPhongMaterial({map:texDeskWood, color:0x3a2e22, specular:0x0a0806, shininess:6});
 const doorGlassMat=new THREE.MeshPhongMaterial({color:0x0b0d0e, specular:0x8a9296, shininess:110});
-const pinMats=[0xa02820,0x2a5a9a,0xd8c030,0x2a7a40].map(c=>new THREE.MeshPhongMaterial({color:c, specular:0x444444, shininess:60}));
+/* pin heads and pencils */
+const plasticMat=paintBox(["#a02820","#2a5a9a","#d8c030","#2a7a40","#c89a2a"],{specular:0x444444, shininess:60}), plastic=(geo,i)=>new THREE.Mesh(dab(geo,plasticMat,i),plasticMat);
 let plaqueMat=null;
 const wallBox=(g,mat,w,h,d,x,y,z,m)=>{
   const b=new THREE.Mesh(scaleBoxUV(new THREE.BoxGeometry(w,h,d),w,h,d,m||0.9),mat);
@@ -3167,7 +3300,7 @@ function makeNoticeBoard(){
     const po=new THREE.Mesh(new THREE.PlaneGeometry(pw,ph),
       new THREE.MeshPhongMaterial({map:makePosterTexture(), specular:0x000000, shininess:2}));
     po.position.set(x,y,0.026+i*0.0015); po.rotation.z=(Math.random()-0.5)*0.12; g.add(po);
-    const pin=new THREE.Mesh(new THREE.SphereGeometry(0.012,6,5),pinMats[Math.floor(Math.random()*pinMats.length)]);
+    const pin=plastic(new THREE.SphereGeometry(0.012,6,5),Math.floor(Math.random()*4));
     pin.position.set(x+(Math.random()-0.5)*0.04,y+ph/2-0.03,0.04); g.add(pin);
   }
   return g;
@@ -3408,13 +3541,11 @@ function chooseDoors(){
    a hurry leaves it. */
 let catalogFaceMat=null;
 const drawerHoleMat=new THREE.MeshBasicMaterial({color:0x080604});
-const cardMat=new THREE.MeshPhongMaterial({color:0xd8cfb4, specular:0x111111, shininess:4});
 const wetFloorMat=new THREE.MeshPhongMaterial({map:texWetFloor, specular:0x3a3420, shininess:40});
 const ropeMat=new THREE.MeshPhongMaterial({color:0x5a1418, specular:0x1a0808, shininess:10});
 const paperMat=new THREE.MeshPhongMaterial({map:texPaperSheets, side:THREE.DoubleSide, specular:0x111111, shininess:4});
-const greenGlassMat=new THREE.MeshPhongMaterial({color:0x1d5a3c, specular:0x9ab8a8, shininess:90,
+const greenGlassMat=new THREE.MeshPhongMaterial({map:texBlank, color:0x1d5a3c, specular:0x9ab8a8, shininess:90,
   emissive:0x02100a, side:THREE.DoubleSide});
-const pencilMat=new THREE.MeshPhongMaterial({color:0xc89a2a, specular:0x3a3020, shininess:30});
 let catalogSerial=0;
 function makeCardCatalog(){
   if(!catalogFaceMat){
@@ -3475,7 +3606,7 @@ function makeCardCatalog(){
     C.m=null;
   }
   g.add(J.mesh(deskMat),F.mesh(catalogFaceMat),M.mesh(accentBrass),K.mesh(drawerHoleMat));
-  if(C.p.length) g.add(C.mesh(cardMat));
+  if(C.p.length) { const c=C.mesh(mattMat); dab(c.geometry,mattMat,CARD); g.add(c); }
   return g;
 }
 function makeWetFloorSign(){
@@ -3562,9 +3693,11 @@ const LAMP_GEO=(()=>{
   skin(G,7,0,false); skin(W,3,0.006,true);
   return [B,G,W].map(J=>J.mesh(null).geometry);
 })();
-function makeBankersLamp(){
+dab(LAMP_GEO[2],mattMat,CARD);
+function makeBankersLamp(lit){
   const g=new THREE.Group();
-  [accentBrass,greenGlassMat,cardMat].forEach((m,i)=>g.add(new THREE.Mesh(LAMP_GEO[i],m)));
+  /* somebody left this one on: its white lining is as bright as a tube, and is drawn with them (litStrips) */
+  (lit? [accentBrass,greenGlassMat] : [accentBrass,greenGlassMat,mattMat]).forEach((m,i)=>g.add(new THREE.Mesh(LAMP_GEO[i],m)));
   return g;
 }
 /* what the last readers left on a table: a lamp, a stack, an open book,
@@ -3574,8 +3707,8 @@ function dressTable(tb,ends){
   for(const e of ends){
     const x=e*rand(1.1,1.45), z=rand(-1.0,1.0), r=Math.random();
     if(r<0.4&&!tb.userData.lamp){
-      const l=makeBankersLamp(); l.position.set(x,TABLE_TOP,z); l.rotation.y=-e*Math.PI/2+rand(-0.4,0.4);
-      tb.add(l); tb.userData.lamp=true;
+      const lit=hash(x*91.7+z*37.1)<0.3, l=makeBankersLamp(lit); l.position.set(x,TABLE_TOP,z); l.rotation.y=-e*Math.PI/2+rand(-0.4,0.4);
+      tb.add(l); tb.userData.lamp=true; LIB.lamps.push({obj:l,lit});
       if(Math.random()<0.6) scatterPapers(tb,x-e*0.25,TABLE_TOP,z,1+Math.floor(Math.random()*2),0.12);
     } else if(r<0.65){
       let lift=0;
@@ -3588,7 +3721,7 @@ function dressTable(tb,ends){
       const ob=OPEN_BOOK.clone(); ob.position.set(x,TABLE_TOP,z); ob.rotation.y=rand(-0.6,0.6)+(e>0?Math.PI/2:-Math.PI/2); tb.add(ob);
     } else scatterPapers(tb,x,TABLE_TOP,z,2+Math.floor(Math.random()*3),0.15);
     if(Math.random()<0.4){
-      const pc=new THREE.Mesh(new THREE.CylinderGeometry(0.004,0.004,0.18,6),pencilMat);
+      const pc=plastic(new THREE.CylinderGeometry(0.004,0.004,0.18,6),4);
       pc.rotation.z=Math.PI/2; pc.rotation.y=Math.random()*6.28; pc.position.set(x-e*0.3,TABLE_TOP+0.004,z+rand(-0.2,0.2)); tb.add(pc);
     }
   }
@@ -3717,7 +3850,7 @@ function floorShade(hc,cx0,cy0,tables){
 /* ---------------- build ---------------- */
 export function buildLibrary(){
   ensureBooks();                       // the design pool, built on first visit
-  LIB.hole=null;
+  LIB.hole=null; LIB.lamps=[]; LIB.practicals=[]; LIB.strips=null;
   LIB.weeping=false; LIB.weepT=0; LIB.weepPaint=0;
   LIB.obstacles=[]; LIB.pcAnims=[]; LIB.blackActive=false; LIB.blackElapsed=0; LIB.nextBlack=35;
   LIB.webs=[]; LIB.webGroup=new THREE.Group(); LIB.webGroup.userData.animated=true;   // strands spawn/reskin at runtime
@@ -3970,6 +4103,7 @@ export function buildLibrary(){
      filament asset as level 0's troffers. The wider dimDen band means the
      strips idle a deep yellow; the burnout's warmth push drags the same
      pipeline on into orange-red. */
+  const hang=(fx,L)=>{ L.alongZ=fx.alongZ; lights.push(L); };
   for(let gy=2;gy<LH-2;gy+=3)for(let gx=2;gx<LW-2;gx+=3){
     /* marginal jitter: mostly grid-true, an occasional ±1 — softens the lattice without clustering */
     const x=clamp(gx+(srand()<0.6?0:(srand()<0.5?-1:1)),1,LW-2), y=clamp(gy+(srand()<0.6?0:(srand()<0.5?-1:1)),1,LH-2);
@@ -3981,7 +4115,7 @@ export function buildLibrary(){
     const fx=makeFixture(p.x,p.z,srand()<0.5);
     scene.add(fx.group);
     const warm=Math.random()<0.12;
-    lights.push(makeLightRecord(fx.glowMat,fx.tubeMat,x,y,p,
+    hang(fx,makeLightRecord(fx.glowMat,fx.tubeMat,x,y,p,
       {warm, bright:warm?1:rand(0.72,0.92), dimDen:0.28,
        flickery:Math.random()<0.40, fixY:fx.fixY}));
   }
@@ -4001,7 +4135,7 @@ export function buildLibrary(){
       const fx=makeFixture(p.x,p.z,srand()<0.5,fy);
       scene.add(fx.group);
       const warm=Math.random()<0.12;
-      lights.push(makeLightRecord(fx.glowMat,fx.tubeMat,gx,gy,p,
+      hang(fx,makeLightRecord(fx.glowMat,fx.tubeMat,gx,gy,p,
         {warm, bright:warm?1:rand(0.72,0.92), dimDen:0.28,
          flickery:Math.random()<0.40, fixY:fx.fixY}));
     }
@@ -4012,9 +4146,10 @@ export function buildLibrary(){
     const p=cellToWorld2(fcx,fcy);
     const fx=makeFixture(p.x,p.z,false);
     scene.add(fx.group);
-    lights.push(makeLightRecord(fx.glowMat,fx.tubeMat,fcx,fcy,p,
+    hang(fx,makeLightRecord(fx.glowMat,fx.tubeMat,fcx,fcy,p,
       {warm:false, bright:1, flickery:false, fixY:fx.fixY}));
   }
+  buildRoomLight();
   /* the intro wakes the grid in a wave rolling away from the elevator */
   for(const L of lights)
     L.wakeAt=0.4+Math.hypot(L.world.x-LIB.spawn.x,L.world.z-LIB.spawn.z)*0.055+Math.random()*0.3;
@@ -4150,7 +4285,97 @@ export function severWeb(rec){
   rec.finalLen=rec.fullLen*rand(0.4,0.7);
 }
 
+/* ================= the room's light =================
+   What this floor frightens you with is what you cannot make out, so nothing
+   here may show you more of it. The strips keep the warm, worn-out white
+   lights.js gives every tube in the building, and die through orange to red:
+   nothing on this floor is office white. The lit glass of every strip is two
+   meshes for the whole room (litStrips). What burns apart from the strips is a `practical`: a pool light
+   that stops about a metre out, and is not there at all until you are close.
+   None of them ever flickers: that is the strips' word for the spider. */
 const FOG_LIB=new THREE.Color(0x030404), FOG_HOLE=new THREE.Color(0x11303f);
+const roomMesh=(geo,mat)=>{ const m=new THREE.Mesh(geo,mat); m.frustumCulled=false; m.userData.animated=true; scene.add(m); return m; };
+function litStrips(){
+  const lit=map=>new THREE.MeshBasicMaterial({map,vertexColors:true,fog:false}), tubes=lit(tubeTex), troughs=lit(texLibTrough);
+  /* a tube hung out of reach needs fewer sides to be round */
+  const M=new THREE.Matrix4(), far=new THREE.CylinderGeometry(0.036,0.036,2.0,5,1,true).rotateZ(Math.PI/2), out=[];
+  const strips=lights.slice(), tube=[], tro=[], glass=LIB.lamps.filter(l=>l.lit).map(l=>{
+    l.obj.updateWorldMatrix(true,false); const g=LAMP_GEO[2].clone().applyMatrix4(l.obj.matrixWorld), w=new THREE.Vector3().setFromMatrixPosition(l.obj.matrixWorld); g.attributes.uv.array.fill(0.5);
+    return {g,world:w,fixY:w.y,tubeMat:{color:l.lining}};
+  });
+  for(const L of strips){
+    M.makeRotationY(L.alongZ?Math.PI/2:0).setPosition(L.world.x,L.fixY+0.35,L.world.z);
+    for(const tz of[-0.09,0.09]) tube.push((L.fixY>7?far:tubeGeo2).clone().translate(0,-0.02,tz).applyMatrix4(M));
+    const p=TROUGH_GEO.clone(); p.setAttribute("normal",p.attributes.position.clone()); tro.push(p.applyMatrix4(M));
+  }
+  tube.push(...glass.map(q=>q.g));
+  for(const[gs,mat,key,set]of[[tube,tubes,"tubeMat",[...strips,...glass]],[tro,troughs,"glowMat",strips]]){
+    /* where each strip's vertices start: a strip is two tubes and one trough, a lamp one lining */
+    const at=[0]; { let o=0; gs.forEach((g,i)=>{ o+=g.attributes.position.count; if(key!=="tubeMat"||i%2===1||i>=strips.length*2) at.push(o); }); }
+    const geo=concatGeos(gs), n=geo.attributes.position.count, col=new THREE.BufferAttribute(new Float32Array(n*3),3);
+    geo.deleteAttribute("normal"); col.setUsage(THREE.DynamicDrawUsage); geo.setAttribute("color",col); gs.forEach(g=>g.dispose());
+    /* each strip's own triangles, so stripGlass can deal out only the ones in view */
+    const all=geo.index? Array.from(geo.index.array) : Array.from({length:n},(_,i)=>i), idx=set.map(()=>[]);
+    for(let i=0,s=0;i<all.length;i+=3){ while(all[i]>=at[s+1]) s++; while(all[i]<at[s]) s--; idx[s].push(all[i],all[i+1],all[i+2]); }
+    const ix=new THREE.BufferAttribute(n>65535? new Uint32Array(all.length) : new Uint16Array(all.length),1);
+    ix.setUsage(THREE.DynamicDrawUsage); geo.setIndex(ix);
+    out.push({mesh:roomMesh(geo,mat),geo,ix,idx,seen:set.map(()=>0),col,key,at,set});
+  }
+  far.dispose();
+  return out;
+}
+function buildRoomLight(){
+  scene.updateMatrixWorld(true);
+  const V=new THREE.Vector3(), add=(o,x,y,z,p)=>{ o.localToWorld(V.set(x,y,z)); LIB.practicals.push(Object.assign({x:V.x,y:V.y,z:V.z,cold:true,I:0,k:0},p)); };
+  for(const l of LIB.lamps) if(l.lit){ l.lining=new THREE.Color(0x000000); add(l.obj,0,0.35,0.03,{poolCol:[1,0.62,0.27],power:1.7,reach:1.2,lamp:l}); }
+  for(const o of scene.children) o.traverse(c=>{ if(c.userData.screen) add(c,0,0.40,0.62,{poolCol:[0,0,0],power:0.5,reach:1.7,screen:c.userData.screen}); });
+  LIB.strips=litStrips();
+}
+/* the practicals near enough to burn, nearest first. Called by lights.js
+   before the strips are dealt their pool lights. */
+const _near=[];
+export function practicalLights(){
+  _near.length=0;
+  for(const p of LIB.practicals){
+    let k=STATE.libDim?0.80:1;
+    if(p.screen){ const g=p.screen.glow; k=Math.max(g[0],g[1],g[2]); if(k>0) for(let i=0;i<3;i++) p.poolCol[i]=g[i]/k; }
+    p.d=Math.hypot(p.x-STATE.pos.x,p.z-STATE.pos.z);
+    p.k=k*clamp((14-p.d)/5,0,1); p.I=p.power*p.k;
+    if(p.lamp) p.lamp.lining.setRGB(p.k,0.70*p.k,0.38*p.k);
+    if(p.I>0.004) _near.push(p);
+  }
+  return _near.sort((a,b)=>a.d-b.d);
+}
+const _fr=new THREE.Frustum(), _sp=new THREE.Sphere(), _pv=new THREE.Matrix4();
+const inView=(x,y,z,r)=>{ _sp.center.set(x,y,z); _sp.radius=r; return _fr.intersectsSphere(_sp); };
+/* the strips' own glass, fogged here because the program it shares has no fog */
+export function stripGlass(t){
+  if(!LIB.strips) return;
+  /* eyes that have a lamp in them see less of the dark round it */
+  let by=0; for(const p of LIB.practicals) if(p.lamp) by=Math.max(by,clamp((7-p.d)/4,0,1));
+  amb.intensity=0.03*(1-0.32*by);
+  camera.updateMatrixWorld(); _fr.setFromProjectionMatrix(_pv.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse));
+  const cx=camera.position.x, cy=camera.position.y, cz=camera.position.z, F=scene.fog, h=F.color;
+  for(const s of LIB.strips){
+    const a=s.col.array, tube=s.key==="tubeMat"; let dirty=false, moved=false;
+    for(let i=0;i<s.set.length;i++){
+      const L=s.set[i];
+      /* a tube that has just gone out holds a breath of green in its coating */
+      if(tube&&L.blackMul<0.1){ if(!(L.outAt>0)) L.outAt=t; } else if(tube) L.outAt=0;
+      const see=inView(L.world.x,L.fixY+0.35,L.world.z,1.3)? 1 : 0;
+      if(see!==s.seen[i]){ s.seen[i]=see; moved=true; }
+      if(!see) continue;
+      const d=Math.hypot(L.world.x-cx,L.fixY-cy,L.world.z-cz), u=clamp((d-F.near)/(F.far-F.near),0,1), f=1-u*u*(3-2*u), q=L[s.key].color, o=s.at[i]*3;
+      const e=L.outAt>0? (tube?0.075:0.03)*Math.exp((L.outAt-t)/0.6)*clamp((15-d)/5,0,1) : 0;
+      const r=(q.r+e*0.45)*f+h.r*(1-f), g=(q.g+e)*f+h.g*(1-f), b=(q.b+e*0.85)*f+h.b*(1-f);
+      if(Math.abs(a[o]-r)+Math.abs(a[o+1]-g)+Math.abs(a[o+2]-b)<0.006) continue;
+      for(let k=o;k<s.at[i+1]*3;k+=3){ a[k]=r; a[k+1]=g; a[k+2]=b; }
+      dirty=true;
+    }
+    if(dirty) s.col.needsUpdate=true;
+    if(moved){ let n=0; s.idx.forEach((t,i)=>{ if(s.seen[i]) for(const v of t) s.ix.array[n++]=v; }); s.ix.needsUpdate=true; s.geo.setDrawRange(0,n); s.mesh.visible=n>0; }
+  }
+}
 export function updateLibrary(dt){
   /* the intro's wake-up wave clock */
   if(STATE.libWakeT>=0){
@@ -4166,10 +4391,10 @@ export function updateLibrary(dt){
        deep red */
     for(const L of lights)
       L.burnW = Math.random()<0.4? rand(1.45,1.8) : rand(0.9,1.1);
+    hemi.color.setHex(0xff9a62); hemi.groundColor.setHex(0x190a06);
+    amb.color.setHex(0x5a3018);
     sfxLightsOut();
     escalateLibraryAmbience();
-    hemi.color.setHex(0xffc890); hemi.groundColor.setHex(0x191008);
-    amb.color.setHex(0x584024);
   }
   /* post-drop: an almost unnoticeable, slow sway in the world */
   STATE.shakeAmp=lerp(STATE.shakeAmp, STATE.libDim?0.013:0, Math.min(1,dt*0.5));
@@ -4210,11 +4435,11 @@ export function updateLibrary(dt){
     }
   }
   LIB.pcAnims=LIB.pcAnims.filter(a=>a.phase!=="dead");
-  /* the terminal keeps crying once the cutscene hands you back — a tear
-     frozen halfway down the glass is a picture, not a face */
+  /* the terminal keeps crying, and watching, once the cutscene hands you back;
+     nobody can see it from down the shaft */
   if(LIB.weeping&&LIB.term){
     LIB.weepT+=dt;
-    if(LIB.weepT-LIB.weepPaint>0.085){ LIB.weepPaint=LIB.weepT; LIB.term.screen.warn(1,LIB.weepT); }
+    if(LIB.weepT-LIB.weepPaint>0.085&&STATE.y>-2){ LIB.weepPaint=LIB.weepT; LIB.term.screen.warn(1,LIB.weepT,weepLook()); }
   }
   /* the open hole breathes: its glow discs swell and settle, out of phase */
   if(STATE.holeOpen&&LIB.hole){
@@ -4263,14 +4488,15 @@ markShared(texLibWall,texLibCarpet,texLibCeil,texShelfWood,texDeskWood,texPages,
 markShared(shelfMat,shelfMatIn,deskMat,deskMatH,texDeskWoodH,texBeige,
            darkMetalMat,beigePlastic,beigePlasticDark,plasticWrap,
            bookendMat,accentWood,accentBrass,mannequinMat,mannequinDark,silkMat);
-markShared(jarGlassMat,jarDregsMat,hourGlassMat,sandMat,candleMat,JAR_GEO,JAR_LID_GEO,JAR_DREGS_GEO,...HOUR_GEO,STICK_GEO);
+markShared(jarGlassMat,mattMat,mattMat.map,hourGlassMat,candleMat,JAR_GEO,JAR_LID_GEO,JAR_DREGS_GEO,...HOUR_GEO,STICK_GEO);
+markShared(spillRamp);
 markShared(wainPanelMat,wireMat,ghostMat,corkMat,clockFaceMat,bakeliteMat,exitSignMat,
-           staffSignMat,darkWoodMat,doorGlassMat,...pinMats,
+           staffSignMat,darkWoodMat,doorGlassMat,plasticMat,plasticMat.map,
            texCork,texGhost,texClockFace,texExitSign,texStaffSign);
 markShared(deskShadeMat,closedCardMat,closedCardMat.map,MOUSE_GEO,MOUSE_KEY_GEO,texShadeGlow,pcBadgeMat,pcBadgeMat.map,returnsMat,returnsMat.map,filmBack,filmFront,texStretchFilm);
 markShared(ironMat,masonryMat,stepMat,earthMat,slabMat,dustMat,wellMat,CLOD,texShaftMasonry,texShaftMasonryBump,texSpoil,texSlabSection,texDigDust,texWellGlow);
-markShared(drawerHoleMat,cardMat,wetFloorMat,ropeMat,paperMat,greenGlassMat,pencilMat,...LAMP_GEO,
-           texWetFloor,texPaperSheets);
+markShared(drawerHoleMat,wetFloorMat,ropeMat,paperMat,greenGlassMat,...LAMP_GEO,
+           texWetFloor,texPaperSheets,texBlank);
 markShared(texWrapFilm,texTape,texCartPaint,texMannequin,             // the graphics pass's own
            wrapTapeMat,cartRubberMat,cartSteelMat,mannequinIron,
            ...cartPaintMats, frameGiltMat,frameEbonyMat,frameOakMat,artGlassMat,artMatMat,artBackMat);
