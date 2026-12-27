@@ -722,6 +722,43 @@ function ceilingGeometry(SZ,openings,tiles){
   const quad=(x0,z0,x1,z1)=>face([[x0,0,z0],[x1,0,z0],[x1,0,z1],[x0,0,z1]],[0,-1,0]);
   /* the tee that a lifted-out tile leaves standing round its hole */
   const tee=(x,z)=>{ const a=TEE, b=1-TEE; quad(x,z,x+1,z+a); quad(x,z+b,x+1,z+1); quad(x,z+a,x+a,z+b); quad(x+b,z+a,x+1,z+b); };
+  /* a tile hanging by one edge is wet board, not a hatch: level where the tees
+     still hold it, steeper all the way to a broken edge, one side further gone
+     than the other. Its normals go half the way with the bend: the lamps
+     hang under the ceiling and only graze it, so a face turned square to one
+     shone out yellow, and past 30 degrees shadeCompile takes it for a wall.
+     It wears the plan's corner tile, whose hash is exactly 0 on every GPU: the
+     darkest of them, and never one of the yellowed ones. */
+  const soaked=(t,x,z,L)=>{
+    const r=placeRng(0x6b8e21); r.at(x,z);
+    const M=6, V=[0,0.10,0.21,0.40,0.60,0.80,1], TH=0.021, end=0.50+(t.hang-0.16)*2.3, tw=r(0.14,0.30)*(r()<0.5?-1:1), low=r(0.02,0.06), pw=r(1.1,1.6);
+    const cut=[], lip=[]; for(let i=0;i<=M;i++){ const f=tw>0? i/M:1-i/M; cut.push(1-r(0.01,0.07)-r(0.7,1)*[0,0,0,0.02,0.05,0.16,0.30][Math.round(f*M)]); lip.push(r(-0.004,0.022)); }
+    const S=80, bend=cut.map((_,i)=>{ const f=i/M*2-1, A=end*(1+tw*f), P=[[0,0]]; let X=0,Y=0;
+      for(let k=1;k<=S;k++){ const a=A*Math.pow((k-0.5)/S,pw); X+=Math.cos(a)*(L+0.012)/S; Y-=Math.sin(a)*(L+0.012)/S; P.push([X,Y]); } return P; });
+    const turn=(X,Z)=>t.turn===0? [X,Z] : t.turn===1? [-X,-Z] : t.turn===2? [-Z,X] : [Z,-X];
+    /* i across, q out along the board: wide enough to lie on the side tees until it drops between them */
+    const at=(i,q)=>{ const P=bend[i], k=Math.min(S-1,Math.floor(q*S)), g=q*S-k, f=i/M*2-1, w=(L/2)*(q<0.15? 1.02:0.982);
+      const s=Math.max(0,tw>0? f:-f), e=Math.max(0,q-0.55)/0.45;
+      const [X,Z]=turn(-L/2-0.012+P[k][0]+(P[k+1][0]-P[k][0])*g,f*w); return [x+0.5+X,0.005+P[k][1]+(P[k+1][1]-P[k][1])*g-low*s*s*e*e,z+0.5+Z]; };
+    const lie=n=>{ const h=Math.hypot(n[0],n[2]), g=Math.min(0.42,h*0.5), k=h>0? g/h:1, y=Math.sqrt(1-g*g); return [n[0]*k,n[1]<0?-y:y,n[2]*k]; };
+    const lo=[],nl=[],hi=[],uvs=[];
+    for(let i=0;i<=M;i++){ lo.push([]); nl.push([]); hi.push([]); uvs.push([]); for(let j=0;j<V.length;j++){
+      const q=V[j]*cut[i], p=at(i,q), A=at(Math.max(0,i-1),q), B=at(Math.min(M,i+1),q), C=at(i,Math.max(0,q-0.04)), D=at(i,Math.min(1,q+0.04));
+      const u=[B[0]-A[0],B[1]-A[1],B[2]-A[2]], v=[D[0]-C[0],D[1]-C[1],D[2]-C[2]]; let n=[u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0]];
+      const l=Math.hypot(...n)*(n[1]>0?-1:1); n=n.map(k=>k/l);
+      const o=j===V.length-1? at(i,Math.min(1,q+lip[i])) : p;
+      lo[i].push(p); nl[i].push(lie(n)); hi[i].push([o[0]-n[0]*TH,o[1]-n[1]*TH,o[2]-n[2]*TH]);
+      const U=turn((q-0.5)*0.88,(i/M-0.5)*0.88); uvs[i].push([0.5-half+U[0],0.5-half+U[1]]); } }
+    const up=n=>[-n[0],-n[1],-n[2]];
+    for(let i=0;i<M;i++)for(let j=0;j+1<V.length;j++){
+      const c=[[i,j],[i+1,j],[i+1,j+1],[i,j+1]], UV=c.map(([a,b])=>uvs[a][b]), n=c.map(([a,b])=>nl[a][b]);
+      face(c.map(([a,b])=>lo[a][b]),n,UV); face(c.map(([a,b])=>hi[a][b]),n.map(up),UV);
+    }
+    const rim=(a,b)=>{ const A=lo[a[0]][a[1]], B=lo[b[0]][b[1]], P=[A,B,hi[b[0]][b[1]],hi[a[0]][a[1]]], m=[(A[0]+B[0])/2-x-0.5,-0.8,(A[2]+B[2])/2-z-0.5], l=Math.hypot(...m), n=lie(m.map(v=>v/l));
+      const e=[uvs[a[0]][a[1]],uvs[b[0]][b[1]]], k=o=>[o[0]*0.97-half*0.03+0.015,o[1]*0.97-half*0.03+0.015]; face(P,n,[e[0],e[1],k(e[1]),k(e[0])]); };
+    const J=V.length-1; for(let i=0;i<M;i++) rim([i,J],[i+1,J]);
+    for(let j=1;j<J;j++){ rim([0,j],[0,j+1]); rim([M,j],[M,j+1]); }
+  };
   for(let cz=0;cz<H;cz++)for(let cx=0;cx<W;cx++){
     const x0=-half+cx*CELL, z0=-half+cz*CELL, z1=z0+CELL, k=cz*W+cx;
     const T=tiles.get(k);
@@ -762,19 +799,16 @@ function ceilingGeometry(SZ,openings,tiles){
         face([[A[0],0,A[1]],[B[0],0,B[1]],[B[0],U,B[1]],[A[0],U,A[1]]],n,[s[0],s[1],s[1],s[0]]);
       }
       if(!t.hang&&!t.slip) continue;
-      /* the tile that belongs there: out of true in its frame, or still resting on one side of it */
-      const ca=Math.cos(t.hang||t.rot), sa=Math.sin(t.hang||t.rot), L=b-a, TH=0.018, c=x+0.5, d=z+0.5;
-      const at=t.slip? (s,q,up)=>{ const h=t.slip, X=(s-0.5)*L, Z=(q-0.5)*L;
+      const L=b-a, c=x+0.5, d=z+0.5;
+      if(t.hang){ soaked(t,x,z,L); continue; }
+      /* the tile that belongs there, out of true in its frame */
+      const ca=Math.cos(t.rot), sa=Math.sin(t.rot), TH=0.018;
+      const at=(s,q,up)=>{ const h=t.slip, X=(s-0.5)*L, Z=(q-0.5)*L;
         return [c+t.dx+X*ca-Z*sa,0.004+up+(h[0]*(1-s)+h[1]*s)*(1-q)+(h[3]*(1-s)+h[2]*s)*q,d+t.dz+X*sa+Z*ca];
-      } : (s,q,up)=>{                                      // s across, q out from the hinge, up through the board
-        const X=-L/2+q*L*ca+up*sa, Y=-q*L*sa+up*ca+0.004, Zz=(s-0.5)*L*0.99;
-        const [px,pz]=t.turn===0? [X,Zz] : t.turn===1? [-X,Zz] : t.turn===2? [Zz,X] : [Zz,-X];
-        return [c+px,Y,d+pz];
       };
       const uvAt=(s,q)=>[x+0.05+0.9*s,z+0.05+0.9*q];
       const C4=[[0,0],[1,0],[1,1],[0,1]], lo=C4.map(p=>at(...p,0)), hi=C4.map(p=>at(...p,TH)), U4=C4.map(p=>uvAt(...p));
-      let dn=[lo[0][0]-hi[0][0],lo[0][1]-hi[0][1],lo[0][2]-hi[0][2]].map(v=>v/TH);
-      if(t.slip){ const gx=at(1,0.5,0)[1]-at(0,0.5,0)[1], gz=at(0.5,1,0)[1]-at(0.5,0,0)[1], l=Math.hypot(gx,1,gz); dn=[(gx*ca-gz*sa)/l,-1/l,(gx*sa+gz*ca)/l]; }
+      const gx=at(1,0.5,0)[1]-at(0,0.5,0)[1], gz=at(0.5,1,0)[1]-at(0.5,0,0)[1], gl=Math.hypot(gx,1,gz), dn=[(gx*ca-gz*sa)/gl,-1/gl,(gx*sa+gz*ca)/gl];
       face(lo,dn,U4); face(hi,dn.map(v=>-v),U4);
       const mid=at(0.5,0.5,TH/2);
       for(let e=0;e<4;e++){
@@ -994,6 +1028,11 @@ function planTiles(slots){
   const r=placeRng(0x51f3a7);
   const slip=()=>{
     const h=[0,0,0,0], c=r(0,4)|0, k=r();
+    /* one in three is far enough out to be noticed in passing */
+    if(r()<0.34){
+      if(k<0.5){ h[c]=-r(0.065,0.105); h[(c+1)&3]=h[(c+3)&3]=-r(0.004,0.02); return {slip:h,rot:r(-0.035,0.035),dx:r(-0.03,0.03),dz:r(-0.03,0.03)}; }
+      const s=r(0.055,0.095)*(r()<0.5?-1:1), o=r(-0.03,0.03); return {slip:h,rot:r(-0.05,0.05),dx:k<0.75?s:o,dz:k<0.75?o:s};
+    }
     if(k<0.42){ h[c]=-r(0.028,0.055); h[(c+1)&3]=h[(c+3)&3]=-0.004; return {slip:h,rot:r(-0.025,0.025),dx:r(-0.03,0.03),dz:r(-0.03,0.03)}; }
     if(k<0.76) return {slip:h,rot:r(0.03,0.075)*(r()<0.5?-1:1),dx:r(-0.05,0.05),dz:r(-0.05,0.05)};
     h[c]=h[(c+1)&3]=r(0.055,0.12); return {slip:h,rot:r(-0.02,0.02),dx:r(-0.01,0.01),dz:r(-0.01,0.01)};
@@ -1005,7 +1044,7 @@ function planTiles(slots){
     if(a[i]) return false;
     a[i]=slip(); out.slipped.push({x:(gx+0.5)-W*2,z:(gz+0.5)-H*2}); return true;
   };
-  for(let t=0,n=0;t<1600&&n<SLIPPED;t++){
+  for(let t=0,n=0;t<9000&&n<SLIPPED;t++){
     r.at(t,0);
     const gx=r(4,W*4-4)|0, gz=r(4,H*4-4)|0;
     if(r()<0.6&&slots.every(l=>Math.hypot(l.p.x+W*2-gx-0.5,l.p.z+H*2-gz-0.5)>4.5)) continue;       // the lamps are what people went up there for
@@ -1016,7 +1055,7 @@ function planTiles(slots){
   return _tiles=out;
 }
 let _tiles=null;
-const SLIPPED=120;                            // places, over some 9000 tiles
+const SLIPPED=240;                            // places, over some 9000 tiles
 function bakeHistory(tiles){
   const D=histTex.image.data, N=SHADE_N, M=CELL/N, n2=SHADE_W*SHADE_H;
   const R=new Float32Array(n2), G=new Float32Array(n2), B=new Float32Array(n2);
@@ -1628,29 +1667,56 @@ export function strewLitter(keep){
     laid.push([x,z,R]); fan(dust,P,[0,1,0],C.map(([a,b])=>[W4[0]+0.5+(a+1)/2*(W4[2]-1),W4[1]+0.5+(b+1)/2*(W4[3]-1)]));
   };
 
-  /* a metre of board breaks across its middle, and again, until no piece is
-     longer than a forearm. The factory edges stay straight */
-  const shatter=()=>{
-    const E=0.465; let all=[[[-E,-E,0,0],[E,-E,0,0],[E,E,0,0],[-E,E,0,0]]];
-    const span=O=>{ let m=0,v=null; for(const a of O)for(const b of O){ const d=Math.hypot(a[0]-b[0],a[1]-b[1]); if(d>m){ m=d; v=[(b[0]-a[0])/d,(b[1]-a[1])/d]; } } return {m,v}; };
-    for(let g=0;g<12;g++){
-      all.sort((a,b)=>span(b).m-span(a).m); const O=all[0], S=span(O); if(S.m<0.46) break;
-      const mx=O.reduce((q,o)=>q+o[0],0)/O.length+r(-0.08,0.08), mz=O.reduce((q,o)=>q+o[1],0)/O.length+r(-0.08,0.08), a=Math.atan2(S.v[1],S.v[0])+r(-0.6,0.6), nx=Math.cos(a), nz=Math.sin(a);
-      const parts=[[],[]], side=o=>(o[0]-mx)*nx+(o[1]-mz)*nz;
-      O.forEach((A,i)=>{ const B=O[(i+1)%O.length], p=side(A), q=side(B), h=p>=0?0:1; parts[h].push(A);
-        if(p*q<0){ const f=p/(p-q), X=[A[0]+(B[0]-A[0])*f,A[1]+(B[1]-A[1])*f]; parts[h].push([...X,1,0]); parts[1-h].push([...X,A[2],A[3]]); } });
-      if(parts.some(p=>p.length<3)) break;
-      all.splice(0,1,...parts);
+  /* the outline of a fragment: a few corners, no two sides alike, and between
+     them a break that wanders; now and then one side is the factory's */
+  const shard=(R,fine)=>{
+    const n=4+(r()*3|0), a0=r(0,6.283), sq=r(0.58,0.88), C=[], O=[], mill=r()<0.35? 0:-1;
+    for(let i=0;i<n;i++){ const a=a0+(i+r(-0.32,0.32))/n*6.283, d=R*(i? r(0.62,1):1); C.push([Math.cos(a)*d,Math.sin(a)*d*sq]); }
+    C.forEach((A,i)=>{ const B=C[(i+1)%n], l=Math.hypot(B[0]-A[0],B[1]-A[1]), m=fine&&i!==mill? Math.max(1,Math.round(l/0.06)):1;
+      for(let k=0;k<m;k++){ const f=k? (k+r(-0.3,0.3))/m:0, w=k? r(-0.10,0.10)*l/m+r(-0.006,0.006):0; O.push([A[0]+(B[0]-A[0])*f-(B[1]-A[1])/l*w,A[1]+(B[1]-A[1])*f+(B[0]-A[0])/l*w,i===mill?0:r(0.002,0.012)]); } });
+    return O;
+  };
+  const area=O=>Math.abs(O.reduce((q,A,i)=>{ const B=O[(i+1)%O.length]; return q+A[0]*B[1]-A[1]*B[0]; },0))/2;
+  /* one fragment as a slab lying at the slope (gx,gz) on its lowest corner,
+     its broken sides paler than its skin, with the dark that is under it */
+  const slab=(O,x,z,R,skin,TH,gx,gz)=>{
+    const sl=O.map(o=>o[0]*gx+o[1]*gz), base=0.002-Math.min(...sl), px=Math.min(250,skin[2]*0.5/R), o0=win(skin,2*R*px), n=O.length;
+    const uv=(a,b)=>[clamp(o0[0]+(a+R)*px,skin[0],skin[0]+skin[2]),clamp(o0[1]+(b+R)*px,skin[1],skin[1]+skin[3])];
+    const at=(a,b,h)=>[x+a,base+a*gx+b*gz+h,z+b], l=Math.hypot(gx,1,gz), nn=[-gx/l,1/l,-gz/l], mid=at(0,0,TH), Z=LITTER.shade, u=Z[0]+Z[2]/2;
+    for(let i=0;i<n;i++){
+      const A=O[i], B=O[(i+1)%n], out=(o,w)=>{ const h=Math.hypot(o[0],o[1])||1; return [o[0]*(1+w/h),o[1]*(1+w/h)]; }, a=out(A,A[2]), b=out(B,B[2]);
+      fan(solid,[mid,at(A[0],A[1],TH),at(B[0],B[1],TH)],nn,[uv(0,0),uv(A[0],A[1]),uv(B[0],B[1])]);
+      const m=low([a[0]+b[0],0,a[1]+b[1]]), e=win(LITTER.core,26), L=Math.min(26,Math.hypot(B[0]-A[0],B[1]-A[1])*250);
+      fan(solid,[at(A[0],A[1],TH),at(B[0],B[1],TH),at(b[0],b[1],0),at(a[0],a[1],0)],m,[[e[0],e[1]],[e[0]+L,e[1]],[e[0]+L,e[1]+5],[e[0],e[1]+5]]);
+      const w=0.018+0.6*Math.max(sl[i],sl[(i+1)%n])+0.4*base, a2=out(A,A[2]+w), b2=out(B,B[2]+w), g=o=>[x+o[0],0.0032,z+o[1]], D=[u,Z[1]+1], F=[u,Z[1]+Z[3]+5];
+      fan(shade,[g(a),g(b),g(b2),g(a2)],[0,1,0],[D,D,F,F]); fan(shade,[g([0,0]),g(a),g(b)],[0,1,0],[D,D,D]);
     }
-    return all.map(O=>{
-      const cx=O.reduce((q,o)=>q+o[0],0)/O.length, cz=O.reduce((q,o)=>q+o[1],0)/O.length, out=[];
-      O.forEach((A,i)=>{ const B=O[(i+1)%O.length], l=Math.hypot(B[0]-A[0],B[1]-A[1]), n=A[2]? Math.max(1,Math.round(l/0.10)):1;
-        for(let k=0;k<n;k++){ const f=k/n, w=k? r(-0.02,0.02):0; out.push([A[0]+(B[0]-A[0])*f-(B[1]-A[1])/l*w-cx,A[1]+(B[1]-A[1])*f+(B[0]-A[0])/l*w-cz,A[2],r(0.003,0.011)]); } });
-      return {O:out,cx,cz,R:Math.max(...out.map(o=>Math.hypot(o[0],o[1])))};
-    });
+  };
+  /* what is left of a tile that came down: most of it has rotted into the carpet
+     or gone. Two fragments off to one side of the hole, the second lying up
+     against the first, what broke off them beside them, and crumbs trailing one
+     way; all of it inside the metre it fell from */
+  const SKINS=[LITTER.soaked,LITTER.mould,LITTER.wet,LITTER.face,LITTER.core];
+  const heap=t=>{
+    const a=r(0,6.283), d=r(0.05,0.20), go=a+r(-0.9,0.9), set=[], bag=SKINS.slice(); for(let i=4;i>0;i--){ const j=r(0,i+1)|0, k=bag[i]; bag[i]=bag[j]; bag[j]=k; }
+    const X=t.x+Math.cos(a)*d, Z=t.z+Math.sin(a)*d, inside=(x,z,R)=>Math.max(Math.abs(x-t.x),Math.abs(z-t.z))+R*0.85<0.55;
+    let left=r(0.115,0.155)*(1-0.3*lane(X,Z)), i=0;
+    for(let g=0;g<90&&i<8&&left>0.006;g++){
+      const R=i===0? r(0.15,0.18) : i===1? r(0.13,0.16) : r(0.06,0.11), O=shard(R,true), on=i? set[i===1?0:r(0,set.length)|0] : null, b=r(0,6.283);
+      const x=on? on.x+Math.cos(b)*(on.R*0.72+R*0.55) : X, z=on? on.z+Math.sin(b)*(on.R*0.72+R*0.55) : Z;
+      if(!free(x,z,R)||!inside(x,z,R)){ if(!on) return; continue; }
+      if(set.some(s=>s!==on&&Math.hypot(s.x-x,s.z-z)<(s.R+R)*0.7)) continue;
+      const s=on&&(i===1||r()<0.4)? -r(0.20,0.34) : r(0.03,0.11);
+      slab(O,x,z,R,bag[i%5],r(0.015,0.021),Math.cos(b)*s,Math.sin(b)*s); set.push({x,z,R}); left-=area(O); i++;
+    }
+    for(let k=0,n=r(3,7)|0;k<n;k++){ const s=set[r(0,set.length)|0], q=r(0.012,0.034), b=r()<0.65? go+r(-0.7,0.7):r(0,6.283), e=s.R*r(0.85,1.15)+q+0.10*r()*r(), x=s.x+Math.cos(b)*e, z=s.z+Math.sin(b)*e;
+      if(free(x,z,q)&&inside(x,z,q)) slab(shard(q,false),x,z,q,bag[r(0,5)|0],q*r(0.35,0.6),r(-0.25,0.25),r(-0.25,0.25)); }
+    for(let k=0,n=r(12,24)|0;k<n;k++){ const e=0.08+0.42*Math.pow(r(),1.6), w=(0.05+0.35*e)*bell(), x=X+Math.cos(go)*e-Math.sin(go)*w, z=Z+Math.sin(go)*e+Math.cos(go)*w;
+      if(inside(x,z,0)) crumb(x,z,r(0.004,0.009)+0.010*Math.pow(r(),4),bag[r(0,5)|0]); }
+    powder(X+Math.cos(go)*0.13,Z+Math.sin(go)*0.13,go,r(0.5,0.7),r(0.3,0.44),LITTER.dust);
   };
   const chip=(q)=>{ const n=5+(r()<0.5?1:0), O=[], a0=r(0,6.28); for(let i=0;i<n;i++){ const a=a0+(i+r(-0.3,0.3))/n*6.283, d=q*r(0.6,1.1); O.push([Math.cos(a)*d,Math.sin(a)*d*0.8,1,r(0.002,0.007)]); } return O; };
-  let K=0; const down=[];
+  let K=0;
   const lay=(O,x,z,R,rot,wet,th)=>{ if(!free(x,z,R)||r()<lane(x,z)*0.9) return false; board(O,x,z,rot,K++,wet,th); return true; };
   const spill=(x,z,n,far)=>{ for(let i=0;i<n;i++){ const a=r(0,6.283), d=far*Math.abs(bell())*1.5; crumb(x+Math.cos(a)*d,z+Math.sin(a)*d,r(0.006,0.013)+0.020*Math.pow(r(),4),r()<0.6? LITTER.core:LITTER.face); } };
 
@@ -1666,28 +1732,15 @@ export function strewLitter(keep){
   for(const t of _tiles.list){
     if(t.sag) continue;
     r.at(t.x,t.z);
-    const wet=r()<0.8;
-    if(t.hang){ spill(t.x,t.z,16,0.55); for(let i=0,n=r(1,5)|0;i<n;i++){ const q=r(0.025,0.07); lay(chip(q),t.x+bell()*0.6,t.z+bell()*0.6,q*1.1,0,wet); } }
-    else {
-      for(const p of shatter()){
-        if(r()<0.18) continue;
-        for(let g=0;g<5;g++){ const a=r(0,6.283), d=0.10+0.42*r()*r()+g*0.05, x=t.x+p.cx*1.12+Math.cos(a)*d, z=t.z+p.cz*1.12+Math.sin(a)*d;
-          if(down.some(q=>Math.hypot(q[0]-x,q[1]-z)<(q[2]+p.R)*0.62)) continue;
-          if(lay(p.O,x,z,p.R,r(-0.8,0.8),wet)) down.push([x,z,p.R]); break; }
-      }
-      for(let i=0,n=r(4,9)|0;i<n;i++){ const q=r(0.02,0.055), a=r(0,6.283), d=0.25+0.9*Math.abs(bell()); lay(chip(q),t.x+Math.cos(a)*d,t.z+Math.sin(a)*d,q*1.1,0,wet); }
-      spill(t.x,t.z,46,0.95);
-      if(r()<0.2) steel(t.x+r(-0.7,0.7),t.z+r(-0.7,0.7),r(0,6.28),r(0.35,0.75));
-    }
-    const w=t.hang? r(1.1,1.5):r(1.9,2.6); powder(t.x+r(-0.15,0.15),t.z+r(-0.15,0.15),r(0,6.28),w,w*r(0.8,1),LITTER.dust[r(0,3)|0]);
+    if(t.hang){ for(let i=0,n=r(0,3)|0;i<n;i++) crumb(t.x+bell()*0.4,t.z+bell()*0.4,r(0.006,0.013),LITTER.soaked); continue; }
+    heap(t);
+    if(r()<0.10) steel(t.x+r(-0.2,0.2),t.z+r(-0.2,0.2),r(0,6.28),r(0.25,0.42));
     /* and what was kicked out of the way ended up along the nearest wall */
-    if(!t.hang) for(const[dx,dz]of[[1,0],[-1,0],[0,1],[0,-1]]) for(let d=1;d<=4;d+=0.5) if(wallAt(t.x+dx*d,t.z+dz*d)){
+    for(const[dx,dz]of[[1,0],[-1,0],[0,1],[0,-1]]) for(let d=1;d<=4;d+=0.5) if(wallAt(t.x+dx*d,t.z+dz*d)){
       const e=dx? (Math.floor((t.x+dx*d)/CELL+W/2)+(dx>0?0:1)-W/2)*CELL : (Math.floor((t.z+dz*d)/CELL+H/2)+(dz>0?0:1)-H/2)*CELL;
-      if(r()<0.6) foot(dx?e:t.x+r(-0.5,0.5),dx?t.z+r(-0.5,0.5):e,-dx,-dz,r(0.9,1.8),0.8); break; }
+      if(r()<0.3) foot(dx?e:t.x+r(-0.5,0.5),dx?t.z+r(-0.5,0.5):e,-dx,-dz,r(0.9,1.8),0.8); break; }
   }
-  for(const t of _tiles.slipped) if(r.at(t.x,t.z)<0.6){
-    spill(t.x,t.z,r(8,18),0.4); for(let i=0,n=r(1,4)|0;i<n;i++){ const q=r(0.018,0.045); lay(chip(q),t.x+bell()*0.5,t.z+bell()*0.5,q*1.1,0,false); }
-  }
+  for(const t of _tiles.slipped) if(r.at(t.x,t.z)<0.3) spill(t.x,t.z,r(3,9),0.3);
   /* the walls that shed: under a leak, under the worst mold, and in a corner or two */
   for(const m of wallDecals){
     if(m.rotation.x!==0) continue;
