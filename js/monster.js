@@ -844,8 +844,9 @@ function lampAt(eye,x,z){
    see down. It keeps rock between itself and your eye, waits only where it is
    hidden, and now and then crosses an opening at the dark end of what you are
    looking at. Noticed, it is already going: on behind the next thing, thinning
-   as it goes. It is never put anywhere: the lamps have failed along the whole
-   way it came, so they are down before there is anything to see. */
+   as it goes; and once that sighting is over and nobody could see it, it is a
+   long way off with the walk back to make. Otherwise the lamps have failed along
+   the whole way it came, so they are down before there is anything to see. */
 /* one row per objective cleared: seconds between crossings, metres it lets
    itself be seen at, cells it will cross in view, seconds it lingers once
    noticed, seconds to fade, how solid it is by cover and in the open, and its
@@ -858,10 +859,10 @@ const NERVE=[
   {gap:[4,10],  near:16.5, far:29, run:3, linger:1.30, fade:2.4, by:1.00, open:0.28, pace:7.0}];
 const nerve=()=>NERVE[Math.min(NERVE.length-1,monster.escalation)];
 /** The per-objective numbers, and where it is up to: read by the tests. */
-export const stalk={after:false, mode:"trail", next:20, think:0, wait:0, noticed:0, spot:0, view:false, run:null, going:false, hid:0, solid:1, rows:NERVE};
+export const stalk={after:false, mode:"trail", next:20, think:0, wait:0, noticed:0, spot:0, view:false, met:false, dark:0, ease:0, run:null, going:false, hid:0, solid:1, rows:NERVE};
 function resetStalk(){
   const s=stalk, g=nerve().gap;
-  s.after=false; s.mode="trail"; s.next=rand(g[0],g[1])*0.6; s.think=s.wait=s.noticed=s.spot=s.hid=0; s.going=s.view=false; s.solid=0; s.run=null;
+  s.after=false; s.mode="trail"; s.next=rand(g[0],g[1])*0.6; s.think=s.wait=s.noticed=s.spot=s.hid=s.dark=0; s.going=s.view=s.met=false; s.solid=0; s.run=null;
 }
 /** All of it there at once, for the scripted shots and the kill. */
 export function monsterWhole(){
@@ -964,6 +965,9 @@ function followPlayer(m,dt,d,eye,shown,seen){
   const s=stalk, r=nerve();
   s.next-=dt; s.think-=dt;
   s.view=shown; s.spot=seen? s.spot+dt : 0;
+  if(s.spot>=NOTICE_T) s.met=true;
+  s.dark= s.met&&hiddenFrom(eye,m.pos.x,m.pos.z)? s.dark+dt : 0;
+  if(s.dark>DARK_T&&leave(m,eye)) return r.pace;
   if(m.knockMove) return 2;
   const bare=witness(eye,m.pos.x,m.pos.z,true)>0;            // would be seen, if they turned
   if(s.mode==="cross"){
@@ -997,6 +1001,15 @@ function followPlayer(m,dt,d,eye,shown,seen){
   if(s.next<=0) return r.pace;
   return d>r.near? (d>r.far? r.pace:4.4) : 3.4;                 // unseen, it keeps up with a walk
 }
+/* the sighting is over and nobody could see it go: it has the walk back to make */
+function leave(m,eye){
+  const s=stalk, r=nerve();
+  if(!away(m,eye)) return false;
+  m.mesh.userData.body.material.opacity=1; watch.sink=0;      // it thins through its wires, not as the watcher does
+  s.mode="trail"; s.next=Math.max(s.next,rand(r.gap[0],r.gap[1])*0.5); s.think=s.wait=s.dark=s.noticed=0; s.met=s.going=false;
+  s.solid=0; s.ease=SINK_T; m.ease=true;
+  return true;
+}
 /* how much of it is there to be seen. Out of sight that is settled at once; in
    sight it only ever changes as a gradient. The dark it stands in is not
    touched: the lamps and the aura are at full strength round nothing at all. */
@@ -1012,7 +1025,7 @@ function thinBody(m,dt,d,eye,shown,seen){
       if(seen&&off<0.45&&s.solid>0.1) s.noticed+=dt;
       if(s.noticed>r.linger+NOTICE_T) s.going=true;
     } else if((s.hid+=dt)>0.8){ s.going=false; s.noticed=0; }
-    const to=s.going? 0 : cover*(1-sstep(0.1,0.26,lamp));
+    const to=s.going||s.ease>0? 0 : cover*(1-sstep(0.1,0.26,lamp));
     const unseen=!shown&&s.hid>0.15 && (Math.abs(to-s.solid)<0.05||!witness(eye,m.pos.x,m.pos.z,false,FINE));
     s.solid= unseen? to : s.solid>to? Math.max(to,s.solid-dt/r.fade) : Math.min(to,s.solid+dt*0.4);
   }
@@ -1635,7 +1648,8 @@ export function updateMonster(dt){
   if(sees) m.lastSeen=STATE.pos.clone();
   /* it stalks until it has you, and again once it has lost you */
   const st=stalk;
-  if(m.state==="wander") st.after=false; else if(m.state==="alert"||m.state==="chase"||m.rush) st.after=true;
+  if(m.state==="wander") st.after=false; else if(m.state==="alert"||m.state==="chase"||m.rush){ st.after=true; st.met=false; }
+  m.ease=(st.ease=Math.max(0,st.ease-dt))>0;
   const eye=playerEye();
   if(m.state==="wander") changeManner(m,dt,eye,sees); else manner.dark=0;
   const watching=m.manner==="watch", free=!st.after, shown=free && !watching && witness(eye,m.pos.x,m.pos.z)>0;
