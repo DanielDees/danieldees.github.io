@@ -60,7 +60,8 @@ export const monster={
   rush:false,           // hunt at full chase speed (final-objective sprint)
   lurk:false,           // stalking, not after you: the lamps follow it by degrees (lights.js)
   kept:false,           // …and at a corner it leans out of: the lamps it stands against hold steady
-  manner:"watch",       // how it stalks: "watch" | "follow", rolled in monster.js
+  manner:"watch",       // "watch": it only ever watches · "follow": it also comes for you from its corner when you are in reach and not looking (monster.js)
+  come:0,               // seconds it may still chase blind, coming out from behind that corner
   pin:null,             // set to either, every roll comes up that way (tests, the console)
   holdAt30:false,       // breaker cinematic: arm the 30m freeze ring
   held:false,           // frozen by the cinematic until control returns
