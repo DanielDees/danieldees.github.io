@@ -4,7 +4,7 @@ import { W, H, CELL, WALL_H as WALL_H0, cellToWorld, randomOpenCell, isWall, los
 import { makeCanvas, texFor, blurFill, texWall, scaleBoxUV, makeCrackTexture, envMetal, makeSpillTexture, texGalv } from "./textures.js";
 import { STATE } from "./state.js";
 import { scene, renderer, wallMeshes, removeDecalsOnWall, mergeWallMeshes, mergeDecals, freezeStaticScene,
-         markShared, mergeStatic, fogCullShowAll } from "./scene.js";
+         markShared, mergeStatic, fogCullShowAll, strewLitter } from "./scene.js";
 
 /* which floors this file's maps belong to (see makeCanvas): the pickups and
    the breaker are level 0's; the elevator's steel is also THE END's wreck */
@@ -1957,6 +1957,7 @@ export function placeProps(){
   /* the elevator carve is done — collapse the surviving wall boxes into one
      mesh, then freeze every static object so it stops paying per-frame matrix
      cost (entities are added after this returns) */
+  strewLitter([{...spawnW,r:1.5},...interactables.map(i=>({x:i.mesh.position.x,z:i.mesh.position.z,r:i.kind==="exit"? 2.2:1.3}))]);
   mergeDecals();
   mergeWallMeshes();
   freezeStaticScene();
