@@ -2,7 +2,7 @@
 import { clamp } from "./utils.js";
 import { STATE, KEYS, TOUCH } from "./state.js";
 import { renderer } from "./scene.js";
-import { ui, setPaused, toggleSound } from "./ui.js";
+import { ui, openPause, toggleSound, lockPointer, lockLanded, lockErrored, isRunning } from "./ui.js";
 import { tryInteract } from "./interact.js";
 import { debugSkipToElevator, debugSkipToTheEnd, debugWarpToTerminal, debugWarpToNest } from "./lifecycle.js";
 import { toggleLantern } from "./lantern.js";
@@ -21,6 +21,7 @@ addEventListener("keydown",e=>{
   if(STATE.playing && !STATE.dead && !STATE.won &&
      (e.code==="ControlLeft"||e.code==="ControlRight"||e.ctrlKey)) e.preventDefault();
   if(!STATE.playing||STATE.dead||STATE.won) return;
+  if(e.code==="Escape"&&isRunning()) openPause();   // with a lock held the browser keeps this key to itself
   if(e.code==="KeyO") toggleSound();
   if(e.code==="KeyE") tryInteract();
   if(e.code==="KeyF"&&!e.repeat) toggleLantern();
@@ -66,9 +67,11 @@ document.addEventListener("pointerlockchange",()=>{
   if(!locked) clearKeys();      // releasing the mouse can also eat a keyup
   if(!locked && STATE.playing && !STATE.dead && !STATE.won &&
      ui.how.classList.contains("hide") && ui.pause.classList.contains("hide") &&
-     ui.sound.classList.contains("hide")){
-    setPaused(true); ui.pause.classList.remove("hide");
-  }
+     ui.sound.classList.contains("hide")) openPause();
+  if(locked) lockLanded();
 });
+/* browsers whose request returns no promise report a refusal only here */
+document.addEventListener("pointerlockerror",lockErrored);
+renderer.domElement.addEventListener("click",()=>{ if(isRunning()&&!document.pointerLockElement) lockPointer(); });
 /* keep Space as jump only: never let it re-trigger a focused button */
 document.addEventListener("click",e=>{ if(e.target.tagName==="BUTTON") e.target.blur(); },true);
