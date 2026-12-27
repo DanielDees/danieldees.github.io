@@ -302,37 +302,49 @@ export const texCarpet = makeCanvas(512,512,(g,w,h)=>{
 /* ---- the pile ----
    Why the upgraded carpet read as sealed concrete: a sharper colour map and
    a damp SHEEN is exactly what a smooth, sealed floor is — and carpet has no
-   sheen at all; it has DEPTH, a field of tuft tips catching light over dark
-   gaps between them. This is that field: a 0.5m tile (512 px/m) of tufts
-   that the floor shader (scene.js) both multiplies into the colour and uses
-   as its bump map, at its own fine repeat over the original carpet. It
-   carries no colour and no feature, and past a few metres the mip chain
-   averages it to its mean, which the shader divides back out — so from
-   across a room the floor is exactly the original. */
-export const texCarpetPile = makeCanvas(256,256,(g,w,h)=>{
-  g.fillStyle="#3c3c3c";g.fillRect(0,0,w,h);
-  for(let i=0;i<7200;i++){
-    const x=Math.random()*w, y=Math.random()*h, r=1.3+Math.random()*1.9;
-    const v=150+Math.random()*90|0;
-    for(const ox of[-w,0,w])for(const oy of[-h,0,h]){
-      const X=x+ox, Y=y+oy;
-      if(X<-r||X>w+r||Y<-r||Y>h+r) continue;
-      const gr=g.createRadialGradient(X,Y,0,X,Y,r);
-      gr.addColorStop(0,`rgba(${v},${v},${v},0.9)`);gr.addColorStop(1,`rgba(${v},${v},${v},0)`);
-      g.fillStyle=gr;g.beginPath();g.arc(X,Y,r,0,7);g.fill();
+   sheen at all; it has DEPTH. Round tufts did not give it any: a scatter of
+   dots is sand. This is yarn: a 0.5m tile of short fibres lying over one
+   another, each rising from its root to its tip, matted a little this way and
+   that. It is data and holds no colour: height in R, its slope in G and B, so
+   one read gives the floor shader (scene.js) tone, relief and the way in
+   between the fibres. Past a few metres the mip chain averages height to its
+   mean and slope to none, and the floor is exactly the original. */
+export const texCarpetPile = makeCanvas(LOW_TEX?256:512,LOW_TEX?256:512,(g,N)=>{
+  const F=pileField(N), im=g.createImageData(N,N), d=im.data, s=N/512*300;
+  for(let y=0,k=0;y<N;y++)for(let x=0;x<N;x++,k++){
+    const o=k*4, r=y*N;
+    d[o]=F[k]*255;
+    d[o+1]=128+(F[r+((x+1)&(N-1))]-F[r+((x-1)&(N-1))])*s;
+    d[o+2]=128+(F[((y+1)&(N-1))*N+x]-F[((y-1)&(N-1))*N+x])*s;
+    d[o+3]=255;
+  }
+  g.putImageData(im,0,0);
+});
+let pileMean=0;
+function pileField(N){
+  const F=new Float32Array(N*N).fill(0.24), K=N/512, C=9, G=110, L=[];
+  let s=4177, t=0; const r=()=>{ s=(Math.imul(s,1103515245)+12345)&0x7fffffff; return ((s>>>8)&0x3fffff)/0x400000; };
+  for(let i=0;i<C*C;i++) L.push(r()-0.5);
+  /* which way the yarn lies, wandering over 5cm */
+  const lie=(x,y)=>{ const a=x*C/N, b=y*C/N, i=a|0, j=b|0, f=a-i, h=b-j, q=(u,v)=>L[(v%C)*C+u%C];
+    return (q(i,j)*(1-f)+q(i+1,j)*f)*(1-h)+(q(i,j+1)*(1-f)+q(i+1,j+1)*f)*h; };
+  /* dealt out one to a square: scattered freely, the thin spots come back every half metre */
+  for(let n=0;n<G*G;n++){
+    const x=(n%G+r())*N/G, y=((n/G|0)+r())*N/G, a=0.7+2.6*lie(x,y)+1.5*(r()-0.5);
+    const len=(7+7*r())*K, cx=Math.cos(a), cy=Math.sin(a), tip=0.50+0.50*r(), w=(1.1+0.9*r())*Math.max(K,0.7);
+    for(let q=0;q<=len;q+=1){
+      const X=x+cx*q, Y=y+cy*q, e=q/len, h=tip*(0.40+0.60*e);
+      for(let v=Math.ceil(Y-w-0.5);v<=Y+w+0.5;v++)for(let u=Math.ceil(X-w-0.5);u<=X+w+0.5;u++){
+        const c=1-Math.sqrt((u-X)*(u-X)+(v-Y)*(v-Y))/(w+0.5); if(c<=0) continue;
+        const k=(v&(N-1))*N+(u&(N-1)), z=h*Math.min(1,c*1.7); if(z>F[k]) F[k]=z;
+      }
     }
   }
-});
-{ let pileMean=-1;
-  lazyValue(texCarpetPile,"mean",()=>{
-    if(pileMean<0){
-      const c=texCarpetPile.image, d=c.getContext("2d").getImageData(0,0,c.width,c.height).data;
-      let t=0; for(let i=0;i<d.length;i+=4) t+=d[i];
-      pileMean=t/(d.length/4)/255;
-    }
-    return pileMean;
-  });
+  for(const v of F) t+=v;
+  pileMean=t/F.length;
+  return F;
 }
+lazyValue(texCarpetPile,"mean",()=>pileMean);
 /* ---- the suspended ceiling ----
    1024² over a 4m repeat: 256 px/m, one metre per tile, sixteen tiles a
    canvas. It was a 256² at 64 px/m holding a flat cream fill, a 3px grey grid
