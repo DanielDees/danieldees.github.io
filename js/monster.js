@@ -1038,9 +1038,10 @@ function thinBody(m,dt,d,eye,shown,seen){
    It never comes for you: seeing you, hearing you and the pulse only tell it
    where to watch from next. It keeps a corner between itself and YOUR EYE, and
    what shows past it is part of a shape at the dark end of somewhere. Look at it
-   and it goes back behind that corner on its own feet, letting go of its outline
-   as it goes; with no corner to take, or you going at it, it thins to nothing
-   while it gives ground. Nothing about it is ever cut: it changes places only
+   and it is back behind that corner in a step, and it gives the corner up before
+   you can be anywhere the corner would not cover it. Away from any corner it is
+   only ever a long way off, thinning to nothing as it gives ground, and the
+   nearer you are the less of it there is. Nothing about it is ever cut: it changes places only
    when nobody could see it, or there is nothing left of it to see, and the lamps
    where it is going have sunk before any of it is past the edge. Every objective
    makes it bolder. */
@@ -1054,7 +1055,11 @@ const PAD=0.42;                        // rock this near its middle is in its wa
 const KEEP=20;                         // unseen and away from its corner, it lets you get no nearer than this
 const AWAY=[25,36];                    // where it goes when a sighting is over: out of reach of its own rumble
 const NOTICE_T=0.4;                    // in sight this long before it lets on: an eye takes that long to get to it
-const PRESS=10;                        // in sight and this near, there is no time to walk to a corner
+const PRESS=10;                        // its corner gone from behind it and nowhere to run: what is left of it goes by the metres inside this
+const SHY=[12,20];                     // away from any corner it is never there to be seen nearer than this: what is left of it goes by the metres left
+const DUCK_V=3.4;                      // back behind its corner with your eye on it: a flinch, not a walk
+const FLANK_T=0.9, FLANK_R=3;          // it leaves a corner before you can be where the corner no longer covers it
+const CLOSE_T=1.2;                     // …or where it stands, at the pace you are coming
 const COVER=8;                         // metres it will walk in view to one
 const AIR_T=0.7;                       // its dark goes after it, so nothing jumps when it does
 const LONE_T=60;                       // watching this long unseen, it may take up the other manner
@@ -1062,7 +1067,7 @@ const LONE_T=60;                       // watching this long unseen, it may take
    "peek" out past it · "back" going in again · "slip" to a corner close by ·
    "thin" caught in the open, going out where it is */
 export const watch={mode:"", unseen:0, spot:0, dark:0, next:8, wait:0, sink:0, had:false, lone:0, from:1, air:1, ear:99, speed:0,
-  cx:0, cz:0, wx:0, wz:0, t:1, far:0, seen:0, eyed:0, linger:0, gx:0, gz:0, hx:0, hz:0, tried:0, show:0, lit:0, wait0:0, out:true};
+  cx:0, cz:0, wx:0, wz:0, t:1, far:0, seen:0, eyed:0, linger:0, gx:0, gz:0, hx:0, hz:0, tried:0, show:0, lit:0, wait0:0, out:true, duck:false, open:true};
 /* a watcher is one step bolder than the floor is: on the first bottle's footing it was never in your part of the building */
 const bold=k=>clamp((monster.escalation+1)/4,0,1)*(k[1]-k[0])+k[0];
 /* at the first bottle → with everything done. B_SHOW stays clear of SEEN_SHARE, or a peek is looked at and never ends */
@@ -1157,6 +1162,23 @@ function pastCorner(eye,cx,cz,wx,wz,t,side){
   return _at;
 }
 const edge=show=>PEEK_R*(1-2*show);
+/* Will the corner still hide it from wherever you could be in a moment? From a ring
+   of places round (ex,ez) that you could walk to, either where it hides is out of
+   sight, or some depth behind the corner is: it has only to step there */
+const _ring={x:0,z:0};
+function coverHolds(ex,ez,ring,cx,cz,wx,wz,hx,hz){
+  for(let k=-1;k<8;k++){
+    let r=k<0? 0 : ring; const sx=Math.sin(k*Math.PI/4), sz=Math.cos(k*Math.PI/4);
+    while(r>1&&!sightLine(ex,ez,ex+sx*r,ez+sz*r)) r-=0.75;
+    if(k>=0&&r<=1) continue;
+    _ring.x=ex+sx*r; _ring.z=ez+sz*r;
+    if(hiddenFrom(_ring,hx,hz)) continue;
+    let room=false;
+    for(const t of DEPTHS){ const h=pastCorner(_ring,cx,cz,wx,wz,t,OUT); if(roomFor(h.x,h.z)&&hiddenFrom(_ring,h.x,h.z)){ room=true; break; } }
+    if(!room) return false;
+  }
+  return true;
+}
 function putAt(m,x,z){
   m.pos.x=x; m.pos.z=z; m.path=[]; m.repath=0; m.curSpeed=0; m.knockMove=null; m.knockT=Math.max(m.knockT,2);
   m.mesh.position.set(x,m.mesh.position.y,z);
@@ -1193,7 +1215,7 @@ function takePost(m,eye){
       const see=showAt(nx,ox,oz,true);
       if(see<least||see>SHOW[1]) continue;
       const s=rand(0,0.5)-Math.abs(see-aim)*0.05-Math.abs(off-0.35)*0.5;
-      if(s>bs){ bs=s; best={x,z,wx,wz,t,hx,hz}; }
+      if(s>bs&&coverHolds(nx.x,nx.z,FLANK_R+1,x,z,wx,wz,hx,hz)&&coverHolds(eye.x,eye.z,FLANK_R+1,x,z,wx,wz,hx,hz)){ bs=s; best={x,z,wx,wz,t,hx,hz}; }
     }
   }
   if(!best) return false;
@@ -1219,9 +1241,10 @@ function hide(m,eye,lo,hi){
 const away=(m,eye)=>hide(m,eye,AWAY[0],AWAY[1]);
 /* caught away from any corner: the nearest place this eye does not reach, if
    it is a few strides off and not past you */
-function slip(m,eye){
+function slip(m,eye,least=SHY[0]+4){
   const q=watch, a=worldToCell(m.pos.x,m.pos.z), d=Math.hypot(m.pos.x-eye.x,m.pos.z-eye.z); let best=null, bl=1e9;
-  if(d<PRESS) return false;
+  if(d<least) return false;
+  q.open=least>0;
   for(let y=-2;y<=2;y++) for(let x=-2;x<=2;x++){
     const cx=a.cx+x, cy=a.cy+y; if(isWall(cx,cy)) continue;
     const p=cellToWorld(cx,cy); if(Math.hypot(p.x-eye.x,p.z-eye.z)<d-2||!hiddenFrom(eye,p.x,p.z)) continue;
@@ -1242,8 +1265,9 @@ function wayLeft(m){
 }
 /* …or none: it goes out like something you only thought was there, walking off
    the straightest way that is away from you */
-function thin(m,eye){
+function thin(m,eye,open=true){
   const q=watch, a=worldToCell(m.pos.x,m.pos.z); let best=null, bd=Math.hypot(m.pos.x-eye.x,m.pos.z-eye.z)+2;
+  q.open=open;
   for(let y=-3;y<=3;y++) for(let x=-3;x<=3;x++){
     if(isWall(a.cx+x,a.cy+y)) continue;
     const p=cellToWorld(a.cx+x,a.cy+y), d=Math.hypot(p.x-eye.x,p.z-eye.z);
@@ -1267,7 +1291,7 @@ function beWatching(m,dt,d,knows){
   const q=watch, eye=playerEye(), n=glimpse(eye,m.pos.x,m.pos.z), body=m.mesh.userData.body.material.opacity;
   /* moved by a script while it stood at its corner: that corner is nothing to it */
   if((q.mode==="wait"||q.mode==="peek"||q.mode==="back")&&Math.hypot(q.cx-m.pos.x,q.cz-m.pos.z)>CELL) q.mode="";
-  q.sink=Math.max(0,q.sink-dt); q.speed=0;
+  q.sink=Math.max(0,q.sink-dt); q.speed=0; q.duck=false;
   q.dark=hiddenFrom(eye,m.pos.x,m.pos.z)? q.dark+dt : 0;
   q.unseen=n? 0 : q.unseen+dt;                       // a head turned away can turn back
   const inSight=n>0&&isSeen(eye,m.pos.x,m.pos.z,solidAt(body));
@@ -1275,8 +1299,8 @@ function beWatching(m,dt,d,knows){
   const seen=q.spot>=NOTICE_T;
   if(inSight){ q.had=true; q.lone=0; }
   else if(!n&&(q.lone+=dt)>LONE_T){ q.lone=0; rollManner(); }
-  /* noticed at its corner it draws back behind it; it is only pressed there once you are nearly on it */
-  if(seen&&q.mode!=="thin"&&d<(q.mode==="peek"||q.mode==="back"? NEAR_D : PRESS)) thin(m,eye);
+  /* noticed in the open it goes out; at its corner it has the corner to go behind */
+  if((seen||(n&&d<SHY[0]))&&(!q.mode||(q.mode==="slip"&&q.open))&&d<SHY[0]+4) thin(m,eye);
   if(q.mode==="thin"){
     q.speed=3.4; m.groanT=Math.max(m.groanT,1.2);
     if(body<=0&&q.air<=0) gone(m,eye);
@@ -1306,7 +1330,7 @@ function beWatching(m,dt,d,knows){
   if(q.mode==="slip"){
     q.wait-=dt; q.speed=3.4; m.groanT=Math.max(m.groanT,1.2);
     if(!m.path.length||q.wait<=0){
-      if(q.dark>DARK_T) gone(m,eye); else if(!q.dark&&!slip(m,eye)) thin(m,eye);
+      if(q.dark>DARK_T) gone(m,eye); else if(!q.dark&&!slip(m,eye,q.open? undefined : 0)) thin(m,eye,q.open);
     }
     return q.mode!=="";
   }
@@ -1315,21 +1339,24 @@ function beWatching(m,dt,d,knows){
   q.wait-=dt;
   const cd=Math.hypot(q.cx-eye.x,q.cz-eye.z);
   let h=pastCorner(eye,q.cx,q.cz,q.wx,q.wz,q.t,OUT);
-  /* you have walked round and its shadow has swung into the wall: unseen, it finds the depth that still has room */
-  if(q.mode==="wait"&&!roomFor(h.x,h.z)) for(const t of DEPTHS){
+  /* you have walked round and its shadow has swung into the wall: it finds the depth that still has room */
+  if(!roomFor(h.x,h.z)) for(const t of DEPTHS){
     h=pastCorner(eye,q.cx,q.cz,q.wx,q.wz,t,OUT);
     if(roomFor(h.x,h.z)&&hiddenFrom(eye,h.x,h.z)){ q.t=t; break; }
   }
   q.hx=h.x; q.hz=h.z;
   const good=roomFor(q.hx,q.hz);
   const r=pastCorner(eye,q.cx,q.cz,q.wx,q.wz,q.t,READY), ready=roomFor(r.x,r.z), rx=ready? r.x : q.hx, rz=ready? r.z : q.hz;
+  /* a corner is only worth keeping while there is still somewhere behind it, wherever you go next */
+  const holds=good&&(q.mode==="back"||coverHolds(eye.x,eye.z,Math.max(FLANK_R,Math.hypot(STATE.velX,STATE.velZ)*FLANK_T),q.cx,q.cz,q.wx,q.wz,q.hx,q.hz));
+  const near=Math.max(NEAR_D,(STATE.velX*(q.cx-eye.x)+STATE.velZ*(q.cz-eye.z))/(cd||1)*CLOSE_T);
   const p=pastCorner(eye,q.cx,q.cz,q.wx,q.wz,q.t,edge(bold(B_SHOW)));
   const off=Math.abs(wrap(Math.atan2(-(p.x-eye.x),-(p.z-eye.z))-eye.yaw));
   /* a flash of a failing tube is not light to stand against */
   if(q.mode!=="back"&&!q.sink) q.lit+=(showAt(eye,p.x,p.z)-q.lit)*Math.min(1,dt/SHOW_OVER);
   if(q.mode==="wait"){
     q.gx=rx; q.gz=rz;
-    if(!good||cd<NEAR_D+2||q.wait<=0){ q.mode="back"; }
+    if(!holds||cd<near+2||q.wait<=0){ q.mode="back"; }
     /* it does not step out under your eyes, or behind your back; and it holds on for the
        light behind it to come up, until you are nearly on it or it has waited long enough */
     else if(!q.sink&&off>0.16&&off<0.85&&roomFor(p.x,p.z)&&!inPool(p.x,p.z)&&glimpse(eye,p.x,p.z)&&q.lit<=SHOW[1]+2*SHOW_SLACK
@@ -1338,22 +1365,26 @@ function beWatching(m,dt,d,knows){
   if(q.mode==="peek"){
     q.gx=p.x; q.gz=p.z;
     if(inSight){ q.seen+=dt; if(off<0.24) q.eyed+=dt; }
-    if(!good||q.eyed>q.linger||q.seen>bold(B_DWELL)||q.wait<=0||cd<NEAR_D||cd<q.far-5||!roomFor(p.x,p.z)||q.lit>SHOW[1]+3*SHOW_SLACK){ q.mode="back"; }
+    /* …and with more of it out than it meant, it does not stay to be looked at */
+    if(!holds||q.eyed>q.linger||q.seen>bold(B_DWELL)||q.wait<=0||cd<near||cd<q.far-5||!roomFor(p.x,p.z)||q.lit>SHOW[1]+3*SHOW_SLACK
+      ||(seen&&shareInView(eye,m.pos.x,m.pos.z)>bold(B_SHOW)+0.3)){ q.mode="back"; if(n) m.curSpeed=Math.max(m.curSpeed,2); }
   }
   if(q.mode==="back"){
     q.gx=q.hx; q.gz=q.hz;
-    if(!n&&(!good||Math.hypot(q.gx-m.pos.x,q.gz-m.pos.z)<0.12)&&q.dark>DARK_T){
+    if(!n&&q.dark>DARK_T){
       q.seen=q.eyed=0; gone(m,eye);
       return q.mode!=="";
     }
-    if(!good&&n){ if(!slip(m,eye)) thin(m,eye); q.speed=3.4; }
+    /* nothing behind the corner any more: the next cover, at a run */
+    if(!good&&n){ if(!slip(m,eye,0)) thin(m,eye,false); q.speed=3.4; }
   }
+  if(q.mode==="back"&&n) q.duck=true;
   if(q.mode==="wait"||q.mode==="peek") q.speed=1.5;
-  else if(q.mode==="back") q.speed=bold(B_GO);
+  else if(q.mode==="back") q.speed=q.duck? DUCK_V : bold(B_GO);
   return q.mode!=="";
 }
 /* on its own feet: it turns the way it is going before it goes, and turns to
-   you again only once it is standing */
+   you again only once it is standing. A duck does not wait for the turn */
 function watchStep(m,dt){
   const q=watch;
   m.knockT=Math.max(m.knockT,1.4);
@@ -1369,7 +1400,7 @@ function watchStep(m,dt){
     return;
   }
   if(l>0.15) m.faceAng=Math.atan2(x,z);
-  const step=Math.min(l,m.curSpeed*Math.max(0.1,Math.cos(m.faceAng-m.mesh.rotation.y))*dt);
+  const step=Math.min(l,m.curSpeed*(q.duck? 1 : Math.max(0.1,Math.cos(m.faceAng-m.mesh.rotation.y)))*dt);
   m.pos.x+=x/l*step; m.pos.z+=z/l*step;
 }
 /* how much of it there is to see. It gathers behind cover, lets go as it draws
@@ -1380,7 +1411,8 @@ function veil(m,dt,free){
   if(!free){ mat.opacity=Math.min(1,o+dt/0.4); return; }
   if(q.mode==="thin"){
     /* run at, it is out by arm's length: what is left of it goes by the metres left */
-    const rush=STATE.moving&&o>q.from*clamp((m.pos.distanceTo(STATE.pos)-2.5)/(PRESS-2.5),0,1);
+    const lo=q.open? SHY[0] : 2.5, hi=q.open? SHY[1] : PRESS;
+    const rush=STATE.moving&&o>q.from*clamp((m.pos.distanceTo(STATE.pos)-lo)/(hi-lo),0,1);
     mat.opacity= q.dark>DARK_T? 0 : Math.max(0,o-dt*q.from/(rush? 0.45 : bold(B_THIN)));
     if(!mat.opacity) q.air=Math.max(0,q.air-dt/AIR_T);
     return;
@@ -1389,9 +1421,12 @@ function veil(m,dt,free){
   /* never gone before it is out of sight: a long way to cover is a slow fade */
   const left=q.mode==="slip"? wayLeft(m) : 0;
   const last=going&&glimpse(playerEye(),m.pos.x,m.pos.z)? Math.min(o,0.12) : 0;   // the edge of the cover takes the last of it
-  mat.opacity= going? Math.max(last,o-dt*full/Math.max(bold(B_FADE),left/2.6))
+  let v= going? Math.max(last,o-dt*full/Math.max(bold(B_FADE),left/2.6))
     : q.mode==="wait"||q.sink? 0
     : Math.min(q.mode==="peek"? full : Math.max(0.6*full,o-dt*0.5),o+dt*full/(q.mode==="peek"?0.7:1.5));   // away from its cover it is never all there
+  /* away from any corner, the nearer you are the less of it there is */
+  if(!q.mode){ const most=full*clamp((m.pos.distanceTo(STATE.pos)-SHY[0])/(SHY[1]-SHY[0]),0,1); if(v>most) v=Math.max(most,o-dt*full/0.45); }
+  mat.opacity=v;
 }
 
 /* ---------------- which of the two it is ----------------
