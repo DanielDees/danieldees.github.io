@@ -29,6 +29,7 @@ import { updateCaveVis, caveVisStats } from "./cavevis.js";
 import { updateHatchlings, HATCH } from "./hatchling.js";
 import { updateLantern, LANT } from "./lantern.js";
 import { updateViewmodel, renderViewmodel } from "./viewmodel.js";
+import { drawShockBend, debugShock } from "./shockbend.js";
 import { enterTheEnd, enterTheNest, debugSkipToTheEnd, debugWarpToTerminal, debugWarpToNest,
          respawn, die, win, prewarmLevel0 } from "./lifecycle.js";
 import { ui, renderObjectives } from "./ui.js";
@@ -86,6 +87,7 @@ function loop(now){
   updateFogCull();                              // level 0: past the fog (scene.js)
   if(STATE.level===2) updateCaveVis();          // THE NEST: behind the rock (cavevis.js)
   renderer.render(scene,camera);
+  drawShockBend();                              // level 0: the red ring's front, bending what it crosses
   renderViewmodel();                            // the lantern in your hand, over the world
 }
 requestAnimationFrame(loop);
@@ -95,7 +97,7 @@ setTimeout(prewarmLevel0,120);
 /* console/debug handle (also used by automated smoke tests) */
 window.NOCLIP_DEBUG={STATE, TOUCH, LOOK, monster, spider, CINE, scene, camera, renderer,
   startBreakerCine, startElevatorCine, startTheEndIntro, startTerminalCine,
-  startDescentEnd, startAscentEnd, revealHole,
+  startDescentEnd, startAscentEnd, revealHole, debugShock,
   enterTheEnd, enterTheNest, debugSkipToTheEnd, debugWarpToTerminal, debugWarpToNest, respawn,
   die, win, DEATH,                              // the death/win cards, for smoke tests
   debugSpiderToWall, debugSpiderToCeiling, spiderHearDisc, debugSpiderDiscTransit,
