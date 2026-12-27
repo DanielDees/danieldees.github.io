@@ -828,10 +828,10 @@ const NERVE=[
   {gap:[4,10],  near:16.5, far:29, run:3, linger:1.30, fade:2.4, by:1.00, open:0.28, pace:7.0}];
 const nerve=()=>NERVE[Math.min(NERVE.length-1,monster.escalation)];
 /** The per-objective numbers, and where it is up to: read by the tests. */
-export const stalk={after:false, mode:"trail", next:20, think:0, wait:0, noticed:0, run:null, going:false, hid:0, solid:1, rows:NERVE};
+export const stalk={after:false, mode:"trail", next:20, think:0, wait:0, noticed:0, spot:0, run:null, going:false, hid:0, solid:1, rows:NERVE};
 function resetStalk(){
   const s=stalk, g=nerve().gap;
-  s.after=false; s.mode="trail"; s.next=rand(g[0],g[1])*0.6; s.think=s.wait=s.noticed=s.hid=0; s.going=false; s.solid=0; s.run=null;
+  s.after=false; s.mode="trail"; s.next=rand(g[0],g[1])*0.6; s.think=s.wait=s.noticed=s.spot=s.hid=0; s.going=false; s.solid=0; s.run=null;
 }
 /** All of it there at once, for the scripted shots and the kill. */
 export function monsterWhole(){
@@ -928,11 +928,12 @@ function crossing(eye,r){
 }
 /* breaking off, it would rather not: it has to be a good deal nearer than its
    reach, or run at, before it turns on you */
-const shy=d=>(stalk.mode==="cross"||stalk.mode==="slip") && d>15 && !(STATE.sprinting&&STATE.moving);
+const shy=d=>(stalk.mode==="cross"||stalk.mode==="slip"||stalk.spot>0) && d>15 && !(STATE.sprinting&&STATE.moving);
 /* one frame of following. Leaves a path for the legs and returns the pace */
 function followPlayer(m,dt,d,eye,shown){
   const s=stalk, r=nerve();
   s.next-=dt; s.think-=dt;
+  s.spot=shown? s.spot+dt : 0;
   if(m.knockMove) return 2;
   const bare=witness(eye,m.pos.x,m.pos.z,true)>0;            // would be seen, if they turned
   if(s.mode==="cross"){
@@ -940,7 +941,7 @@ function followPlayer(m,dt,d,eye,shown){
     s.mode="trail"; s.next=rand(r.gap[0],r.gap[1]); s.think=0;
   }
   if(bare&&!m.path.length) s.think=0;
-  if(shown && s.mode!=="slip"){ s.mode="slip"; s.going=true; s.think=0; }
+  if(s.spot>=NOTICE_T && s.mode!=="slip"){ s.mode="slip"; s.going=true; s.think=0; }
   if(s.think<=0){
     s.think=0.45;
     survey(m,eye,r.near-3);
@@ -979,7 +980,7 @@ function thinBody(m,dt,d,eye,shown){
       s.hid=0;
       const off=Math.abs(wrap(Math.atan2(-(m.pos.x-eye.x),-(m.pos.z-eye.z))-eye.yaw));
       if(off<0.45&&s.solid>0.1) s.noticed+=dt;
-      if(s.noticed>r.linger) s.going=true;
+      if(s.noticed>r.linger+NOTICE_T) s.going=true;
     } else if((s.hid+=dt)>0.8){ s.going=false; s.noticed=0; }
     const to=s.going? 0 : cover*(1-sstep(0.1,0.26,lamp));
     const unseen=!shown&&s.hid>0.15 && (Math.abs(to-s.solid)<0.05||!witness(eye,m.pos.x,m.pos.z,false,FINE));
@@ -1003,8 +1004,9 @@ const NEAR_D=13.5;                     // nobody gets nearer than this to a corn
 const DARK_T=0.35;                     // this long out of all sight before it changes places: a sliver of it one frame ago is still in your eye
 const OUT=1.35;                        // from the edge of cover to a body's width inside it
 const PAD=0.42;                        // rock this near its middle is in its way
-const KEEP=30;                         // unseen and away from its corner, it lets you get no nearer than this
-const AWAY=[40,58];                    // where it goes when a sighting is over: past its own rumble, faint to hear
+const KEEP=20;                         // unseen and away from its corner, it lets you get no nearer than this
+const AWAY=[25,36];                    // where it goes when a sighting is over: out of reach of its own rumble
+const NOTICE_T=0.2;                    // in sight this long before it lets on: an eye takes that long to get to it
 const PRESS=10;                        // in sight and this near, there is no time to walk to a corner
 const COVER=8;                         // metres it will walk in view to one
 const AIR_T=0.7;                       // its dark goes after it, so nothing jumps when it does
@@ -1012,7 +1014,7 @@ const LONE_T=60;                       // watching this long unseen, it may take
 /* mode: "" about its business · "wait" behind the corner while the lamps sink ·
    "peek" out past it · "back" going in again · "slip" to a corner close by ·
    "thin" caught in the open, going out where it is */
-const watch={mode:"", unseen:0, dark:0, next:8, wait:0, sink:0, had:false, lone:0, from:1, air:1, ear:99, speed:0,
+const watch={mode:"", unseen:0, spot:0, dark:0, next:8, wait:0, sink:0, had:false, lone:0, from:1, air:1, ear:99, speed:0,
   cx:0, cz:0, wx:0, wz:0, t:1, far:0, seen:0, eyed:0, linger:0, gx:0, gz:0, hx:0, hz:0};
 const bold=k=>clamp(monster.escalation/4,0,1)*(k[1]-k[0])+k[0];
 /* at the first bottle → with everything done */
@@ -1020,7 +1022,7 @@ const B_NEXT=[17,7], B_LO=[23,16.5], B_HI=[30,23], B_SHOW=[0.35,0.72], B_LINGER=
       B_DWELL=[2.2,5], B_FADE=[0.45,0.95], B_GO=[1.5,1.0], B_BODY=[0.80,1], B_THIN=[1.2,2.0];
 function resetWatch(next){
   const q=watch;
-  q.mode=""; q.had=false; q.sink=q.dark=q.unseen=q.lone=0; q.next=next;
+  q.mode=""; q.had=false; q.sink=q.dark=q.unseen=q.spot=q.lone=0; q.next=next;
 }
 /* how much light falls on what is behind (x,z), as seen from the eye: the wall
    the look ends on, and the floor on the way to it */
@@ -1104,7 +1106,7 @@ function takePost(m,eye){
   if(!best) return false;
   q.cx=best.x; q.cz=best.z; q.wx=best.wx; q.wz=best.wz; q.t=best.t;
   putAt(m,best.hx,best.hz);
-  q.mode="wait"; q.wait=rand(9,14); q.seen=q.eyed=0; q.linger=bold(B_LINGER)*rand(0.7,1.3);
+  q.mode="wait"; q.wait=rand(9,14); q.seen=q.eyed=0; q.linger=bold(B_LINGER)*rand(0.7,1.3)+NOTICE_T;
   return true;
 }
 /* …and somewhere not to be: hidden now, and hidden if they turn round */
@@ -1161,8 +1163,8 @@ function thin(m,eye){
 function gone(m,eye){
   const q=watch;
   if(!away(m,eye)){
-    /* no hidden cell in that ring: anywhere this far off is all but lost in the fog */
-    const p=farOpenWorldPoint(eye.x,eye.z,AWAY[0]); putAt(m,p.x,p.z);
+    /* no hidden cell in that ring: 44m off, it is all but lost in the fog */
+    const p=farOpenWorldPoint(eye.x,eye.z,44); putAt(m,p.x,p.z);
     if(q.had){ q.had=false; rollManner(); }
   }
   q.mode=""; m.pauseT=rand(3,6); q.next=bold(B_NEXT)*rand(0.7,1.3); q.lone=0;
@@ -1175,16 +1177,18 @@ function beWatching(m,dt,d,knows){
   q.sink=Math.max(0,q.sink-dt); q.speed=0;
   q.dark=hiddenFrom(eye,m.pos.x,m.pos.z)? q.dark+dt : 0;
   q.unseen=n? 0 : q.unseen+dt;                       // a head turned away can turn back
+  q.spot=n? q.spot+dt : 0;
+  const seen=n&&q.spot>=NOTICE_T;
   if(n&&body>0.05){ q.had=true; q.lone=0; }
   else if((q.lone+=dt)>LONE_T){ q.lone=0; rollManner(); }
-  if(n&&q.mode!=="thin"&&d<PRESS) thin(m,eye);
+  if(seen&&q.mode!=="thin"&&d<PRESS) thin(m,eye);
   if(q.mode==="thin"){
     q.speed=3.4; m.groanT=Math.max(m.groanT,1.2);
     if(body<=0&&q.air<=0) gone(m,eye);
     return q.mode!=="";
   }
   if(!q.mode){
-    if(n){ if(!slip(m,eye)) thin(m,eye); q.speed=3.4; return true; }
+    if(n){ if(!seen) return false; if(!slip(m,eye)) thin(m,eye); q.speed=3.4; return true; }
     /* too near, or standing where a turned head would find it */
     if(d<KEEP||(q.unseen>0.7&&!q.dark&&d<=20)){
       if(q.dark>DARK_T&&away(m,eye)) return false;     // nobody could see it go
