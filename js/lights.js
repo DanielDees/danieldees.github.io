@@ -78,6 +78,9 @@ export function updateLights(dt,t){
      in THE END the librarian carries the same tell */
   const disPos = STATE.level===0? (monster.active? monster.pos:null)
                                 : (spider.active? spider.pos:null);
+  /* a watcher at its corner is a shape against the light behind it, or it is nothing:
+     the lamps it leans out against neither sink for it nor stutter */
+  const kept=STATE.level===0&&monster.lurk&&monster.kept;
   for(const L of lights){
     const dl=Math.hypot(L.world.x-px,L.world.z-pz);
     /* the AOE is centered on the ENTITY: panels near IT misbehave,
@@ -91,9 +94,9 @@ export function updateLights(dt,t){
        going sinks by degrees with nothing there yet, where it was comes back */
     if((monster.lurk||monster.ease)&&STATE.level===0) near=clamp(near,L.near-dt*SINK_V,L.near+dt*SINK_V);
     L.near=near;                 // pool dimming reads this below
-    if(STATE.level===0) L.sunk=clamp(monster.lurk?near:0,(L.sunk||0)-dt*SINK_V,(L.sunk||0)+dt*SINK_V);
+    if(STATE.level===0) L.sunk=clamp(monster.lurk&&!kept?near:0,(L.sunk||0)-dt*SINK_V,(L.sunk||0)+dt*SINK_V);
     L.timer-=dt;
-    if(near>0.2) L.timer-=dt*near*7.7;     // its approach collapses calm periods already in progress
+    if(near>0.2&&!kept) L.timer-=dt*near*7.7;     // its approach collapses calm periods already in progress
     if(L.mode==="steady"){
       if(L.timer<=0){
         /* fungus NEVER bursts. Flicker is a failing ballast — a fluorescent
@@ -101,7 +104,7 @@ export function updateLights(dt,t){
            straight from the electric floors, it just looked wrong on the
            mushrooms. They keep their slow idle breathe and their region
            die-back (mul2) when a brood burns; that is all. */
-        const canBurst = !L.cold && (L.flickery || L.warm || near>0.2);
+        const canBurst = !L.cold && (L.flickery || L.warm || (near>0.2&&!kept));
         if(canBurst){
           L.mode="burst";
           L.pattern=Math.floor(Math.random()*FLICKER_PATTERNS);
