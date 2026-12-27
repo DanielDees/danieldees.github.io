@@ -59,6 +59,7 @@ export const monster={
   teleT:20,             // countdown to the next space-fold (see monster.js)
   rush:false,           // hunt at full chase speed (final-objective sprint)
   lurk:false,           // stalking, not after you: the lamps follow it by degrees (lights.js)
+  kept:false,           // …and at a corner it leans out of: the lamps it stands against hold steady
   manner:"watch",       // how it stalks: "watch" | "follow", rolled in monster.js
   pin:null,             // set to either, every roll comes up that way (tests, the console)
   holdAt30:false,       // breaker cinematic: arm the 30m freeze ring
