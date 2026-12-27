@@ -1003,7 +1003,8 @@ const NEAR_D=13.5;                     // nobody gets nearer than this to a corn
 const DARK_T=0.35;                     // this long out of all sight before it changes places: a sliver of it one frame ago is still in your eye
 const OUT=1.35;                        // from the edge of cover to a body's width inside it
 const PAD=0.42;                        // rock this near its middle is in its way
-const KEEP=16;                         // unseen, it lets you get no nearer than this
+const KEEP=30;                         // unseen and away from its corner, it lets you get no nearer than this
+const AWAY=[40,58];                    // where it goes when a sighting is over: past its own rumble, faint to hear
 const PRESS=10;                        // in sight and this near, there is no time to walk to a corner
 const COVER=8;                         // metres it will walk in view to one
 const AIR_T=0.7;                       // its dark goes after it, so nothing jumps when it does
@@ -1120,6 +1121,7 @@ function hide(m,eye,lo,hi){
   }
   return false;
 }
+const away=(m,eye)=>hide(m,eye,AWAY[0],AWAY[1]);
 /* caught away from any corner: the nearest place this eye does not reach, if
    it is a few strides off and not past you */
 function slip(m,eye){
@@ -1158,7 +1160,11 @@ function thin(m,eye){
 /* out of your sight, or there is nothing left to see: it is somewhere else */
 function gone(m,eye){
   const q=watch;
-  if(!hide(m,eye,22,34)) return;
+  if(!away(m,eye)){
+    /* no hidden cell in that ring: anywhere this far off is all but lost in the fog */
+    const p=farOpenWorldPoint(eye.x,eye.z,AWAY[0]); putAt(m,p.x,p.z);
+    if(q.had){ q.had=false; rollManner(); }
+  }
   q.mode=""; m.pauseT=rand(3,6); q.next=bold(B_NEXT)*rand(0.7,1.3); q.lone=0;
 }
 /* one frame of it. True while it is keeping to cover: watchStep moves it then */
@@ -1180,13 +1186,16 @@ function beWatching(m,dt,d,knows){
   if(!q.mode){
     if(n){ if(!slip(m,eye)) thin(m,eye); q.speed=3.4; return true; }
     /* too near, or standing where a turned head would find it */
-    if(d<KEEP||(q.unseen>0.7&&!q.dark&&d<=20)){ thin(m,eye); q.speed=3.4; return true; }
-    if(q.unseen>0.7&&!q.dark&&hide(m,eye,24,36)) return false;
+    if(d<KEEP||(q.unseen>0.7&&!q.dark&&d<=20)){
+      if(q.dark>DARK_T&&away(m,eye)) return false;     // nobody could see it go
+      thin(m,eye); q.speed=3.4; return true;
+    }
+    if(q.unseen>0.7&&!q.dark&&away(m,eye)) return false;
     /* about to be walked in on: it is not there when you are */
     if(!q.sink&&STATE.moving&&q.dark>DARK_T){
       Object.assign(_next,eye); _next.tw=Infinity;
       _next.x+=STATE.velX*1.2; _next.z+=STATE.velZ*1.2;
-      if(glimpse(_next,m.pos.x,m.pos.z)){ if(d<=20){ thin(m,eye); return true; } if(hide(m,eye,24,36)) return false; }
+      if(glimpse(_next,m.pos.x,m.pos.z)){ if(d<=20){ thin(m,eye); return true; } if(away(m,eye)) return false; }
     }
     if(knows) q.next=Math.min(q.next,bold(B_NEXT)*0.5);
     q.next-=dt;
@@ -1745,10 +1754,10 @@ export function updateMonster(dt){
   if(m.knockMove){
     if(Math.hypot(m.knockMove.x-m.pos.x,m.knockMove.z-m.pos.z)<=0.15){
       m.faceAng=m.knockMove.face;
-      /* near-global volume: gentle falloff keeps a sense of distance &
-         direction without ever making the knocks easy to miss */
-      const vol=0.72*(0.45+0.55*clamp(1-d/80,0,1));
-      sfxKnock(vol, 2+Math.floor(Math.random()*3), panTo(m.pos.x,m.pos.z));
+      /* as loud as it is near: a knock that sounds beside you with nothing
+         there is proof of something you cannot see */
+      const vol=0.72*Math.pow(clamp(1-d/80,0,1),2);
+      sfxKnock(vol, 2+Math.floor(Math.random()*3), panTo(m.pos.x,m.pos.z), d);
       m.knockAnim=0.9;                        // the arm comes up and raps with it
       m.knockMove=null;
       m.knockT=rand(1.7,4.0);
@@ -1781,12 +1790,15 @@ export function updateMonster(dt){
   /* a watcher changes places in a frame; what you hear and feel of it follows by degrees */
   const near=watch.ear= watcher? clamp(d,watch.ear-dt*30,watch.ear+dt*30) : d;
   const prox=monsterVoiceAt(near,m.state,VOICE).prox;
+  /* the rumble, the breath and the pulse in your ears say it is coming, and a watcher is not */
+  if(watcher) VOICE.bed=VOICE.breath=VOICE.prox=0;
   if(!STATE.dead) monsterVoices(dt,VOICE,panTo(m.pos.x,m.pos.z));
   m.groanT-=dt;
   if(m.groanT<=0){
     m.groanT=rand(4.2,9.2);                  // 30% more frequent
-    if(d<48) sfxGroan(clamp(1-d/48,0.04,1)*(m.state==="chase"?0.54:0.36),   // +20% louder
-                      panTo(m.pos.x,m.pos.z));
+    const far=clamp(1-d/48,0,1);                 // calm, its voice drops away faster than its distance
+    if(d<48) sfxGroan(m.state==="chase"? Math.max(far,0.04)*0.54 : Math.max(far*far,0.02)*0.36,
+                      panTo(m.pos.x,m.pos.z), d);
   }
   setFx(ui.dread, m.state==="chase"? (0.35+prox*0.6) : prox*0.55);
   /* analogue static climbs as it closes in — strongest when it could touch you */
