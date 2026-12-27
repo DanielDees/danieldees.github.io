@@ -89,7 +89,7 @@ export function updateLights(dt,t){
     }
     /* it changes places unseen, and the lamps are slower than it is: where it is
        going sinks by degrees with nothing there yet, where it was comes back */
-    if(monster.lurk&&STATE.level===0) near=clamp(near,L.near-dt*SINK_V,L.near+dt*SINK_V);
+    if((monster.lurk||monster.ease)&&STATE.level===0) near=clamp(near,L.near-dt*SINK_V,L.near+dt*SINK_V);
     L.near=near;                 // pool dimming reads this below
     if(STATE.level===0) L.sunk=clamp(monster.lurk?near:0,(L.sunk||0)-dt*SINK_V,(L.sunk||0)+dt*SINK_V);
     L.timer-=dt;
