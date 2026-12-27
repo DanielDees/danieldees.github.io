@@ -204,16 +204,56 @@ function noiseBurst(dur,filterFreq,peak,type="lowpass"){
   const g=C.createGain(); g.gain.value=peak;
   src.connect(f); f.connect(g); g.connect(AU.sfx); src.start(t);
 }
+/* noise eased in over `rise` and gone by `dur`, between two filters that never ring */
+function footNoise(out,at,rise,dur,low,high,peak){
+  const C=AU.ctx, sr=C.sampleRate, len=Math.floor(sr*dur), up=sr*rise;
+  const buf=C.createBuffer(1,len,sr), d=buf.getChannelData(0);
+  for(let i=0;i<len;i++)
+    d[i]=(Math.random()*2-1)*(i<up? Math.pow(Math.sin(i/up*Math.PI/2),2) : Math.pow(1-(i-up)/(len-up),2.5));
+  const src=C.createBufferSource(); src.buffer=buf;
+  let n=src;
+  for(const [type,freq] of [["highpass",low],["lowpass",high]]){
+    if(!freq) continue;
+    const f=C.createBiquadFilter(); f.type=type; f.frequency.value=freq; f.Q.value=-3;   // dB: −3 is flat, 0 already has a bump
+    n.connect(f); n=f;
+  }
+  const g=C.createGain(); g.gain.value=peak;
+  n.connect(g); g.connect(out); src.start(at);
+}
+let foot=1;
+/* old carpet on a slab: a dead thump, the pad giving, a dry scuff of pile on top.
+   One note repeated is a steel deck, so no two are alike; long, bright or swept
+   noise is wading, so it is all over in a tenth of a second */
+function carpetStep(crouched,sprinting){
+  const C=AU.ctx, t=C.currentTime, len=rand(0.85,1.15);
+  const k=(crouched?0.029:sprinting?0.135:0.088)*rand(0.8,1.15);
+  foot=-foot;
+  const out=C.createGain();
+  if(C.createStereoPanner){
+    const p=C.createStereoPanner(); p.pan.value=foot*rand(0.05,0.13);
+    out.gain.value=Math.SQRT2;                             // a panner takes 3 dB off a centred source
+    out.connect(p); p.connect(AU.sfx);
+  } else out.connect(AU.sfx);
+  /* the heel: a cycle or two, falling too fast to be a note */
+  const o=C.createOscillator(), g=C.createGain(), f0=rand(80,128);
+  o.frequency.setValueAtTime(f0,t);
+  o.frequency.exponentialRampToValueAtTime(f0*rand(0.36,0.5),t+0.04);
+  env(g,t,0.004,k*0.32,0.06*len);
+  o.connect(g); g.connect(out); o.start(t); o.stop(t+0.12);
+  footNoise(out,t,0.004,0.08*len,0,rand(95,150),k*3.3);
+  footNoise(out,t,0.004,0.07*len,0,(crouched?210:sprinting?380:300)*rand(0.8,1.25),k*1.35);
+  footNoise(out,t+rand(0.002,0.008),0.009,0.065*len,400,
+    (crouched?800:sprinting?1250:1050)*rand(0.8,1.25),k*rand(0.15,0.27));
+}
 export function sfxStep(crouched,sprinting,muted=false){
-  /* feet on damp carpet: a muffled brush + soft pad thump, no hard click.
-     muted = THE END's thick grey-blue pile, which swallows half of it */
   if(!AU.ctx)return;
+  if(!muted) return carpetStep(crouched,sprinting);
+  /* THE END's thick grey-blue pile, which swallows half of it */
   const C=AU.ctx,t=C.currentTime;
-  let peak=crouched?0.022:(sprinting?0.12:0.065);
-  if(muted) peak*=0.45;
-  noiseBurst(0.13, muted?150:(crouched?200:300), peak);   // low-passed fiber brush
-  const o=C.createOscillator();o.type="sine";o.frequency.setValueAtTime(muted?58:74,t);
-  o.frequency.exponentialRampToValueAtTime(muted?36:44,t+0.07);
+  const peak=(crouched?0.022:(sprinting?0.12:0.065))*0.45;
+  noiseBurst(0.13, 150, peak);
+  const o=C.createOscillator();o.type="sine";o.frequency.setValueAtTime(58,t);
+  o.frequency.exponentialRampToValueAtTime(36,t+0.07);
   const g=C.createGain();env(g,t,0.005,peak*0.5,0.1);
   o.connect(g);g.connect(AU.sfx);o.start(t);o.stop(t+0.18);
 }
