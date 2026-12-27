@@ -2,7 +2,7 @@
 import { rand, clamp } from "./utils.js";
 import { W, H, CELL, WALL_H, grid, genMap, cellToWorld, isWall, bfsPath } from "./map.js";
 import { texWall, texCarpet, texCarpetPile, texCeil, texCeilBump, texCeilFoam, texMoldGrain,
-         makeMoldTextures, makeDripTextures, sliceTexture, makeSpillTexture, makeWearTexture,
+         makeMoldTextures, makeDripTextures, sliceTexture, makeSpillTexture, makeWearTexture, makeLitterTexture, LITTER,
          makeTubeTexture, texGalv, texReflector, texLouvre, scaleBoxUV, texFor,
          freeCanvas, ownedCanvases } from "./textures.js";
 import { $ } from "./utils.js";
@@ -703,7 +703,7 @@ function makeTroffer(warm){
    opaque and 8cm of the troffer lives above it. So the field is emitted in
    pieces: rows of cells run together into long quads round the openings cut
    for the fixtures (straight over the walls, which hide them), and a cell with
-   a tile gone, hanging or sagging (planTiles) is laid tile by tile. No cell
+   a tile gone, hanging, sagging or badly seated (planTiles) is laid tile by tile. No cell
    has both. UVs come straight from world position, so the tiling runs across
    the joins exactly as the single plane's did, and the whole thing is still one
    draw call.
@@ -761,17 +761,20 @@ function ceilingGeometry(SZ,openings,tiles){
         const s=[[A[0]-n[0]*a,A[1]-n[2]*a],[B[0]-n[0]*a,B[1]-n[2]*a]];
         face([[A[0],0,A[1]],[B[0],0,B[1]],[B[0],U,B[1]],[A[0],U,A[1]]],n,[s[0],s[1],s[1],s[0]]);
       }
-      if(!t.hang) continue;
-      /* the tile that belongs there, still resting on one side of the frame */
-      const ca=Math.cos(t.hang), sa=Math.sin(t.hang), L=b-a, TH=0.018, c=x+0.5, d=z+0.5;
-      const at=(s,q,up)=>{                                 // s across, q out from the hinge, up through the board
+      if(!t.hang&&!t.slip) continue;
+      /* the tile that belongs there: out of true in its frame, or still resting on one side of it */
+      const ca=Math.cos(t.hang||t.rot), sa=Math.sin(t.hang||t.rot), L=b-a, TH=0.018, c=x+0.5, d=z+0.5;
+      const at=t.slip? (s,q,up)=>{ const h=t.slip, X=(s-0.5)*L, Z=(q-0.5)*L;
+        return [c+t.dx+X*ca-Z*sa,0.004+up+(h[0]*(1-s)+h[1]*s)*(1-q)+(h[3]*(1-s)+h[2]*s)*q,d+t.dz+X*sa+Z*ca];
+      } : (s,q,up)=>{                                      // s across, q out from the hinge, up through the board
         const X=-L/2+q*L*ca+up*sa, Y=-q*L*sa+up*ca+0.004, Zz=(s-0.5)*L*0.99;
         const [px,pz]=t.turn===0? [X,Zz] : t.turn===1? [-X,Zz] : t.turn===2? [Zz,X] : [Zz,-X];
         return [c+px,Y,d+pz];
       };
       const uvAt=(s,q)=>[x+0.05+0.9*s,z+0.05+0.9*q];
       const C4=[[0,0],[1,0],[1,1],[0,1]], lo=C4.map(p=>at(...p,0)), hi=C4.map(p=>at(...p,TH)), U4=C4.map(p=>uvAt(...p));
-      const dn=[lo[0][0]-hi[0][0],lo[0][1]-hi[0][1],lo[0][2]-hi[0][2]].map(v=>v/TH);
+      let dn=[lo[0][0]-hi[0][0],lo[0][1]-hi[0][1],lo[0][2]-hi[0][2]].map(v=>v/TH);
+      if(t.slip){ const gx=at(1,0.5,0)[1]-at(0,0.5,0)[1], gz=at(0.5,1,0)[1]-at(0.5,0,0)[1], l=Math.hypot(gx,1,gz); dn=[(gx*ca-gz*sa)/l,-1/l,(gx*sa+gz*ca)/l]; }
       face(lo,dn,U4); face(hi,dn.map(v=>-v),U4);
       const mid=at(0.5,0.5,TH/2);
       for(let e=0;e<4;e++){
@@ -931,6 +934,14 @@ histTex.minFilter=histTex.magFilter=THREE.LinearFilter;
 const WEAR_M=3.1;                            // metres a repeat of the grain
 let texWear=null, _hs=1;
 const hr=(a=0,b=1)=>{ _hs=(Math.imul(_hs,1103515245)+12345)&0x7fffffff; return a+(b-a)*((_hs>>>8)&0x3fffff)/0x400000; };
+/* a generator started again at each place it is used, so moving a lamp or a
+   bottle changes only what lies beside it, not every piece drawn after */
+function placeRng(salt){
+  let s=1;
+  const r=(a=0,b=1)=>{ s=(Math.imul(s,1103515245)+12345)&0x7fffffff; return a+(b-a)*((s>>>8)&0x3fffff)/0x400000; };
+  r.at=(x,z)=>{ let n=Math.imul(Math.round(x*8),374761393)^Math.imul(Math.round(z*8),668265263)^_hseed^salt; n=Math.imul(n^(n>>>13),1274126177); s=((n^(n>>>16))&0x7fffffff)||1; return r(); };
+  return r;
+}
 /* smooth value noise in metres, 0…1 */
 function planNoise(x,z,s,o){
   x=x/s+o*17.3+500; z=z/s+o*9.1+500;
@@ -951,18 +962,18 @@ function seedHistory(){
    beside them. Never against a wall (the leaks and the breaker's conduit are
    there) nor in reach of a fixture's spill, which would hang across the hole. */
 function planTiles(slots){
-  const out=new Map(), ok=(gx,gz)=>{
+  const out=new Map(), ok=(gx,gz,m=0.55)=>{
     const cx=gx>>2, cz=gz>>2, i=gx&3, j=gz&3;
     if(isWall(cx,cz)||i===0&&isWall(cx-1,cz)||i===3&&isWall(cx+1,cz)||j===0&&isWall(cx,cz-1)||j===3&&isWall(cx,cz+1)) return false;
     const x=(gx+0.5)-W*2, z=(gz+0.5)-H*2;
-    return slots.every(s=>Math.abs(s.p.x-x)>SPILL_W/2+0.55||Math.abs(s.p.z-z)>SPILL_D/2+0.55);
+    return slots.every(s=>Math.abs(s.p.x-x)>SPILL_W/2+m||Math.abs(s.p.z-z)>SPILL_D/2+m);
   };
   const list=[];
   const put=(gx,gz,t)=>{
     if(!ok(gx,gz)) return false;
     const k=(gz>>2)*W+(gx>>2), a=out.get(k)||out.set(k,[]).get(k), i=(gz&3)*4+(gx&3);
     if(a[i]) return false;
-    a[i]=t; list.push({x:(gx+0.5)-W*2,z:(gz+0.5)-H*2,sag:!!t.sag}); return true;
+    a[i]=t; list.push({x:(gx+0.5)-W*2,z:(gz+0.5)-H*2,sag:!!t.sag,hang:!!t.hang}); return true;
   };
   const hang=()=>({hang:hr(0.16,0.42),turn:hr(0,4)|0}), sag=()=>({sag:hr(0.05,0.11)});
   for(let t=0,n=0;t<900&&n<22;t++){
@@ -977,8 +988,35 @@ function planTiles(slots){
   }
   for(let t=0,n=0;t<600&&n<18;t++) if(put(hr(4,W*4-4)|0,hr(4,H*4-4)|0,hr()<0.25? hang():sag())) n++;
   out.list=list;
-  return out;
+  /* everywhere else, and most of all where the place was looked after: a tile
+     somebody lifted and did not seat again. Not drawn from hr, whose later
+     draws would move; `slipped` is kept apart because no water came through it */
+  const r=placeRng(0x51f3a7);
+  const slip=()=>{
+    const h=[0,0,0,0], c=r(0,4)|0, k=r();
+    if(k<0.42){ h[c]=-r(0.028,0.055); h[(c+1)&3]=h[(c+3)&3]=-0.004; return {slip:h,rot:r(-0.025,0.025),dx:r(-0.03,0.03),dz:r(-0.03,0.03)}; }
+    if(k<0.76) return {slip:h,rot:r(0.03,0.075)*(r()<0.5?-1:1),dx:r(-0.05,0.05),dz:r(-0.05,0.05)};
+    h[c]=h[(c+1)&3]=r(0.055,0.12); return {slip:h,rot:r(-0.02,0.02),dx:r(-0.01,0.01),dz:r(-0.01,0.01)};
+  };
+  out.slipped=[];
+  const nudge=(gx,gz)=>{
+    if(!ok(gx,gz,-0.4)||list.some(l=>Math.hypot(l.x+W*2-gx-0.5,l.z+H*2-gz-0.5)<3)) return false;
+    const k=(gz>>2)*W+(gx>>2), a=out.get(k)||out.set(k,[]).get(k), i=(gz&3)*4+(gx&3);
+    if(a[i]) return false;
+    a[i]=slip(); out.slipped.push({x:(gx+0.5)-W*2,z:(gz+0.5)-H*2}); return true;
+  };
+  for(let t=0,n=0;t<1600&&n<SLIPPED;t++){
+    r.at(t,0);
+    const gx=r(4,W*4-4)|0, gz=r(4,H*4-4)|0;
+    if(r()<0.6&&slots.every(l=>Math.hypot(l.p.x+W*2-gx-0.5,l.p.z+H*2-gz-0.5)>4.5)) continue;       // the lamps are what people went up there for
+    if(neglect(gx-W*2,gz-H*2)>r(0.25,0.9)||out.slipped.some(l=>Math.hypot(l.x+W*2-gx,l.z+H*2-gz)<3.5)||!nudge(gx,gz)) continue;
+    n++;
+    if(r()<0.3){ const e=r(0,4)|0; nudge(gx+[1,-1,0,0][e],gz+[0,0,1,-1][e]); }
+  }
+  return _tiles=out;
 }
+let _tiles=null;
+const SLIPPED=120;                            // places, over some 9000 tiles
 function bakeHistory(tiles){
   const D=histTex.image.data, N=SHADE_N, M=CELL/N, n2=SHADE_W*SHADE_H;
   const R=new Float32Array(n2), G=new Float32Array(n2), B=new Float32Array(n2);
@@ -1441,7 +1479,7 @@ float foamH;`)
   vec2 fx=dFdx(foamUv), fy=dFdy(foamUv);
   float F=foamH, fb=0.008*foamK;
   return vec2(dBx+fb*(texture2D(uFoam,foamUv+fx).r-F), dBy+fb*(texture2D(uFoam,foamUv+fy).r-F));`))
-      .replace("#include <map_fragment>",`float tileK;
+      .replace("#include <map_fragment>",`float tileK, tileE;
   {
     vec2 t=vUv*4.0, id=floor(t), l=fract(t);
     float hs=fract(sin(dot(id,vec2(12.9898,78.233)))*43758.5453);
@@ -1450,6 +1488,7 @@ float foamH;`)
     foamUv=r+vec2(fract(hs*7.13),fract(hs*3.71));
     tileK=fract(hs*5.77);
     float de=min(min(l.x,1.0-l.x),min(l.y,1.0-l.y));
+    tileE=de;
     foamK=smoothstep(${FOAM_REV.toFixed(3)},${(FOAM_REV+0.01).toFixed(3)},de);
   }
   #include <map_fragment>
@@ -1463,6 +1502,11 @@ float foamH;`)
     float old=hiS.a*foamK;
     vec3 c=diffuseColor.rgb*mix(1.0,0.72+0.36*tileK,0.45+0.55*old);
     c*=mix(vec3(1.0),vec3(0.86,0.74,0.50),0.7*old);
+    /* a looked-after ceiling is a mended one: here a tile from a later box,
+       there one gone yellow or grey, and dust along some of the tees */
+    float kept=foamK*(1.0-smoothstep(0.1,0.7,hiS.a)), pk=fract(tileK*61.7);
+    c*=mix(vec3(1.0),pk<0.045? vec3(1.12,1.14,1.20) : pk<0.115? vec3(0.92,0.82,0.62) : pk<0.18? vec3(0.76,0.76,0.77) : vec3(1.0),kept*(0.45+0.45*fract(pk*311.0)+0.4*(weS.r-0.5)));
+    c*=1.0-0.45*kept*exp(-tileE*16.0)*smoothstep(0.42,0.72,weS.r);
     c*=mix(vec3(1.0),vec3(0.46,0.33,0.17),stainA*0.9);
     diffuseColor.rgb=c;
   }`);
@@ -1488,7 +1532,219 @@ function dripMat(t){
    depth-sorted) the entity's aura, glass and the rest. The merged decals and
    the spill both sit at the origin, so a depth sort alone would put them in
    front of or behind the aura depending on where you stood. */
-const LAYER_SPILL=-2, LAYER_DECAL=-1;
+const LAYER_SPILL=-2, LAYER_LITTER=-1.5, LAYER_DECAL=-1;
+/* ---------------- what has come down ----------------
+   The floor's litter, ONE mesh and one draw for the level: board from the
+   broken ceiling under the place it broke, and a thin line of plaster, dust and
+   paper at the foot of the walls that shed it. Each piece has a cause overhead
+   or beside it, it thins out where people walked, and it stays under 5cm. The
+   sheet is alpha, so it wears a drip's material and program; the solid pieces go
+   into the buffer ahead of the shade and dust that lie round them, and write
+   depth, or the dust would be drawn over the board. `keep` is [{x,z,r}]: where
+   the things you are sent for are, and no litter may be. */
+let texLitter=null;
+export function strewLitter(keep){
+  if(!texLitter){ texLitter=markShared(makeLitterTexture()); texLitter.anisotropy=Math.min(4,ANISO); }
+  const r=placeRng(0x2b5d91);
+  const bell=()=>(r()+r()+r()-1.5)/1.5;
+  const buf=()=>({p:[],n:[],u:[],i:[]}), grit=buf(), solid=buf(), shade=buf(), dust=buf();
+  /* a flat convex fan, turned to agree with its normal */
+  const fan=(B,P,n,U)=>{
+    const b=B.p.length/3, [A,C,D]=P;
+    const a=[C[0]-A[0],C[1]-A[1],C[2]-A[2]], c=[D[0]-A[0],D[1]-A[1],D[2]-A[2]];
+    const f=(a[1]*c[2]-a[2]*c[1])*n[0]+(a[2]*c[0]-a[0]*c[2])*n[1]+(a[0]*c[1]-a[1]*c[0])*n[2];
+    for(let k=0;k<P.length;k++){ const p=P[k], u=U[k]; B.p.push(p[0],p[1],p[2]); B.n.push(n[0],n[1],n[2]); B.u.push(u[0]/512,u[1]/256); }
+    for(let k=1;k+1<P.length;k++) f>0? B.i.push(b,b+k,b+k+1) : B.i.push(b,b+k+1,b+k);
+  };
+  const norm=(A,B,C)=>{ const a=[B[0]-A[0],B[1]-A[1],B[2]-A[2]], c=[C[0]-A[0],C[1]-A[1],C[2]-A[2]];
+    const x=a[1]*c[2]-a[2]*c[1], y=a[2]*c[0]-a[0]*c[2], z=a[0]*c[1]-a[1]*c[0], l=Math.sqrt(x*x+y*y+z*z)||1; return [x/l,y/l,z/l]; };
+  /* an edge a centimetre high is lit as part of the floor it lies on, not as a wall */
+  const low=n=>{ const h=Math.hypot(n[0],n[2])||1; return [n[0]/h*0.48,0.877,n[2]/h*0.48]; };
+  const H4=histTex.image.data, lane=(x,z)=>H4[((Math.floor((z/CELL+H/2)*SHADE_N))*SHADE_W+Math.floor((x/CELL+W/2)*SHADE_N))*4+1]/255;
+  const wallAt=(x,z)=>isWall(Math.floor(x/CELL+W/2),Math.floor(z/CELL+H/2));
+  const free=(x,z,q)=>{ q+=0.02; for(const[a,b]of[[q,q],[q,-q],[-q,q],[-q,-q]]) if(wallAt(x+a,z+b)) return false;
+    return !keep.some(k=>Math.hypot(k.x-x,k.z-z)<k.r+q); };
+  const win=(w,m=0)=>[w[0]+r(0,Math.max(0,w[2]-m)),w[1]+r(0,Math.max(0,w[3]-m))];
+
+  /* a piece of board. O is its outline in metres, each point flagged where the
+     edge leaving it is a break: a break slopes out from the face to the core */
+  const board=(O,x,z,rot,k,wet,TH=0.016)=>{
+    const c=Math.cos(rot), t=Math.sin(rot), up=r()<0.55, y0=0.0015*(k%5), gx=r(-0.035,0.035), gz=r(-0.035,0.035);
+    const R=Math.max(...O.map(o=>Math.hypot(o[0],o[1]))), lift=R*0.05;
+    const at=(a,b,h)=>[x+a*c-b*t,h>0? y0+h+lift+a*gx+b*gz : 0.001,z+a*t+b*c];
+    const S=TH<0.01? LITTER.plaster : up? (wet? LITTER.wet:LITTER.face) : LITTER.core, m=S[2], px=Math.min(250,m*0.5/R), o0=win(S,2*R*px);
+    const uv=o=>[clamp(o0[0]+(o[0]+R)*px,S[0],S[0]+S[2]),clamp(o0[1]+(o[1]+R)*px,S[1],S[1]+S[3])];
+    const n=O.length, top=O.map(o=>at(o[0],o[1],TH)), nn=norm(at(0,0,TH),at(0,1,TH),at(1,0,TH));
+    const mid=at(0,0,TH);
+    for(let i=0;i<n;i++){
+      const j=(i+1)%n, A=O[i], B=O[j], l=Math.hypot(B[0]-A[0],B[1]-A[1])||1, q=A[2]? A[3]:0;
+      fan(solid,[mid,top[i],top[j]],nn,[uv([0,0]),uv(A),uv(B)]);
+      const out=(o,w)=>{ const h=Math.hypot(o[0],o[1])||1; return [o[0]*(1+w/h),o[1]*(1+w/h)]; };
+      const a=out(A,q), b=out(B,q), P=[top[i],top[j],at(b[0],b[1],0),at(a[0],a[1],0)];
+      let f=norm(P[0],P[1],P[2]); const w=at((A[0]+B[0])/2,(A[1]+B[1])/2,0); if((w[0]-x)*f[0]+(w[2]-z)*f[2]<0) f=f.map(v=>-v); f=low(f);
+      const e=win(TH<0.01? LITTER.plaster:LITTER.core,24), L=Math.min(24,l*250); fan(solid,P,f,[[e[0],e[1]],[e[0]+L,e[1]],[e[0]+L,e[1]+5],[e[0],e[1]+5]]);
+      if(R<0.07) continue;                                 // a chip is too small to need its shade
+      const ys=0.003+0.0004*(k%5), a2=out(A,q+0.035), b2=out(B,q+0.035), ground=o=>{ const g=at(o[0],o[1],0); g[1]=ys; return g; };
+      const Z=LITTER.shade, u=Z[0]+Z[2]/2;
+      fan(shade,[ground(a),ground(b),ground(b2),ground(a2)],[0,1,0],[[u,Z[1]+1],[u,Z[1]+1],[u,Z[1]+Z[3]+5],[u,Z[1]+Z[3]+5]]);
+    }
+  };
+  /* a crumb: three or four faces up to a blunt point */
+  const crumb=(x,z,q,sw)=>{
+    if(!free(x,z,q)||r()<lane(x,z)*1.1) return;
+    const n=r()<0.8?3:4, a0=r(0,6.28), P=[]; for(let i=0;i<n;i++){ const a=a0+(i+r(-0.25,0.25))/n*6.283, d=q*r(0.7,1.15); P.push([x+Math.cos(a)*d,0.001,z+Math.sin(a)*d]); }
+    const T=[x+q*r(-0.3,0.3),q*r(0.45,0.85)+0.002,z+q*r(-0.3,0.3)], e=win(sw,8);
+    for(let i=0;i<n;i++){ let f=norm(P[i],P[(i+1)%n],T); if(f[1]<0) f=f.map(v=>-v); fan(grit,[P[i],P[(i+1)%n],T],low(f),[e,[e[0]+6,e[1]],[e[0]+3,e[1]+6]]); }
+  };
+  /* a scrap of wallpaper that has let go and curled, print side up or not */
+  const scrap=(x,z,rot,len,wd)=>{
+    if(!free(x,z,len*0.55)||r()<lane(x,z)) return;
+    const c=Math.cos(rot), t=Math.sin(rot), N=4, curl=r(0.006,0.026), side=r()<0.45, e=win(LITTER.paper,50), b=win(LITTER.plaster,40), rows=[];
+    for(let i=0;i<=N;i++){ const f=i/N, a=(f-0.5)*len, y=0.006+curl*Math.pow(Math.abs(f-0.35)/0.65,2), w0=-wd/2*r(0.65,1.1), w1=wd/2*r(0.65,1.1), k=r(-0.12,0.12)*wd;
+      rows.push([w0,w1].map(w=>[x+a*c-(w+k)*t,y,z+a*t+(w+k)*c])); }
+    for(let i=0;i<N;i++){ const P=[rows[i][0],rows[i+1][0],rows[i+1][1],rows[i][1]]; let n=norm(P[0],P[1],P[3]); if(n[1]<0) n=n.map(v=>-v);
+      const U=(o,k)=>[[o[0]+i*k,o[1]],[o[0]+i*k+k,o[1]],[o[0]+i*k+k,o[1]+k*2],[o[0]+i*k,o[1]+k*2]], pr=U(e,11), bk=U(b,9);
+      fan(solid,P,n,side? pr:bk); fan(solid,P,n.map(v=>-v),side? bk:pr); }
+  };
+  /* a length of the lighter cross tee, on its flange, bent where it was pulled */
+  const steel=(x,z,rot,len)=>{
+    if(!free(x,z,len*0.6)) return;
+    let px=x-Math.cos(rot)*len/2, pz=z-Math.sin(rot)*len/2; const bend=r(0.2,0.55)*(r()<0.5?-1:1), k=r(0.3,0.7);
+    for(const[a,l]of[[rot,len*k],[rot+bend,len*(1-k)]]){
+      const c=Math.cos(a), t=Math.sin(a), qx=px+c*l, qz=pz+t*l, e=win(LITTER.steel,40), L=Math.min(40,l*90);
+      const at=(E,w,y)=>[(E?qx:px)-t*w,y,(E?qz:pz)+c*w], U=[[e[0],e[1]],[e[0]+L,e[1]],[e[0]+L,e[1]+4],[e[0],e[1]+4]];
+      fan(solid,[at(0,-0.012,0.006),at(1,-0.012,0.006),at(1,0.012,0.006),at(0,0.012,0.006)],[0,1,0],U);
+      for(const w of[-1,1]) fan(solid,[at(0,w*0.0015,0.006),at(1,w*0.0015,0.006),at(1,w*0.0015,0.028),at(0,w*0.0015,0.028)],[-t*w,0,c*w],U);
+      fan(solid,[at(0,-0.003,0.028),at(1,-0.003,0.028),at(1,0.003,0.028),at(0,0.003,0.028)],[0,1,0],U);
+      px=qx; pz=qz;
+    }
+  };
+  /* dust never lies over dust: two sheets this close to the carpet would fight */
+  const laid=[], powder=(x,z,rot,w,d,W4)=>{
+    const R=Math.max(w,d)/2; if(laid.some(l=>Math.hypot(l[0]-x,l[1]-z)<(l[2]+R)*0.8)) return;
+    const c=Math.cos(rot), t=Math.sin(rot), C=[[-1,-1],[1,-1],[1,1],[-1,1]];
+    const P=C.map(([a,b])=>[x+a*w/2*c-b*d/2*t,0.006,z+a*w/2*t+b*d/2*c]);
+    if(W4!==LITTER.sweep&&P.some(p=>wallAt(p[0],p[2]))||keep.some(k=>Math.hypot(k.x-x,k.z-z)<k.r+R*0.5)) return;
+    laid.push([x,z,R]); fan(dust,P,[0,1,0],C.map(([a,b])=>[W4[0]+0.5+(a+1)/2*(W4[2]-1),W4[1]+0.5+(b+1)/2*(W4[3]-1)]));
+  };
+
+  /* a metre of board breaks across its middle, and again, until no piece is
+     longer than a forearm. The factory edges stay straight */
+  const shatter=()=>{
+    const E=0.465; let all=[[[-E,-E,0,0],[E,-E,0,0],[E,E,0,0],[-E,E,0,0]]];
+    const span=O=>{ let m=0,v=null; for(const a of O)for(const b of O){ const d=Math.hypot(a[0]-b[0],a[1]-b[1]); if(d>m){ m=d; v=[(b[0]-a[0])/d,(b[1]-a[1])/d]; } } return {m,v}; };
+    for(let g=0;g<12;g++){
+      all.sort((a,b)=>span(b).m-span(a).m); const O=all[0], S=span(O); if(S.m<0.46) break;
+      const mx=O.reduce((q,o)=>q+o[0],0)/O.length+r(-0.08,0.08), mz=O.reduce((q,o)=>q+o[1],0)/O.length+r(-0.08,0.08), a=Math.atan2(S.v[1],S.v[0])+r(-0.6,0.6), nx=Math.cos(a), nz=Math.sin(a);
+      const parts=[[],[]], side=o=>(o[0]-mx)*nx+(o[1]-mz)*nz;
+      O.forEach((A,i)=>{ const B=O[(i+1)%O.length], p=side(A), q=side(B), h=p>=0?0:1; parts[h].push(A);
+        if(p*q<0){ const f=p/(p-q), X=[A[0]+(B[0]-A[0])*f,A[1]+(B[1]-A[1])*f]; parts[h].push([...X,1,0]); parts[1-h].push([...X,A[2],A[3]]); } });
+      if(parts.some(p=>p.length<3)) break;
+      all.splice(0,1,...parts);
+    }
+    return all.map(O=>{
+      const cx=O.reduce((q,o)=>q+o[0],0)/O.length, cz=O.reduce((q,o)=>q+o[1],0)/O.length, out=[];
+      O.forEach((A,i)=>{ const B=O[(i+1)%O.length], l=Math.hypot(B[0]-A[0],B[1]-A[1]), n=A[2]? Math.max(1,Math.round(l/0.10)):1;
+        for(let k=0;k<n;k++){ const f=k/n, w=k? r(-0.02,0.02):0; out.push([A[0]+(B[0]-A[0])*f-(B[1]-A[1])/l*w-cx,A[1]+(B[1]-A[1])*f+(B[0]-A[0])/l*w-cz,A[2],r(0.003,0.011)]); } });
+      return {O:out,cx,cz,R:Math.max(...out.map(o=>Math.hypot(o[0],o[1])))};
+    });
+  };
+  const chip=(q)=>{ const n=5+(r()<0.5?1:0), O=[], a0=r(0,6.28); for(let i=0;i<n;i++){ const a=a0+(i+r(-0.3,0.3))/n*6.283, d=q*r(0.6,1.1); O.push([Math.cos(a)*d,Math.sin(a)*d*0.8,1,r(0.002,0.007)]); } return O; };
+  let K=0; const down=[];
+  const lay=(O,x,z,R,rot,wet,th)=>{ if(!free(x,z,R)||r()<lane(x,z)*0.9) return false; board(O,x,z,rot,K++,wet,th); return true; };
+  const spill=(x,z,n,far)=>{ for(let i=0;i<n;i++){ const a=r(0,6.283), d=far*Math.abs(bell())*1.5; crumb(x+Math.cos(a)*d,z+Math.sin(a)*d,r(0.006,0.013)+0.020*Math.pow(r(),4),r()<0.6? LITTER.core:LITTER.face); } };
+
+  /* along the foot of a wall: (nx,nz) points into the room */
+  const foot=(x,z,nx,nz,len,bad)=>{
+    if(!free(x+nx*0.12,z+nz*0.12,0.06)) return;
+    for(let i=0,n=6+len*(6+16*bad);i<n;i++){ const a=bell()*len*0.62, d=0.022+0.22*Math.pow(r(),2.6); crumb(x+nx*d-nz*a,z+nz*d+nx*a,r(0.005,0.011)+0.016*Math.pow(r(),5),LITTER.plaster); }
+    for(let i=0,n=r(0,2+7*bad)|0;i<n;i++){ const a=bell()*len*0.55, q=0.014+0.036*Math.pow(r(),2), d=q*1.1+0.05+0.20*Math.pow(r(),2); lay(chip(q),x+nx*d-nz*a,z+nz*d+nx*a,q*1.1,0,false,0.007); }
+    for(let i=0,n=r(0,1.2+3*bad)|0;i<n;i++){ const a=bell()*len*0.55, q=r(0.07,0.21), d=q*0.55+r(0.04,0.20); scrap(x+nx*d-nz*a,z+nz*d+nx*a,Math.atan2(nx,-nz)+r(-0.7,0.7),q,q*r(0.3,0.55)); }
+    const w=len*1.25, d=r(0.28,0.45);
+    if([-1,1].every(e=>!wallAt(x+nx*0.1-nz*e*w/2,z+nz*0.1+nx*e*w/2)&&wallAt(x-nx*0.2-nz*e*w/2,z-nz*0.2+nx*e*w/2))) powder(x+nx*(d/2+0.016),z+nz*(d/2+0.016),Math.atan2(-nx,nz),w,d,LITTER.sweep);
+  };
+  for(const t of _tiles.list){
+    if(t.sag) continue;
+    r.at(t.x,t.z);
+    const wet=r()<0.8;
+    if(t.hang){ spill(t.x,t.z,16,0.55); for(let i=0,n=r(1,5)|0;i<n;i++){ const q=r(0.025,0.07); lay(chip(q),t.x+bell()*0.6,t.z+bell()*0.6,q*1.1,0,wet); } }
+    else {
+      for(const p of shatter()){
+        if(r()<0.18) continue;
+        for(let g=0;g<5;g++){ const a=r(0,6.283), d=0.10+0.42*r()*r()+g*0.05, x=t.x+p.cx*1.12+Math.cos(a)*d, z=t.z+p.cz*1.12+Math.sin(a)*d;
+          if(down.some(q=>Math.hypot(q[0]-x,q[1]-z)<(q[2]+p.R)*0.62)) continue;
+          if(lay(p.O,x,z,p.R,r(-0.8,0.8),wet)) down.push([x,z,p.R]); break; }
+      }
+      for(let i=0,n=r(4,9)|0;i<n;i++){ const q=r(0.02,0.055), a=r(0,6.283), d=0.25+0.9*Math.abs(bell()); lay(chip(q),t.x+Math.cos(a)*d,t.z+Math.sin(a)*d,q*1.1,0,wet); }
+      spill(t.x,t.z,46,0.95);
+      if(r()<0.2) steel(t.x+r(-0.7,0.7),t.z+r(-0.7,0.7),r(0,6.28),r(0.35,0.75));
+    }
+    const w=t.hang? r(1.1,1.5):r(1.9,2.6); powder(t.x+r(-0.15,0.15),t.z+r(-0.15,0.15),r(0,6.28),w,w*r(0.8,1),LITTER.dust[r(0,3)|0]);
+    /* and what was kicked out of the way ended up along the nearest wall */
+    if(!t.hang) for(const[dx,dz]of[[1,0],[-1,0],[0,1],[0,-1]]) for(let d=1;d<=4;d+=0.5) if(wallAt(t.x+dx*d,t.z+dz*d)){
+      const e=dx? (Math.floor((t.x+dx*d)/CELL+W/2)+(dx>0?0:1)-W/2)*CELL : (Math.floor((t.z+dz*d)/CELL+H/2)+(dz>0?0:1)-H/2)*CELL;
+      if(r()<0.6) foot(dx?e:t.x+r(-0.5,0.5),dx?t.z+r(-0.5,0.5):e,-dx,-dz,r(0.9,1.8),0.8); break; }
+  }
+  for(const t of _tiles.slipped) if(r.at(t.x,t.z)<0.6){
+    spill(t.x,t.z,r(8,18),0.4); for(let i=0,n=r(1,4)|0;i<n;i++){ const q=r(0.018,0.045); lay(chip(q),t.x+bell()*0.5,t.z+bell()*0.5,q*1.1,0,false); }
+  }
+  /* the walls that shed: under a leak, under the worst mold, and in a corner or two */
+  for(const m of wallDecals){
+    if(m.rotation.x!==0) continue;
+    const p=m.position, a=neglect(p.x,p.z); r.at(p.x,p.z);
+    const mold=m.material.onBeforeCompile===moldCompile;
+    if(r()<(mold? 0.30*a:0.20+0.45*a)){ const nx=Math.sin(m.rotation.y), nz=Math.cos(m.rotation.y); foot(p.x-nx*0.02+nz*r(-0.3,0.3),p.z-nz*0.02-nx*r(-0.3,0.3),Math.round(nx),Math.round(nz),r(0.6,1.5),a); }
+  }
+  for(let cy=1;cy<H-1;cy++)for(let cx=1;cx<W-1;cx++){
+    if(isWall(cx,cy)) continue;
+    for(const[a,b]of[[1,1],[1,-1],[-1,1],[-1,-1]]){
+      if(!isWall(cx+a,cy)||!isWall(cx,cy+b)) continue;
+      const p=cellToWorld(cx,cy), x=p.x+a*CELL/2, z=p.z+b*CELL/2, bad=neglect(p.x,p.z); if(r.at(x+a*0.5,z+b*0.5)>0.14+0.30*bad) continue;
+      for(let i=0,n=9+14*bad;i<n;i++) crumb(x-a*(0.022+0.5*Math.pow(r(),2.5)),z-b*(0.022+0.5*Math.pow(r(),2.5)),r(0.004,0.011),LITTER.plaster);
+      for(let i=0,n=r(1,3+3*bad)|0;i<n;i++){ const q=r(0.012,0.034); lay(chip(q),x-a*(0.05+0.3*Math.pow(r(),2)),z-b*(0.05+0.3*Math.pow(r(),2)),q*1.1,0,false,0.007); }
+      if(r()<0.35+0.4*bad){ const q=r(0.07,0.17); scrap(x-a*r(0.13,0.24),z-b*r(0.13,0.24),r(0,6.28),q,q*r(0.35,0.6)); }
+    }
+  }
+  scene.add(litterMesh([grit,solid,shade,dust]));
+}
+/* One draw, but not the whole level's triangles: they are kept by the 12m square
+   they lie in, and the index holds only the squares in view and short of the
+   fog, layer by layer, and is rewritten only when that set changes. The crumbs
+   (layer 0) stop at GRIT_R, past which one is under a pixel and still shades four. */
+const GRIT_R=14;
+function litterMesh(layers){
+  const nv=layers.reduce((n,B)=>n+B.p.length,0), P=new Float32Array(nv), N=new Float32Array(nv), U=new Float32Array(nv/3*2), sq=new Map(), bs=new THREE.Sphere(), fr=new THREE.Frustum(), pm=new THREE.Matrix4(), fwd=new THREE.Vector3();
+  let b=0;
+  layers.forEach((B,l)=>{
+    P.set(B.p,b*3); N.set(B.n,b*3); U.set(B.u,b*2);
+    for(let k=0;k<B.i.length;k+=3){
+      const a=B.i[k]*3, x=Math.floor(B.p[a]/12), z=Math.floor(B.p[a+2]/12), key=x*64+z;
+      let s=sq.get(key); if(!s) sq.set(key,s={x:(x+0.5)*12,z:(z+0.5)*12,on:0,i:layers.map(()=>[])});
+      s.i[l].push(B.i[k]+b,B.i[k+1]+b,B.i[k+2]+b);
+    }
+    b+=B.p.length/3;
+  });
+  const S=[...sq.values()], g=new THREE.BufferGeometry(), R=12.2;   // the square's half diagonal, and a sheet of dust hung over its edge
+  for(const s of S) s.i=s.i.map(a=>Uint32Array.from(a));
+  g.setAttribute("position",new THREE.BufferAttribute(P,3)); g.setAttribute("normal",new THREE.BufferAttribute(N,3)); g.setAttribute("uv",new THREE.BufferAttribute(U,2));
+  const idx=new THREE.BufferAttribute(new Uint32Array(layers.reduce((n,B)=>n+B.i.length,0)),1); idx.usage=THREE.DynamicDrawUsage; g.setIndex(idx); g.setDrawRange(0,0);
+  const mat=dripMat(texLitter); mat.depthWrite=true;
+  const m=new THREE.Mesh(g,mat); m.renderOrder=LAYER_LITTER;
+  const fill=()=>{ let n=0; for(let l=0;l<layers.length;l++) for(const s of S) if(s.on>(l?0:1)){ idx.array.set(s.i[l],n); n+=s.i[l].length; }
+    g.setDrawRange(0,n); idx.updateRange.count=n; idx.needsUpdate=true; };
+  m.onBeforeRender=(_,{fog},cam)=>{
+    fr.setFromProjectionMatrix(pm.multiplyMatrices(cam.projectionMatrix,cam.matrixWorldInverse)); cam.getWorldDirection(fwd);
+    const e=cam.matrixWorld.elements; let was=false;
+    for(const s of S){
+      bs.center.set(s.x,0,s.z); bs.radius=R;
+      const dx=s.x-e[12], dz=s.z-e[14], seen=dx*fwd.x-e[13]*fwd.y+dz*fwd.z-R<fog.far&&fr.intersectsSphere(bs);
+      const on=!seen? 0 : Math.max(Math.abs(dx),Math.abs(dz))-6<GRIT_R? 2 : 1;
+      if(on!==s.on){ s.on=on; was=true; }
+    }
+    if(was) fill();
+  };
+  return m;
+}
 /* the walls get their real faces only once everything is placed: a geometry
    draws from Math.random for its uuid, and one a cell would move every fixture
    and decal rolled after it. The elevator has carved its cell out by then and
