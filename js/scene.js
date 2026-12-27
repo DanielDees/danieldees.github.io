@@ -1437,48 +1437,52 @@ export function buildLevel(){
 }
 /* ---- the carpet ----
    The original map, and over it the PILE (texCarpetPile) at its own 0.5m
-   repeat: multiplied into the colour and used as the bump map, both at that
-   fine scale, so the tufts shade as tufts under a lamp. three's maps all
-   share the colour map's UVs, so the bump chunk is rewritten to sample the
-   pile's own coordinates. Divided by its mean, the pile is a no-op wherever
-   the mip chain has averaged it out. Matte wherever it is dry: a sheen all
-   over is what turns carpet into sealed concrete. */
+   repeat. What makes it cloth and not a slab with cloth printed on it is how
+   it answers the EYE: you look down between the fibres and only across their
+   tips, the yarn lies one way here and another there, so patches turn lighter
+   and darker as you walk round them, and at the wall it is tucked under. None
+   of it may lift the floor past ten metres. Matte wherever it is dry: a sheen
+   all over is what turns carpet into sealed concrete. */
 const PILE_REP=16;                           // per carpet tile (8m) → 0.5m of pile
+const PILE_D=0.007;                          // metres from the tips down to the backing
 function carpetMaterial(){
-  const m=new THREE.MeshPhongMaterial({map:texCarpet, bumpMap:texCarpetPile, bumpScale:0.0035,
-    specular:0x3a3629, shininess:30});
+  const m=new THREE.MeshPhongMaterial({map:texCarpet, specular:0x3a3629, shininess:30});
   m.onBeforeCompile=sh=>{
     shadeCompile(sh);
     historyCompile(sh);
     sh.uniforms.uPile={value:texCarpetPile};
-    sh.uniforms.uPileRep={value:PILE_REP};
     sh.uniforms.uPileMean={value:texCarpetPile.mean};
-    sh.vertexShader=sh.vertexShader
-      .replace("#include <common>","#include <common>\nuniform float uPileRep;\nvarying vec2 vPileUv;")
-      .replace("#include <uv_vertex>","#include <uv_vertex>\n  vPileUv=vUv*uPileRep;");
     sh.fragmentShader=sh.fragmentShader
-      .replace("#include <common>","#include <common>\nuniform sampler2D uPile;\nuniform float uPileMean;\nvarying vec2 vPileUv;\nfloat pileH;\nfloat pileK;")
-      .replace("#include <bumpmap_pars_fragment>",bumpChunk(`
-  vec2 dx=dFdx(vPileUv), dy=dFdy(vPileUv);
-  return bumpScale*pileK*vec2(texture2D(bumpMap,vPileUv+dx).x-pileH,texture2D(bumpMap,vPileUv+dy).x-pileH);`))
+      .replace("#include <common>","#include <common>\nuniform sampler2D uPile;\nuniform float uPileMean;\nvec2 pileN;")
       .replace("#include <map_fragment>",
 `#include <map_fragment>
   {
     hiS=texture2D(uHist,vShUv); weS=texture2D(uWear,vShUv*${(W*CELL/WEAR_M).toFixed(4)});
-    pileH=texture2D(uPile,vPileUv).r;
     float d=max(shS.a*2.25-0.25,0.0), n=weS.r-0.5;
     float lane=smoothstep(0.12,0.85,hiS.g+n*0.30);
     float wet=max(hiS.r*exp(-d*0.55),hiS.b*0.72)+n*0.17*smoothstep(0.05,0.4,max(hiS.r,hiS.b));
     float soak=smoothstep(0.33,0.60,wet), rim=smoothstep(0.27,0.33,wet)*(1.0-smoothstep(0.33,0.50,wet));
     float dirt=exp(-d*2.4)*(0.35+0.65*hiS.a)+0.25*hiS.a*weS.r;
+    vec3 V=cameraPosition-vec3((vShUv.x-0.5)*${(W*CELL).toFixed(1)},0.0,(vShUv.y-0.5)*${(W*CELL).toFixed(1)});
+    float far=length(V); V/=far;
+    float up=1.0-0.6*max(lane,soak);
+    vec2 slip=V.xz/(V.y+0.30)*vec2(1.0,-1.0)*(${(PILE_D*PILE_REP/8).toFixed(5)}*up), pu=vUv*${PILE_REP.toFixed(1)};
+    float h0=texture2D(uPile,pu).r;
+    vec3 P=texture2D(uPile,pu-slip*(1.0-h0)).rgb;
+    float near=1.0-smoothstep(5.0,10.0,far);
+    float nap=dot(weS.ba-0.5+0.10*(hiS.ra-vec2(0.25,0.5)),V.xz);
     vec3 c=diffuseColor.rgb;
     c=mix(c,dot(c,vec3(0.35,0.5,0.15))*vec3(1.62,1.44,0.92),0.80*lane);
     c*=1.0-0.58*dirt*(1.0-lane);
     c*=mix(vec3(1.0),vec3(0.40,0.37,0.30),soak);
     c*=1.0-0.26*rim;
-    diffuseColor.rgb=c*mix(1.0,pileH/uPileMean,0.42*(1.0-0.5*lane)+0.12*soak);
-    pileK=1.0-0.6*lane; shGloss=soak;
-  }`);
+    c*=1.0+near*up*(0.055*clamp(nap*2.5,-1.0,1.0)-0.10*V.y*V.y);
+    c*=1.0-0.62*(1.0-smoothstep(0.016,0.050,d+0.022*(P.r-0.5)));
+    diffuseColor.rgb=c*mix(1.0,P.r/uPileMean,0.60*(1.0-0.4*lane)+0.12*soak);
+    pileN=(P.gb-0.502)*(1.1*up); shGloss=soak;
+  }`)
+      .replace("#include <normal_fragment_maps>",`#include <normal_fragment_maps>
+  normal=normalize(normal-mat3(viewMatrix)*vec3(pileN.x,0.0,pileN.y));`);
   };
   return m;
 }
