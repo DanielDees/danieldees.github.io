@@ -7,6 +7,7 @@ import { texWall, texCarpet, texCarpetPile, texCeil, texCeilBump, texCeilFoam, t
          freeCanvas, ownedCanvases } from "./textures.js";
 import { $ } from "./utils.js";
 import { readSettings } from "./settings.js";
+import { makeTearTexture, TEAR_M } from "./textures.js";
 
 /* every lit pixel walked all thirty pool lights, though each reaches 11m and
    the unbound ones are dark. Past its distance a light's falloff is exactly
@@ -1156,30 +1157,34 @@ function historyCompile(sh){
    a lamp raking down the wall gives away.
    The drips and the guard rods share this one program (uPaper 0): a drip
    shades with the wall it is on, and the rods' emissive takes their map. */
+let texTear=null;
 function wallCompile(sh){
   shadeCompile(sh);
   historyCompile(sh);
+  if(!texTear) texTear=markShared(makeTearTexture());
+  sh.uniforms.uTear={value:texTear};
   sh.uniforms.uPaper={value:this.userData.paper?1:0};
   sh.fragmentShader=sh.fragmentShader
-    .replace("#include <common>","#include <common>\nuniform float uPaper;\nvec2 paperN;")
+    .replace("#include <common>","#include <common>\nuniform float uPaper;\nuniform sampler2D uTear;\nvec2 paperN;\n#if __VERSION__>=300\n#define rdAt(t,p,l) textureLod(t,p,l)\n#else\n#define rdAt(t,p,l) texture2D(t,p)\n#endif")
     .replace("#include <map_fragment>",`#include <map_fragment>
   paperN=vec2(0.0);
   /* everything that needs a derivative stays outside the branches, or the D3D
      compiler flattens them and every dry wall pays for a wet one */
   float h=vShSel.w;
   hiS=texture2D(uHist,vShUv);
-  weS=texture2D(uWear,vec2(dot(vShUv,vShSel.yx)*${(W*CELL).toFixed(1)}+vShSel.x*1.37,h)/${WEAR_M.toFixed(1)});
-  vec2 dn=vec2(dFdx(weS.r),dFdy(weS.r)), dh=vec2(dFdx(h),dFdy(h));
+  vec2 q=vec2(dot(vShUv,vShSel.yx)*${(W*CELL).toFixed(1)}+vShSel.x*1.37,h), qx=dFdx(q), qy=dFdy(q);
+  weS=texture2D(uWear,q/${WEAR_M.toFixed(1)});
+  vec2 dn=vec2(dFdx(weS.r),dFdy(weS.r)), dh=vec2(qx.y,qy.y);
   if(uPaper>0.5){
     float n=weS.r-0.5, wet=max(hiS.r,hiS.b), damp=0.0, on=smoothstep(${SKIRT_H.toFixed(3)},${(SKIRT_H+0.02).toFixed(3)},h);
     float old=smoothstep(0.25,0.9,hiS.a+n*0.5);
     vec3 c=diffuseColor.rgb;
     c=mix(c,dot(c,vec3(0.35,0.5,0.15))*vec3(1.10,1.0,0.62),0.45*old)*(1.0-0.22*old);
-    if(wet>0.03){
-      float t=${WALL_H.toFixed(2)}-h;
-      /* metres inside each tide line. A stain is darkest at the line it dried
-         back to and pales behind it: filled evenly it is a bush painted on the wall */
-      float rise=hiS.r*1.25-h+n*0.50, fall=hiS.b*1.9-t+n*0.75;
+    /* metres inside each tide line. A stain is darkest at the line it dried
+       back to and pales behind it: filled evenly it is a bush painted on the wall */
+    float rise=hiS.r*1.25-h+n*0.50, fall=hiS.b*1.9-${WALL_H.toFixed(2)}+h+n*0.75;
+    /* every wall is a little damp: these margins are the furthest any of what follows reaches */
+    if(wet>0.03&&max(rise+0.45,fall+0.05)>0.0){
       vec3 e=exp(-max(vec3(rise,rise+0.17,fall),0.0)*vec3(7.0,14.0,4.0));
       float wetR=smoothstep(-0.02,0.025,rise)*(0.40+0.60*e.x)
         +0.35*smoothstep(-0.02,0.02,rise+0.17+0.1*n)*e.y+0.22*smoothstep(0.25,1.0,rise);
@@ -1189,15 +1194,53 @@ function wallCompile(sh){
       c*=mix(vec3(1.0),vec3(0.46,0.40,0.28),damp);
       float up=rise-0.42-h*0.25-max(0.0,1.0-3.0*hiS.r), down=fall-0.85-max(0.0,1.0-3.0*hiS.b);
       float gone=max(up,down)*0.8+n*0.75+(hiS.a-0.72)*0.6;
-      float bare=smoothstep(0.0,0.012,gone)*on, lip=smoothstep(-0.022,-0.006,gone)*(1.0-bare)*on;
-      /* light comes from above: the torn edge overhead throws shade on the
-         plaster, the one underneath catches the lamp */
-      vec2 dg=1.15*dn+(up>down? -1.0:0.8)*dh;
-      float over=clamp(-dot(dg,dh)/(length(dg)*length(dh)+1e-7),-1.0,1.0);
-      vec3 plaster=vec3(0.42,0.36,0.215)*(0.70+0.38*weS.r+0.16*weS.g)*(1.0-0.40*damp);
-      plaster*=1.0-(0.40+0.28*over)*(1.0-smoothstep(0.0,0.055+0.03*over,gone));
-      c=mix(c,c*(1.25-0.45*over)+0.012,lip);
-      c=mix(c,plaster,bare);
+      /* Close to, a tear is not a stain's outline: it is cut again off its own
+         map. Past a few millimetres a pixel it goes back to the soft one. */
+      float px=max(length(qx),length(qy)), near=(1.0-smoothstep(0.0036,0.0064,px))*on;
+      vec3 dry=vec3(0.42,0.36,0.215)*(0.70+0.38*weS.r+0.16*weS.g)*(1.0-0.40*damp), paper=c;
+      if(near<1.0){
+        float bare=smoothstep(0.0,0.012,gone)*on, lip=smoothstep(-0.022,-0.006,gone)*(1.0-bare)*on;
+        /* light comes from above: the torn edge overhead throws shade on the
+           plaster, the one underneath catches the lamp */
+        vec2 dg=1.15*dn+(up>down? -1.0:0.8)*dh;
+        float over=clamp(-dot(dg,dh)/(length(dg)*length(dh)+1e-7),-1.0,1.0);
+        vec3 plaster=dry*(1.0-(0.40+0.28*over)*(1.0-smoothstep(0.0,0.055+0.03*over,gone)));
+        c=mix(c,c*(1.25-0.45*over)+0.012,lip);
+        c=mix(c,plaster,bare);
+      }
+      /* The reads in here name their own mip, so only torn wall pays for them */
+      if(near>0.0&&gone>-0.09){
+        const float S=${(1/TEAR_M).toFixed(5)};
+        /* the field falls about 1.5 a metre, so over that it is metres from the edge.
+           Not measured off dn: that is flat across a grain texel, and shows as squares */
+        const float sl=1.5;
+        float aa=max(px*0.6,0.0005), lod=max(0.0,log2(px*${(texTear.image.width/TEAR_M).toFixed(1)})-0.5);
+        vec4 T=rdAt(uTear,q*S,lod);
+        /* scraps still stuck where the rest came away: whole shards of the same map */
+        float stuck=0.36-0.65*max(weS.a-0.56,0.0);
+        float d=min(gone+(T.r-0.5)*0.17,(T.r-0.5+stuck)*0.6)/sl;
+        float lift=smoothstep(0.50,0.68,weS.a+(weS.g-0.5)*0.2);
+        vec3 sheet=paper*(1.0+0.16*lift*smoothstep(-0.010,0.0,d));       // where it curls off the wall it meets the lamp
+        if(d>-aa){
+          /* neither the shadow nor the pale margin may be lost between two pixels */
+          float len=max(0.0022+0.017*lift,px*1.4), w=max(0.0018+0.0085*smoothstep(0.42,0.62,weS.b),px);
+          vec2 o=q+vec2(0.22,1.0)*len;
+          vec4 T2=rdAt(uTear,o*S,lod);
+          float n2=rdAt(uWear,o*${(1/WEAR_M).toFixed(5)},0.0).r-0.5;
+          float g2=gone+(n2-n)*(up>down? 1.15:1.35)+(up>down? -1.0:0.8)*len;
+          float d2=min(g2+(T2.r-0.5)*0.17,(T2.r-0.5+stuck)*0.6)/sl;
+          /* the print goes first; the paper's own thickness reaches on past it */
+          float off=smoothstep(-aa,aa,d-w*(0.3+1.4*T.g)), off2=smoothstep(-aa,aa,d2-w*(0.3+1.4*T2.g));
+          vec3 pulp=vec3(0.92,0.81,0.54)*(0.62+0.50*T.g)*(1.0-0.42*damp);
+          vec3 face=dry*(0.40+1.20*T.b)*(1.0-0.62*T.a*smoothstep(0.44,0.54,weS.b));
+          /* backing paper that never let go of the paste */
+          float skin=smoothstep(0.0,0.03,(0.5-weS.b)*0.9+(n-0.1)*0.25+(T.r-0.5)*0.30-0.05+(T.g-0.4)*0.05);
+          face=mix(face,vec3(0.58,0.50,0.325)*(0.80+0.16*T.g)*(0.70+0.6*T.b)*(1.0-0.42*damp),skin*0.8);
+          face*=(1.0-(0.62-0.20*lift)*(1.0-off2))*(1.0-0.22*(1.0-smoothstep(0.0,0.045,d)));
+          sheet=mix(mix(sheet,pulp,smoothstep(-aa,aa,d)),face,off);
+        }
+        c=mix(c,sheet,near);
+      }
     }
     diffuseColor.rgb=c;
     paperN=(weS.ba-0.5)*on*(0.07+0.08*old+0.30*damp);

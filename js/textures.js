@@ -541,6 +541,77 @@ export function makeWearTexture(){
   t.generateMipmaps=true; t.needsUpdate=true;
   return t;
 }
+/* ---- how the paper TEARS ----
+   The grain above is centimetres at its finest, which is right for damp and is
+   clay for a tear. This is the tear's own: 0.64m a tile, 1.25mm a texel, read
+   only close to (wallCompile). R moves the torn edge: every shard of paper has
+   its own offset and tilt, so an outline cut through it runs straight for a
+   little, then notches. G is loose fibre, B the plaster's face with the light
+   from overhead already in its pits, A the hairlines. R averages to a half, so
+   the mip chain puts the edge back where the plan had it. */
+export const TEAR_M=0.64;
+export function makeTearTexture(){
+  const N=LOW_TEX?256:512, K=N/512, n2=N*N;
+  let s=40417; const rnd=()=>{ s=(Math.imul(s,1103515245)+12345)&0x7fffffff; return ((s>>>8)&0x3fffff)/0x400000; };
+  const noise=(D,cx,cy,amp)=>{
+    const L=new Float32Array(cx*cy); for(let i=0;i<L.length;i++) L[i]=rnd()*2-1;
+    for(let y=0,k=0;y<N;y++){
+      const v=y*cy/N, j=v|0, g=v-j, fy=g*g*(3-2*g), r0=j*cx, r1=(j+1)%cy*cx;
+      for(let x=0;x<N;x++,k++){
+        const u=x*cx/N, i=u|0, f=u-i, fx=f*f*(3-2*f), b=(i+1)%cx;
+        const p=L[r0+i]+(L[r0+b]-L[r0+i])*fx, q=L[r1+i]+(L[r1+b]-L[r1+i])*fx;
+        D[k]+=(p+(q-p)*fy)*amp;
+      }
+    }
+    return D;
+  };
+  const F=()=>new Float32Array(n2), wx=noise(noise(F(),13,13,0.5),41,41,0.22), wy=noise(noise(F(),13,13,0.5),41,41,0.22);
+  /* shards: nearest seed of a jittered lattice, bent a little by wx/wy */
+  const shards=(D,cx,cy,amp,bend)=>{
+    const C=new Float32Array(cx*cy*5); for(let i=0;i<C.length;i++) C[i]=rnd();
+    for(let y=0,k=0;y<N;y++)for(let x=0;x<N;x++,k++){
+      const u=(x/N)*cx+wx[k]*bend+cx, v=(y/N)*cy+wy[k]*bend+cy, iu=u|0, iv=v|0, i0=u-iu<0.5? iu-1:iu, j0=v-iv<0.5? iv-1:iv;
+      let best=9, val=0;
+      for(let j=j0;j<j0+2;j++)for(let i=i0;i<i0+2;i++){
+        const o=(j%cy*cx+i%cx)*5, dx=u-i-0.2-0.6*C[o], dy=v-j-0.2-0.6*C[o+1], d=dx*dx+dy*dy;
+        if(d<best){ best=d; val=C[o+2]*2-1+(C[o+3]*2-1)*dx*1.3+(C[o+4]*2-1)*dy*1.3; }
+      }
+      D[k]+=val*amp;
+    }
+  };
+  const T=F(), P=F(), G=F(), A=F();
+  shards(T,7,5,0.50,0.7); shards(T,17,13,0.34,0.6); shards(T,41,31,0.20,0.7); noise(T,151,113,0.16);
+  noise(P,7,7,1); noise(P,17,19,0.6); noise(P,43,41,0.34); noise(P,97,101,0.2);
+  const at=(x,y)=>((y|0)&(N-1))*N+((x|0)&(N-1));
+  /* a fibre is a short bent hair; brighter ones lie over the rest */
+  for(let i=0;i<5200;i++){
+    let x=rnd()*N, y=rnd()*N, a=rnd()*6.283; const n=(6+rnd()*26)*K, t=0.35+0.65*rnd(), b=(rnd()-0.5)*0.12/K;
+    for(let j=0;j<n;j++){ const k=at(x,y); if(G[k]<t) G[k]=t; x+=Math.cos(a); y+=Math.sin(a); a+=b; }
+  }
+  for(let i=0;i<4;i++){
+    let x=rnd()*N, y=rnd()*N, a=rnd()*6.283, h=a;
+    for(let j=0,n=(230+rnd()*240)*K;j<n;j++){
+      const k=at(x,y), t=0.55+0.45*rnd(); A[k]=t; if(rnd()<0.35) A[at(x+1,y)]=0.5*t;
+      if(rnd()<0.09/K) a=h+(rnd()-0.5)*1.9;
+      x+=Math.cos(a)*0.8; y+=Math.sin(a)*0.8;
+    }
+  }
+  for(let i=0;i<420;i++){
+    const X=rnd()*N, Y=rnd()*N, r=(0.8+2.4*rnd()*rnd())*K, e1=rnd()*1.2-0.6, q=Math.ceil(r*1.5+1);
+    for(let j=-q;j<=q;j++)for(let e=-q;e<=q;e++){ const d=Math.hypot(e+j*e1,j)/r*(0.7+0.6*rnd()); if(d<1) P[at(X+e,Y+j)]-=0.6*(1-d*d)*Math.min(1,r); }
+  }
+  let mean=0; for(let k=0;k<n2;k++) mean+=T[k]; mean/=n2;
+  const d=new Uint8Array(n2*4), c8=v=>v<0?0:v>255?255:v;
+  for(let y=0,k=0;y<N;y++)for(let x=0;x<N;x++,k++){
+    const o=k*4;
+    d[o]=c8(127.5+(T[k]-mean)*127.5); d[o+1]=c8(G[k]*215+rnd()*40);
+    d[o+2]=c8(128+(P[k]-P[at(x,y+1)])*K*150+P[k]*17+(rnd()-0.5)*26); d[o+3]=c8(A[k]*255);
+  }
+  const t=new THREE.DataTexture(d,N,N,THREE.RGBAFormat);
+  t.wrapS=t.wrapT=THREE.RepeatWrapping; t.magFilter=THREE.LinearFilter; t.minFilter=THREE.LinearMipmapLinearFilter;
+  t.generateMipmaps=true; t.needsUpdate=true;
+  return t;
+}
 /* ---- what has come off the building ----
    One 512×256 sheet for all the litter on level 0's floor (strewLitter,
    scene.js): two drifts of dust (one thrown, one swept along a wall that
