@@ -18,6 +18,7 @@ import { AU, sfxDeath, startLibraryAmbience, startCaveAmbience } from "./audio.j
 import { ui, toast, renderObjectives, setPaused, lockPointer, setLevelChrome, FLOORS,
          setLoadProgress, setLoadReady } from "./ui.js";
 import { igniteClutch, hushCave } from "./cave.js";
+import { warmShockBend } from "./shockbend.js";
 
 /* ---- level 0 is made while the start screen is up ----
    Its build is ~0.2s, but its first frame compiled ~20 shader programs one
@@ -69,6 +70,7 @@ export function prewarmLevel0(){
     try{
       const t0=performance.now();
       while(queue.length && performance.now()-t0<10) warm(queue.shift());
+      if(!queue.length) warmShockBend();
     }catch(e){ console.error(e); queue.length=0; }
     /* the build above was the first fifth of the wait */
     setLoadProgress(0.2+0.8*(1-queue.length/n0));
