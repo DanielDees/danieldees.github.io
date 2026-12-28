@@ -8,6 +8,7 @@ import { AU, panTo, sfxAlert, sfxStinger, sfxGroan, sfxHeartbeat, sfxKnock, sfxS
 import { makeCanvas } from "./textures.js";
 import { ui } from "./ui.js";
 import { die } from "./lifecycle.js";
+import { CINE } from "./cutscene.js";
 
 /* one cached puff texture for every steam sprite and fold-poof: rasterizing
    a fresh canvas per sprite (4 per space-fold, every ~7–13s) was a recurring
@@ -846,7 +847,9 @@ export function monsterWhole(){
    when nobody could see it, or there is nothing left of it to see, and the lamps
    where it is going have sunk before any of it is past the edge. Every objective
    makes it bolder. In one manner that is all it does; in the other it will also
-   come for you from that corner, if you are in reach and have not looked its way. */
+   come for you from that corner, if you are in reach and have not looked its way.
+   The one exception to its corners is a player who has not had it in view for half
+   a minute: then it stands in the open where the next long look will end. */
 const SINK_T=1.75;                     // what the lamps take to follow it (SINK_V, lights.js)
 const NEAR_D=7;                        // nobody gets nearer than this to a corner it is keeping
 const DARK_T=0.35;                     // this long out of all sight before it changes places: a sliver of it one frame ago is still in your eye
@@ -867,12 +870,23 @@ const COVER=8;                         // metres it will walk in view to one
 const AIR_T=0.7;                       // its dark goes after it, so nothing jumps when it does
 const LONE_T=60;                       // watching this long unseen, it may take up the other manner
 const STRIKE_K=0.9;                    // it comes for you from a tenth short of how far it can keep you in sight once it has
+const MISS_T=30;                       // this long since you truly had it in view and it stands where you will look next
+const STAND_SEE=[9.5,10];              // of 255, as showAt reckons it: the least it will stand for (what is drawn can come out 3 under), and what it is held down to where the light would give more
+const STAND_THIN=1.9;                  // a body at opacity o out there covers o^(1/this) of what it covers whole
+const STAND_D=[21,27], STAND_LEAD=0.9; // nearer it would be a thing in the open, and more so the seconds you need to notice it and lose it at the pace you are closing; further no lamp near you reaches the wall behind it
+const STAND_OFF=[0.1,0.8];             // radians past the edge of the frame: a small turn, or the corridor you are about to turn into
+const STAND_RUSH=0.45;                 // walked at, it goes over this long to be gone by KEEP; twice as fast if you break into a run
+const STAND_SHARE=0.6;                 // of its width in view, and you have found it
+const STAND_LOOK=0.15;                 // it asks this often whether the place still holds
+const STAND_WAIT=4;                    // with no such place, this long before it goes back to keeping corners
+const STAND_FOR={watch:45, follow:15}; // unfound, it gives up: the one that comes for you must get back to a corner to do it
 const COME_T=2.5;                      // it was watching you: it need not see you again until it is round its corner
 /* mode: "" about its business · "wait" behind the corner while the lamps sink ·
    "peek" out past it · "back" going in again · "slip" to a corner close by ·
-   "thin" caught in the open, going out where it is */
+   "thin" caught in the open, going out where it is · "stand" where you will look next */
 export const watch={mode:"", unseen:0, spot:0, dark:0, next:8, wait:0, sink:0, had:false, lone:0, from:1, air:1, ear:99, speed:0,
-  cx:0, cz:0, wx:0, wz:0, t:1, far:0, seen:0, eyed:0, linger:0, gx:0, gz:0, hx:0, hz:0, tried:0, show:0, lit:0, wait0:0, out:true, duck:false, open:true, nerve:0, strike:false};
+  cx:0, cz:0, wx:0, wz:0, t:1, far:0, seen:0, eyed:0, linger:0, gx:0, gz:0, hx:0, hz:0, tried:0, show:0, lit:0, wait0:0, out:true, duck:false, open:true, nerve:0, strike:false,
+  missed:0, look:0, stood:0, side:0, yaw:0, turn:0, still:false};
 /* a watcher is one step bolder than the floor is: on the first bottle's footing it was never in your part of the building */
 const bold=k=>clamp((monster.escalation+1)/4,0,1)*(k[1]-k[0])+k[0];
 /* at the first bottle → with everything done. B_SHOW stays clear of SEEN_SHARE, or a peek is looked at and never ends */
@@ -888,7 +902,7 @@ const strikeReach=()=>STRIKE_K*sightMult()*(STATE.sprinting&&STATE.moving? 27.3 
 const solidAt=o=>1-(1-o)*(1-o);        // wire lies over wire: faded, it covers more than its opacity
 function resetWatch(next){
   const q=watch;
-  q.mode=""; q.had=q.strike=false; q.sink=q.dark=q.unseen=q.spot=q.lone=q.tried=q.nerve=0; q.next=next;
+  q.mode=""; q.had=q.strike=q.still=false; q.sink=q.dark=q.unseen=q.spot=q.lone=q.tried=q.nerve=0; q.next=next;
 }
 /* how much light falls on what is behind (x,z), as seen from the eye: the wall
    the look ends on, and the floor on the way to it */
@@ -1066,6 +1080,87 @@ function slip(m,eye,least=SHY[0]+4){
   q.mode="slip"; q.wait=9; m.knockMove=null; m.pauseT=0;
   return true;
 }
+/* ---- it stands where you will look next ---- */
+const _spot={x:0,z:0,a:0,see:0}, _soon={};
+const coverFor=see=>Math.pow(Math.min(1,STAND_SEE[1]/see),STAND_THIN);
+const closing=(dx,dz,d)=> STATE.moving? Math.max(0,(STATE.velX*dx+STATE.velZ*dz)/d) : 0;
+/* what a body standing at (x,z) would take out of the picture once this eye has it; 0, it is no place to stand.
+   `hid`: a wall still covers it, so it may be uncovered in the frame as you walk on */
+function standSee(eye,x,z,give,hid){
+  const dx=x-eye.x, dz=z-eye.z, d=Math.hypot(dx,dz);
+  if(d<STAND_D[0]-give+closing(dx,dz,d)*STAND_LEAD||d>STAND_D[1]+give) return 0;
+  const a=_spot.a=wrap(Math.atan2(-dx,-dz)-eye.yaw), off=Math.abs(a)-eye.half;
+  if((!hid&&off<(give?0:STAND_OFF[0]))||off>STAND_OFF[1]+give*0.2||witness(eye,x,z,true)<7) return 0;
+  const see=showAt(eye,x,z,false);
+  return see<STAND_SEE[0]-give? 0 : see;
+}
+/* where the eye will be in a moment, at the pace you are going */
+function eyeSoon(eye){
+  const sp=Math.hypot(STATE.velX,STATE.velZ); if(!STATE.moving||sp<1) return null;
+  let r=Math.min(sp,5); while(r>0.5&&!sightLine(eye.x,eye.z,eye.x+STATE.velX/sp*(r+0.5),eye.z+STATE.velZ/sp*(r+0.5))) r-=0.5;
+  Object.assign(_soon,eye); _soon.x+=STATE.velX/sp*r; _soon.z+=STATE.velZ/sp*r;
+  return _soon;
+}
+/* the best of them, off the side of the frame you are turning toward. Failing
+   that, one that will be there when you have taken another step or two */
+function findStand(eye){
+  const turn=watch.turn, hi=STAND_D[1], K=hi/CELL|0; let bs=-9, bx=0, bz=0, bsee=0;
+  for(let e=eye,pass=0;e&&pass<2&&bs===-9;pass++,e=eyeSoon(eye)){
+    const c=worldToCell(e.x,e.z);
+    for(let y=-K-1;y<=K+1;y++) for(let x=-K-1;x<=K+1;x++){
+      if(isWall(c.cx+x,c.cy+y)) continue;
+      for(let k=0;k<9;k++){
+        const px=(c.cx+x-W/2+0.5)*CELL+(k%3-1)*1.3, pz=(c.cy+y-H/2+0.5)*CELL+((k/3|0)-1)*1.3;
+        const see=standSee(e,px,pz,0,pass); if(!see) continue;
+        const s=-Math.max(0,Math.abs(_spot.a)-e.half)-Math.max(0,STAND_SEE[1]-see)*0.15+(Math.abs(turn)>0.4&&_spot.a*turn>0? 2 : 0);
+        if(s<=bs||inPool(px,pz)||(pass&&(!hiddenFrom(eye,px,pz)||Math.hypot(px-eye.x,pz-eye.z)<KEEP))) continue;
+        bs=s; bx=px; bz=pz; bsee=see;
+      }
+    }
+  }
+  _spot.x=bx; _spot.z=bz; _spot.see=bsee;
+  return bs>-9;
+}
+function standThere(m){
+  const q=watch, u=m.mesh.userData;
+  m.groanT=Math.max(m.groanT,1.2);
+  putAt(m,_spot.x,_spot.z); u.body.material.opacity=coverFor(_spot.see);
+  q.gx=_spot.x; q.gz=_spot.z; q.side=Math.sign(_spot.a);
+  m.mesh.rotation.y=m.faceAng=Math.atan2(STATE.pos.x-m.pos.x,STATE.pos.z-m.pos.z);
+  m.knockAnim=0; faceYou(m); poseMonster(2,0,"calm");       // you may find it on the next frame, and it must have been standing
+}
+/* one frame of standing there. In the frame it does nothing at all but go out */
+function beStanding(m,dt,d,eye){
+  const q=watch, body=m.mesh.userData.body.material;
+  m.groanT=Math.max(m.groanT,1.2); m.pauseT=0; q.speed=0; m.curSpeed=0;
+  q.still=witness(eye,m.pos.x,m.pos.z)>0;
+  if(q.still){
+    q.spot=shareInView(eye,m.pos.x,m.pos.z)>=STAND_SHARE? q.spot+dt : 0;
+    if(q.spot>=NOTICE_T||d-KEEP<0.3+closing(m.pos.x-eye.x,m.pos.z-eye.z,d)*(STAND_RUSH+0.1)){
+      if(q.spot>=NOTICE_T) q.missed=0;
+      q.had=true; q.mode="thin"; q.from=body.opacity; q.open=true; m.path=[]; q.out=false;           // back to its corners as soon as it has moved off
+    }
+    return;
+  }
+  q.spot=0; q.stood+=dt; q.look-=dt;
+  const turned=Math.abs(q.turn)>0.4&&q.side*q.turn<0;
+  if(q.unseen<DARK_T||q.look>0) return;
+  q.look=STAND_LOOK;
+  const soon=eyeSoon(eye); let see=standSee(eye,m.pos.x,m.pos.z,1,false);
+  if(!see&&soon&&d>=KEEP&&q.dark) see=standSee(soon,m.pos.x,m.pos.z,1,true);
+  if(q.stood<STAND_FOR[m.manner]){
+    if(see&&!turned){ body.opacity=coverFor(see); return; }
+    if(findStand(eye)){ standThere(m); return; }
+    if(see){ body.opacity=coverFor(see); return; }
+  } else q.missed=MISS_T*0.5;
+  if(!away(m,eye)){ const p=farOpenWorldPoint(eye.x,eye.z,44); putAt(m,p.x,p.z); }
+  q.mode="";
+}
+/* the head squared to the body, and no jolt of it due */
+function faceYou(m){
+  const P=m.mesh.userData.P;
+  P.h0=P.h1=P.hy=m.mesh.rotation.y; P.hN=P.t+4; m.twitchDur=0; m.twitchT=Math.max(m.twitchT,1);
+}
 function wayLeft(m){
   let l=0, x=m.pos.x, z=m.pos.z;
   for(const p of m.path){ l+=Math.hypot(p.x-x,p.z-z); x=p.x; z=p.z; }
@@ -1092,7 +1187,7 @@ function gone(m,eye){
     const p=farOpenWorldPoint(eye.x,eye.z,44); putAt(m,p.x,p.z);
     if(q.had){ q.had=false; rollManner(); }
   }
-  q.mode=""; m.pauseT=rand(3,6); q.next=q.out? bold(B_NEXT)*rand(0.7,1.3) : rand(1.5,3); q.out=true; q.lone=0;
+  q.mode=""; q.still=false; m.pauseT=rand(3,6); q.next=q.out? bold(B_NEXT)*rand(0.7,1.3) : rand(1.5,3); q.out=true; q.lone=0;
 }
 /* one frame of it. True while it is keeping to cover: watchStep moves it then */
 function beWatching(m,dt,d,knows){
@@ -1102,20 +1197,29 @@ function beWatching(m,dt,d,knows){
   q.sink=Math.max(0,q.sink-dt); q.speed=0; q.duck=false;
   q.dark=hiddenFrom(eye,m.pos.x,m.pos.z)? q.dark+dt : 0;
   q.unseen=n? 0 : q.unseen+dt;                       // a head turned away can turn back
+  if(dt>0) q.turn+=(wrap(eye.yaw-q.yaw)/dt-q.turn)*Math.min(1,dt*10);
+  q.yaw=eye.yaw;
+  if(!CINE.active) q.missed+=dt;
+  if(q.mode==="stand"){ beStanding(m,dt,d,eye); return q.mode!==""; }
   const inSight=n>0&&isSeen(eye,m.pos.x,m.pos.z,solidAt(body));
   q.spot=inSight? q.spot+dt : 0;
   const close=inSight&&d<STARTLE, seen=close||q.spot>=NOTICE_T;
+  if(seen) q.missed=0;
   if(inSight){ q.had=true; q.lone=0; }
   else if(!n&&(q.lone+=dt)>LONE_T){ q.lone=0; rollManner(); }
   /* noticed in the open it goes out; at its corner it has the corner to go behind */
   if((seen||(n&&d<SHY[0]))&&(!q.mode||(q.mode==="slip"&&q.open))&&d<SHY[0]+4) thin(m,eye);
   if(q.mode==="thin"){
-    q.speed=3.4; m.groanT=Math.max(m.groanT,1.2);
+    q.speed=q.still? 0 : 3.4; m.groanT=Math.max(m.groanT,1.2);
     if(body<=0&&q.air<=0) gone(m,eye);
     return q.mode!=="";
   }
   if(!q.mode){
     if(n){ if(!seen) return false; if(!slip(m,eye)) thin(m,eye); q.speed=3.4; return true; }
+    if(q.missed>MISS_T&&q.unseen>DARK_T&&!witness(eye,m.pos.x,m.pos.z)&&(q.look-=dt)<=0){
+      q.look=STAND_LOOK;
+      if(findStand(eye)){ standThere(m); q.mode="stand"; q.stood=0; q.spot=0; return true; }
+    }
     /* too near, or standing where a turned head would find it */
     if(d<KEEP||(q.unseen>0.7&&!q.dark&&d<=20)){
       if(q.dark>DARK_T&&away(m,eye)) return false;     // nobody could see it go
@@ -1130,7 +1234,7 @@ function beWatching(m,dt,d,knows){
     }
     if(knows) q.next=Math.min(q.next,bold(B_NEXT)*0.5);
     q.next-=dt;
-    if(q.next>0||q.unseen<0.7||q.dark<DARK_T) return false;
+    if(q.next>0||q.unseen<0.7||q.dark<DARK_T||(q.missed>MISS_T&&q.missed<MISS_T+STAND_WAIT)) return false;
     if(takePost(m,eye)) return true;
     q.next=0.3; q.tried+=0.3;
     return false;
@@ -1211,6 +1315,7 @@ function watchStep(m,dt){
   }
   const x=gx-m.pos.x, z=gz-m.pos.z, l=Math.hypot(x,z);
   if(l<(m.path.length?0.02:0.06)){
+    if(q.still) return;
     m.curSpeed=0; m.faceAng=Math.atan2(STATE.pos.x-m.pos.x,STATE.pos.z-m.pos.z);
     return;
   }
@@ -1222,8 +1327,16 @@ function watchStep(m,dt){
    off, and is all there from the moment it has you */
 function veil(m,dt,free){
   const q=watch, mat=m.mesh.userData.body.material, o=mat.opacity, full=bold(B_BODY);
-  m.lurk=free; m.kept=free&&(q.mode==="wait"||q.mode==="peek"||q.mode==="back");
+  m.lurk=free; m.kept=free&&(q.mode==="wait"||q.mode==="peek"||q.mode==="back"||q.mode==="stand"||q.still);
   if(!free){ mat.opacity=Math.min(1,o+dt/0.4); return; }
+  if(q.mode==="stand") return;
+  if(q.still){
+    const eye=STATE.pos, x=m.pos.x-eye.x, z=m.pos.z-eye.z, d=Math.hypot(x,z), c=closing(x,z,d);
+    const left=c? (d-KEEP-0.3)/c-0.1 : 9;
+    mat.opacity=Math.max(0,o-dt*Math.min(q.from*2/STAND_RUSH,Math.max(q.from/bold(B_THIN),left>0? o/left : 99)));
+    if(!mat.opacity) q.air=Math.max(0,q.air-dt/AIR_T);
+    return;
+  }
   if(q.mode==="thin"){
     /* run at, it is out by arm's length: what is left of it goes by the metres left */
     const lo=q.open? SHY[0] : 2.5, hi=q.open? SHY[1] : PRESS;
@@ -1265,7 +1378,7 @@ function takeManner(next){
   const m=monster, u=m.mesh.userData;
   m.manner=manner.next;
   m.path=[]; m.repath=0; m.knockMove=null; m.lurk=m.kept=false;
-  resetStalk(); resetWatch(next);
+  resetStalk(); resetWatch(next); watch.missed=0;
   u.body.visible=true; u.WR.f.value=1; u.body.material.opacity=0;
   watch.sink=SINK_T;
 }
@@ -1564,7 +1677,7 @@ export function updateMonster(dt){
   if(m.state==="wander") changeManner(m);
   /* watching, it has no other business: no alert, hunt, chase or kill below is for it */
   let free=!st.after;
-  if(free) m.state="wander"; else watch.dark=0;
+  if(free) m.state="wander"; else watch.dark=watch.missed=0;
   let stood=free && beWatching(m,dt,d,sees||hears);           // at its corner, or on its way out of sight
   /* …until its corner has been off your screen long enough. It was watching: it knows where you are */
   if(watch.strike){ startAlert(); st.ease=SINK_T; m.lastSeen=STATE.pos.clone(); m.come=COME_T; free=stood=false; }
@@ -1670,8 +1783,11 @@ export function updateMonster(dt){
   const movedSpeed=Math.hypot(m.pos.x-prevX,m.pos.z-prevZ)/Math.max(dt,1e-5);
 
   /* ---- the body: gait from the ground it actually covered ---- */
-  poseMonster(dt, movedSpeed, m.state==="chase"? "chase" : m.state==="alert"? "alert" : "calm");
-  twitchHead(dt, m.state==="chase"||m.state==="alert");
+  if(!watch.still){                                 // found where it stands, not a wire of it moves
+    if(watch.mode==="stand") faceYou(m);
+    poseMonster(dt, movedSpeed, m.state==="chase"? "chase" : m.state==="alert"? "alert" : "calm");
+    twitchHead(dt, m.state==="chase"||m.state==="alert");
+  }
   m.mesh.position.set(m.pos.x, 0, m.pos.z);
   const turnRate = m.state==="alert"? 0.16 : 0.1;   // deliberate, unsettling turn
   m.mesh.rotation.y = angLerp(m.mesh.rotation.y, m.faceAng, 1-Math.pow(1-turnRate,dt*60));
