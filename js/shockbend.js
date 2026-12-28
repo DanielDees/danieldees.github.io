@@ -13,7 +13,7 @@ import { sfxShockwave } from "./audio.js";
 
 /* the strength, in degrees: how far a look along the front's face is bent.
    MAX_DEG is the ceiling no pixel passes, however long its ray grazes. */
-export const BEND_DEG=1.5, MAX_DEG=2;
+export const BEND_DEG=1.2, MAX_DEG=1.6;
 const SPEED=19.23;                       // the ring's own, from lights.js
 const LEAD=3, TRAIL=6, THICK=LEAD+TRAIL; // metres: the rise, and the slow fall behind it (9m is 0.47s to cross you)
 const SRC_Y=1.7, SIGHT=60;               // eye level; and just past the fog, where nothing is left to bend

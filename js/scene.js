@@ -1487,7 +1487,7 @@ export function buildLevel(){
    of it may lift the floor past ten metres. Matte wherever it is dry: a sheen
    all over is what turns carpet into sealed concrete. */
 const PILE_REP=16;                           // per carpet tile (8m) → 0.5m of pile
-const PILE_D=0.007;                          // metres from the tips down to the backing
+const PILE_D=0.014;                          // metres from the tips down to the backing
 function carpetMaterial(){
   const m=new THREE.MeshPhongMaterial({map:texCarpet, specular:0x3a3629, shininess:30});
   m.onBeforeCompile=sh=>{
