@@ -12,7 +12,7 @@ texFor(0);
 export let interactables=[];    // {kind, mesh, label, taken}
 export let exitDoor=null;
 /* level changes rebuild the prop set from scratch */
-export function clearInteractables(){ interactables.length=0; exitDoor=null; }
+export function clearInteractables(){ interactables.length=0; exitDoor=null; fuseHeld=null; }
 export function addInteractable(it){ interactables.push(it); }
 
 /* ---------------- the three things you are sent to find ----------------
@@ -1866,6 +1866,19 @@ export function makeElevator(p,facing,opts={}){
   g.userData.animated=true;                 // doors slide, buttons/sign light during the ride cutscene
   return g;
 }
+/* The fuse is not on the floor until the water is found. Then it is at one of
+   its places near the board: one you are not looking at, if there is one */
+const BOTTLE_APART=20, FUSE_NEAR=25, FUSE_SPOTS=4, FUSE_UNSEEN=30;
+let fuseHeld=null;
+export function spawnFuse(){
+  const h=fuseHeld; if(!h) return;
+  fuseHeld=null;
+  const far=s=>Math.hypot(s.x-STATE.pos.x,s.z-STATE.pos.z);
+  const hid=h.spots.filter(s=>far(s)>FUSE_UNSEEN||!losCells(STATE.pos.x,STATE.pos.z,s.x,s.z));
+  const at=hid.length? hid[Math.floor(Math.random()*hid.length)] : h.spots.reduce((a,b)=>far(b)>far(a)? b : a);
+  h.mesh.position.set(at.x,0,at.z); h.mesh.visible=true;
+  interactables.push({kind:"fuse",mesh:h.mesh,label:"TAKE FUSE",taken:false});
+}
 export function placeProps(){
   const used=new Set(), spawn={cx:W>>1,cy:H>>1};
   const spawnW=cellToWorld(spawn.cx,spawn.cy);
@@ -1881,27 +1894,27 @@ export function placeProps(){
      down a straight sightline from spawn is a free pickup that trivialises the
      opening. Reject any cell with line of sight to spawn; fall back to a plain
      pick if the map is too open to find a hidden spot. */
-  const pickHidden=(minD)=>{
+  const pickHidden=(minD,ok)=>{
     for(let t=0;t<300;t++){
       const c=randomOpenCell(minD);
-      if(used.has(c.cy*W+c.cx)) continue;
+      if(used.has(c.cy*W+c.cx)||(ok&&!ok(c))) continue;
       const p=cellToWorld(c.cx,c.cy);
       if(losCells(spawnW.x,spawnW.z,p.x,p.z)) continue;
       used.add(c.cy*W+c.cx); return c;
     }
-    return pick(minD);
+    return null;
   };
+  /* three bottles are three searches: each in its own quarter of the floor, no two within BOTTLE_APART */
+  const water=[], quarter=c=>(c.cx>spawn.cx?1:0)+(c.cy>spawn.cy?2:0);
+  const apart=c=>water.every(b=>Math.hypot(b.cx-c.cx,b.cy-c.cy)*CELL>=BOTTLE_APART+3);   // each lies up to 1.4 m off the middle of its cell
   for(let i=0;i<3;i++){
-    const c=pickHidden(6+i*2), p=cellToWorld(c.cx,c.cy), b=makeBottle();
+    const minD=6+i*2;
+    const c=pickHidden(minD,c=>apart(c)&&water.every(b=>quarter(b)!==quarter(c)))||pickHidden(minD,apart)||pickHidden(minD)||pick(minD);
+    water.push(c);
+    const p=cellToWorld(c.cx,c.cy), b=makeBottle();
     b.position.set(p.x+rand(-1,1),0,p.z+rand(-1,1));
     scene.add(b);
     interactables.push({kind:"bottle",mesh:b,label:"TAKE ALMOND WATER",taken:false});
-  }
-  {
-    const c=pick(10), p=cellToWorld(c.cx,c.cy), f=makeFuse(true);
-    f.position.set(p.x+rand(-1,1),0,p.z+rand(-1,1));
-    scene.add(f);
-    interactables.push({kind:"fuse",mesh:f,label:"TAKE FUSE",taken:false});
   }
   {
     let c,dir;
@@ -1923,6 +1936,24 @@ export function placeProps(){
     const br=makeBreaker(bp,dir.fy);
     scene.add(br);
     interactables.push({kind:"breaker",mesh:br,label:"INSERT FUSE",taken:false});
+    /* the fuse's places: within FUSE_NEAR of the board by the way you would walk, never 25 m through a wall */
+    const f=makeFuse(true); f.visible=false; scene.add(f);
+    const steps=new Map([[c.cy*W+c.cx,0]]), open=[c], near=[];
+    for(let k=0;k<open.length;k++){
+      const o=open[k], n=steps.get(o.cy*W+o.cx), q=cellToWorld(o.cx,o.cy);
+      if(n>=2&&!used.has(o.cy*W+o.cx)&&Math.hypot(q.x-bp.x,q.z-bp.z)<=FUSE_NEAR-2.5) near.push(o);
+      if(n<6) for(const[dx,dy]of DIRS){
+        const x=o.cx+dx, y=o.cy+dy;
+        if(!isWall(x,y)&&!steps.has(y*W+x)){ steps.set(y*W+x,n+1); open.push({cx:x,cy:y}); }
+      }
+    }
+    if(!near.length) near.push(c);
+    const spots=[];
+    while(spots.length<FUSE_SPOTS&&near.length){
+      const o=near.splice(Math.floor(Math.random()*near.length),1)[0], q=cellToWorld(o.cx,o.cy);
+      used.add(o.cy*W+o.cx); spots.push({x:q.x+rand(-1,1),z:q.z+rand(-1,1)});
+    }
+    fuseHeld={mesh:f,spots};
   }
   {
     let best=null,bestD=-1;
@@ -1957,7 +1988,8 @@ export function placeProps(){
   /* the elevator carve is done — collapse the surviving wall boxes into one
      mesh, then freeze every static object so it stops paying per-frame matrix
      cost (entities are added after this returns) */
-  strewLitter([{...spawnW,r:1.5},...interactables.map(i=>({x:i.mesh.position.x,z:i.mesh.position.z,r:i.kind==="exit"? 2.2:1.3}))]);
+  strewLitter([{...spawnW,r:1.5},...interactables.map(i=>({x:i.mesh.position.x,z:i.mesh.position.z,r:i.kind==="exit"? 2.2:1.3})),
+    ...fuseHeld.spots.map(s=>({x:s.x,z:s.z,r:1.3}))]);
   mergeDecals();
   mergeWallMeshes();
   freezeStaticScene();

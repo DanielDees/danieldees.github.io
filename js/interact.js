@@ -2,7 +2,7 @@
 import { STATE, KEYS, TOUCH, monster } from "./state.js";
 import { CELL, worldToCell, isWall } from "./map.js";
 import { scene } from "./scene.js";
-import { interactables } from "./props.js";
+import { interactables, spawnFuse } from "./props.js";
 import { sfxPickup, sfxClunk, sfxDiscPickup, sfxDiscInsert, sfxStrikerTick, sfxDoorRattle } from "./audio.js";
 import { ui, renderObjectives, toast } from "./ui.js";
 import { escalateMonster } from "./monster.js";
@@ -35,7 +35,7 @@ export function tryInteract(){
     if(STATE.bottles===1){
       if(!monster.active && monster.wakeT<=0) monster.wakeT=4;
     } else escalateMonster();
-    if(STATE.bottles>=3 && STATE.objective===0) STATE.objective=1;
+    if(STATE.bottles>=3 && STATE.objective===0){ STATE.objective=1; spawnFuse(); }
   } else if(it.kind==="fuse"){
     if(STATE.objective<1){sfxClunk();return;}            // not yet — water first
     it.taken=true; scene.remove(it.mesh); sfxPickup();
