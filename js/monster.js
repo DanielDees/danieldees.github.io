@@ -786,10 +786,11 @@ function glimpse(eye,x,z){
 }
 /* SEEN is what makes it leave, and only that. Whether it may be somewhere else
    the next frame is asked of glimpse and witness, to which a sliver is a sighting. */
-const SEEN_SHARE=0.30;                 // of its width, inside the frame and clear of the rock
+const SEEN_SHARE=[0.10,0.15,0.25];     // of its width, inside the frame and clear of the rock: at one bottle, at two, and from the third on
 const SEEN_LEFT=1.2;                   // of 255: a tenth of what it takes out of the dark at arm's length
 const SEEN_EDGE=0.05;                  // of the frame, each side: nobody is looking there
 const SEEN_FAR=25;                     // past this it is a shape in the dark, and nobody is sure of one
+const seenShare=()=>SEEN_SHARE[clamp(monster.escalation,0,2)];
 /** How much of the width of a body at (x,z) the eye has, 0…1. */
 export function shareInView(eye,x,z){
   const dx=x-eye.x, dz=z-eye.z, d=Math.hypot(dx,dz);
@@ -815,7 +816,7 @@ export function leftToSee(eye,x,z,solid){
   const t=clamp((Math.hypot(x-eye.x,z-eye.z)-5.4)/49.6,0,1), clear=1-t*t*(3-2*t);
   return solid*(4.5*clear+68*backdrop(eye,x,z,0));
 }
-const isSeen=(eye,x,z,solid)=>Math.hypot(x-eye.x,z-eye.z)<=SEEN_FAR && leftToSee(eye,x,z,solid)>=SEEN_LEFT && shareInView(eye,x,z)>=SEEN_SHARE;
+const isSeen=(eye,x,z,solid)=>Math.hypot(x-eye.x,z-eye.z)<=SEEN_FAR && leftToSee(eye,x,z,solid)>=SEEN_LEFT && shareInView(eye,x,z)>=seenShare();
 const _eye={x:0,y:0,z:0,yaw:0,pitch:0,th:1,tw:1,half:1}, _next={};
 export function playerEye(){
   const o=_eye;
@@ -856,6 +857,7 @@ const PAD=0.42;                        // rock this near its middle is in its wa
 const KEEP=20;                         // unseen and away from its corner, it lets you get no nearer than this
 const AWAY=[25,36];                    // where it goes when a sighting is over: out of reach of its own rumble
 const NOTICE_T=0.4;                    // in sight this long before it lets on: an eye takes that long to get to it
+const STARTLE=10;                      // …and nearer than this it does not wait to be sure
 const PRESS=10;                        // its corner gone from behind it and nowhere to run: what is left of it goes by the metres inside this
 const SHY=[12,20];                     // away from any corner it is never there to be seen nearer than this: what is left of it goes by the metres left
 const DUCK_V=3.4;                      // back behind its corner with your eye on it: a flinch, not a walk
@@ -1102,7 +1104,7 @@ function beWatching(m,dt,d,knows){
   q.unseen=n? 0 : q.unseen+dt;                       // a head turned away can turn back
   const inSight=n>0&&isSeen(eye,m.pos.x,m.pos.z,solidAt(body));
   q.spot=inSight? q.spot+dt : 0;
-  const seen=q.spot>=NOTICE_T;
+  const close=inSight&&d<STARTLE, seen=close||q.spot>=NOTICE_T;
   if(inSight){ q.had=true; q.lone=0; }
   else if(!n&&(q.lone+=dt)>LONE_T){ q.lone=0; rollManner(); }
   /* noticed in the open it goes out; at its corner it has the corner to go behind */
@@ -1169,17 +1171,17 @@ function beWatching(m,dt,d,knows){
   }
   if(q.mode==="wait"){
     q.gx=rx; q.gz=rz;
-    if(!holds||cd<Math.max(NEAR_D+2,near)||q.wait<=0){ q.mode="back"; }
+    if(!holds||close||cd<Math.max(NEAR_D+2,near)||q.wait<=0){ q.mode="back"; }
     /* it does not step out under your eyes, or behind your back; and it holds on for the
        light behind it to come up, until you are nearly on it or it has waited long enough */
     else if(!q.sink&&off>0.16&&off<0.85&&roomFor(p.x,p.z)&&!inPool(p.x,p.z)&&glimpse(eye,p.x,p.z)&&q.lit<=SHOW[1]+2*SHOW_SLACK
-      &&(cd<NEAR_D+SHOW_HOLD||q.wait<q.wait0*0.4||q.lit>=q.show-SHOW_SLACK)){ q.mode="peek"; q.far=cd; q.out=true; q.tried=0; }
+      &&(cd<STARTLE+SHOW_HOLD||q.wait<q.wait0*0.4||q.lit>=q.show-SHOW_SLACK)){ q.mode="peek"; q.far=cd; q.out=true; q.tried=0; }
   }
   if(q.mode==="peek"){
     q.gx=p.x; q.gz=p.z;
     if(inSight){ q.seen+=dt; if(off<0.24) q.eyed+=dt; }
     /* …and with more of it out than it meant, it does not stay to be looked at */
-    if(!holds||q.eyed>q.linger||q.seen>bold(B_DWELL)||q.wait<=0||cd<near||cd<q.far-5||!roomFor(p.x,p.z)||q.lit>SHOW[1]+3*SHOW_SLACK
+    if(!holds||close||q.eyed>q.linger||q.seen>bold(B_DWELL)||q.wait<=0||cd<near||cd<q.far-5||!roomFor(p.x,p.z)||q.lit>SHOW[1]+3*SHOW_SLACK
       ||(seen&&shareInView(eye,m.pos.x,m.pos.z)>bold(B_SHOW)+0.3)){ q.mode="back"; if(n) m.curSpeed=Math.max(m.curSpeed,2); }
   }
   if(q.mode==="back"){
