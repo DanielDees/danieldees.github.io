@@ -7,11 +7,13 @@ import { STATE, monster, spider } from "./state.js";
 import { lights, lightPool, hemi, LIGHT_BIND_RADIUS, LIGHT_FADE_START } from "./scene.js";
 import { AU, panTo, sfxFlickTick } from "./audio.js";
 import { WALL_H } from "./map.js";
+import { practicalLights, stripGlass } from "./library.js";
 
 const FLICKER_PATTERNS=5;
 /* the breaker's power-on: SURGE_DIP of brown-out as the load comes on, then
    a ring rolling out from the board at SURGE_V, each tube striking as it passes */
 const SURGE_DIP=0.4, SURGE_V=24, SURGE_T=0.8; // 0 strobe · 1 stutter · 2 brown-out sag · 3 blink-off · 4 dying sputter
+const SINK_V=0.6;                            // monster.js waits this out before it shows itself (SINK_T)
 function panelValue(L,t){
   if(L.mode==="steady") return 0.92+Math.sin(t*1.7+L.phase)*0.06;
   if(L.warm){
@@ -76,6 +78,9 @@ export function updateLights(dt,t){
      in THE END the librarian carries the same tell */
   const disPos = STATE.level===0? (monster.active? monster.pos:null)
                                 : (spider.active? spider.pos:null);
+  /* a watcher at its corner is a shape against the light behind it, or it is nothing:
+     the lamps it leans out against neither sink for it nor stutter */
+  const kept=STATE.level===0&&monster.lurk&&monster.kept;
   for(const L of lights){
     const dl=Math.hypot(L.world.x-px,L.world.z-pz);
     /* the AOE is centered on the ENTITY: panels near IT misbehave,
@@ -85,9 +90,13 @@ export function updateLights(dt,t){
       const dm=Math.hypot(L.world.x-disPos.x,L.world.z-disPos.z);
       near=clamp(1-dm/(22*escD),0,1);   // disruption AOE, widening per objective
     }
+    /* it changes places unseen, and the lamps are slower than it is: where it is
+       going sinks by degrees with nothing there yet, where it was comes back */
+    if((monster.lurk||monster.ease)&&STATE.level===0) near=clamp(near,L.near-dt*SINK_V,L.near+dt*SINK_V);
     L.near=near;                 // pool dimming reads this below
+    if(STATE.level===0) L.sunk=clamp(monster.lurk&&!kept?near:0,(L.sunk||0)-dt*SINK_V,(L.sunk||0)+dt*SINK_V);
     L.timer-=dt;
-    if(near>0.2) L.timer-=dt*near*7.7;     // its approach collapses calm periods already in progress
+    if(near>0.2&&!kept) L.timer-=dt*near*7.7;     // its approach collapses calm periods already in progress
     if(L.mode==="steady"){
       if(L.timer<=0){
         /* fungus NEVER bursts. Flicker is a failing ballast — a fluorescent
@@ -95,7 +104,7 @@ export function updateLights(dt,t){
            straight from the electric floors, it just looked wrong on the
            mushrooms. They keep their slow idle breathe and their region
            die-back (mul2) when a brood burns; that is all. */
-        const canBurst = !L.cold && (L.flickery || L.warm || near>0.2);
+        const canBurst = !L.cold && (L.flickery || L.warm || (near>0.2&&!kept));
         if(canBurst){
           L.mode="burst";
           L.pattern=Math.floor(Math.random()*FLICKER_PATTERNS);
@@ -202,7 +211,9 @@ export function updateLights(dt,t){
       L.glowMat.color.setRGB(vb*bp,
         lerp(lerp(0.97,0.90,L.dimY),0.60,warmth)*vb*bp,
         lerp(lerp(0.88,0.62,L.dimY),0.26,warmth)*vb*bp);
-      if(L.warm) L.tubeMat.color.setRGB(v,v,v);   // gradient map supplies the hue
+      /* a dying troffer wears the warm filament map; THE END's strips all wear
+         the plain one, so a dying strip takes its orange from the colour below */
+      if(L.warm&&STATE.level!==1) L.tubeMat.color.setRGB(v,v,v);
       else L.tubeMat.color.setRGB(vb,
         lerp(lerp(0.965,0.89,L.dimY),0.60,warmth)*vb,
         lerp(lerp(0.81,0.56,L.dimY),0.26,warmth)*vb);
@@ -245,6 +256,8 @@ export function updateLights(dt,t){
   const TUBE_SPLIT_D=10;
   const setJob=(n,x,z,y,I,L)=>{ const j=_jobs[n]||(_jobs[n]={}); j.x=x; j.z=z; j.y=y; j.I=I; j.L=L; };
   let jobsN=0;
+  const lib=STATE.level===1;
+  if(lib) for(const p of practicalLights()) if(jobsN<lightPool.length) setJob(jobsN++, p.x,p.z,p.y, p.I, p);
   for(let ci=0; ci<candN; ci++){
     if(jobsN>=lightPool.length) break;
     const L=_cand[ci].L, dist=Math.sqrt(_cand[ci].d2);
@@ -252,7 +265,8 @@ export function updateLights(dt,t){
     fade=fade*fade*(3-2*fade); // smoothstep
     /* dying tubes cast half the light; the entity's aura physically dims
        fixtures around it so floor & walls darken with it in true 3D */
-    const I=base*L.on*fade*(L.warm? 0.5:L.bright)*(1-(L.near||0)*0.35);
+    /* …and deeper yet while it is only stalking: it keeps to the dark it makes */
+    const I=base*L.on*fade*(L.warm? 0.5:L.bright)*(1-(L.near||0)*0.35)*(1-(L.sunk||0)*0.45);
     const fy=L.fixY||WALL_H-0.5;
     if(!L.fixY && dist<TUBE_SPLIT_D && jobsN+2<=lightPool.length){
       setJob(jobsN++, L.world.x, L.world.z-0.32, fy, I*0.55, L);
@@ -265,6 +279,7 @@ export function updateLights(dt,t){
       const j=_jobs[i];
       pl.position.x=j.x; pl.position.z=j.z; pl.position.y=j.y;
       pl.intensity=j.I;
+      pl.distance=j.L.reach||11;
       /* warmth >1 (shockwave) extrapolates the gradient into red — clamp so
          the channels never go negative and subtract light */
       if(j.L.cold){                                // fungus glow: the colony's own cold color
@@ -300,4 +315,5 @@ export function updateLights(dt,t){
                  : STATE.level===1? (STATE.libDim? 0.032:0.048)
                  : (STATE.powerOn? 0.10:0.08)) * STATE.ambDim;
   hemi.intensity = lerp(hemi.intensity, hemiTgt, 0.1);
+  if(lib) stripGlass(t);
 }

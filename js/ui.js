@@ -1,6 +1,6 @@
 /* ---------------- HUD, overlays, settings & mixer ---------------- */
 import { $, clamp } from "./utils.js";
-import { STATE } from "./state.js";
+import { STATE, TOUCH, LOOK } from "./state.js";
 import { AU, applyVolumes, audioInit } from "./audio.js";
 import { renderer, setRenderQuality } from "./scene.js";
 import { SETTINGS_KEY, readSettings } from "./settings.js";
@@ -154,11 +154,56 @@ export function renderObjectives(force=false){
   if(ui.stats.innerHTML!==strip) ui.stats.innerHTML=strip;
 }
 
-export function lockPointer(){ renderer.domElement.requestPointerLock(); }
+/* a phone has no pointer to lock (and no requestPointerLock to call): the
+   touch layer steers the view there, and MENU pauses */
+let wantLock=false, askedAt=0, byPromise=false, retryT=null, watchT=null;
+const needsLock=()=> !TOUCH.on && !!renderer.domElement.requestPointerLock;
+const isLocked=()=> document.pointerLockElement===renderer.domElement;
+export const isRunning=()=> STATE.playing&&!STATE.paused&&!STATE.dead&&!STATE.won;
+export function lockPointer(){
+  if(!needsLock()) return;
+  wantLock=true; askedAt=performance.now();
+  askLock({unadjustedMovement:true}); watchLock();
+}
+function askLock(opt){
+  clearTimeout(retryT);
+  /* raw counts where the browser has them: Chrome reads the adjusted ones off a hidden cursor it keeps
+     throwing back to the middle of the window, and a fast hand gets a throw handed over as movement */
+  let p; try{ p=renderer.domElement.requestPointerLock(opt); }catch(e){ if(opt) askLock(); else lockRefused(e); return; }
+  byPromise=!!(p&&p.then);
+  if(byPromise) p.then(()=>{ LOOK.raw=!!opt; lockLanded(); },
+    e=>{ LOOK.raw=false; if(opt&&e&&e.name==="NotSupportedError") askLock(); else lockRefused(e); });
+}
+/* the menu a resume came from stays up until the lock lands: without one the mouse
+   steers nothing, the cursor is hidden and Escape has no lock to drop */
+export function lockLanded(){
+  if(!isLocked()) return;
+  if(!wantLock){ document.exitPointerLock(); return; }
+  if(STATE.playing&&STATE.paused&&!STATE.dead&&!STATE.won){ hideMenus(); setPaused(false); }
+}
+function lockRefused(e){
+  if(!wantLock||isLocked()) return;
+  if(isRunning()){ openPause(); return; }
+  /* Chrome turns every request down for about a second after Escape has dropped a lock */
+  if((!e||e.name!=="NotAllowedError")&&performance.now()-askedAt<2000)
+    retryT=setTimeout(()=>{ if(wantLock&&!isLocked()) askLock({unadjustedMovement:true}); },300);
+}
+export function lockErrored(){ if(!byPromise) lockRefused(); }
+/* a request can also go unanswered */
+function watchLock(){
+  clearTimeout(watchT);
+  watchT=setTimeout(()=>{ if(needsLock()&&!isLocked()&&isRunning()) openPause(); },2000);
+}
+function hideMenus(){ for(const o of [ui.how,ui.pause,ui.sound]) o.classList.add("hide"); }
+function resumeGame(){
+  if(needsLock()) lockPointer();
+  else { hideMenus(); setPaused(false); }
+}
 
 /* ---------------- overlay logic ---------------- */
 export function setPaused(p,keepAudio=false){
   STATE.paused=p;
+  if(p){ wantLock=false; clearTimeout(retryT); } else watchLock();
   if(AU.ctx){ if(p&&!keepAudio) AU.ctx.suspend(); else AU.ctx.resume(); }
 }
 export function anyOverlayOpen(){
@@ -208,10 +253,10 @@ export function openHow(from="game"){
   }
 }
 export function closeHow(){
+  if(howFrom==="game"){ resumeGame(); return; }
   ui.how.classList.add("hide");
   if(howFrom==="start") return;                       // the title screen is still behind it
-  if(howFrom==="pause"){ ui.pause.classList.remove("hide"); setPaused(true); return; }
-  setPaused(false); lockPointer();
+  ui.pause.classList.remove("hide"); setPaused(true);
 }
 export function toggleHow(){
   if(ui.how.classList.contains("hide")) openHow(STATE.playing?"game":"start");
@@ -225,11 +270,9 @@ export function toggleSound(fromPause=false){
     ui.sound.classList.remove("hide");
     setPaused(true,true);                 // pause logic, keep audio audible for mixing
     if(document.pointerLockElement) document.exitPointerLock();
-  } else {
-    ui.sound.classList.add("hide");
-    if(soundFromPause){ ui.pause.classList.remove("hide"); setPaused(true); }
-    else { setPaused(false); lockPointer(); }
-  }
+  } else if(soundFromPause){
+    ui.sound.classList.add("hide"); ui.pause.classList.remove("hide"); setPaused(true);
+  } else resumeGame();
 }
 /* the single MENU [ESC] HUD button opens the pause sheet, which already
    links out to How to Play and Options */
@@ -257,13 +300,66 @@ wire("btnHow2",()=>openHow("pause"));
 wire("btnSound2",()=>toggleSound(true));
 wire("btnSoundClose",()=>toggleSound(soundFromPause));
 wire("btnResume",()=>closeHow());
-wire("btnUnpause",()=>{ui.pause.classList.add("hide");setPaused(false);lockPointer();});
+wire("btnUnpause",()=>resumeGame());
 wire("btnStart",()=>{
   audioInit();
   ui.start.classList.add("hide");
   ui.how.classList.add("hide");
+  goFullscreen();
   startGame();
 });
+/* ---- the PLAY button is also the loading bar ----
+   The markup ships it disabled and reading LOADING; lifecycle's prewarm
+   reports its progress here and hands it over when level 0 is built and its
+   shaders are compiled. A button that looks ready and does nothing for the
+   seconds a phone needs is the worst of both. */
+export function setLoadProgress(p){
+  const b=$("btnStart"); if(!b||!b.disabled) return;
+  const pct=Math.round(clamp(p,0,1)*100);
+  b.style.setProperty("--p",pct+"%");
+  b.textContent=`LOADING ${pct}%`;
+}
+export function setLoadReady(){
+  const b=$("btnStart"); if(!b) return;
+  b.disabled=false; b.textContent="PLAY"; b.style.removeProperty("--p");
+}
+
+/* ---- the device around the page ---- */
+{
+  const ua=navigator.userAgent||"";
+  /* an iPad asks for the desktop site by default and calls itself a Mac */
+  const ios=/iPhone|iPad|iPod/.test(ua)||(/Macintosh/.test(ua)&&navigator.maxTouchPoints>1);
+  const standalone=navigator.standalone===true||
+    (typeof matchMedia==="function"&&matchMedia("(display-mode: standalone), (display-mode: fullscreen)").matches);
+  document.body.classList.toggle("ios",ios);
+  document.body.classList.toggle("standalone",standalone);
+}
+/* Android can go properly full screen and hold itself sideways; an iPhone
+   can do neither from a page (it gets there from the Home Screen instead),
+   so this asks only where both halves exist and shrugs off a refusal */
+function goFullscreen(){
+  /* Android only by name: an iPad HAS requestFullscreen, and its full screen
+     puts a close button over the game and leaves on a downward swipe */
+  if(!TOUCH.on||!/Android/.test(navigator.userAgent||"")) return;
+  const el=document.documentElement, so=screen.orientation;
+  if(!el.requestFullscreen||!so||!so.lock) return;
+  try{
+    const p=el.requestFullscreen({navigationUI:"hide"});
+    if(p&&p.then) p.then(()=>so.lock("landscape")).catch(()=>{});
+  }catch(e){}
+}
+/* leaving the app (a call, the home gesture, another tab) or turning the
+   phone upright has to stop the clock: on a desktop the pointer lock dropping
+   does this, and a phone has no lock to drop */
+function pauseIfPlaying(){
+  if(isRunning()) openPause();
+}
+document.addEventListener("visibilitychange",()=>{ if(document.hidden&&TOUCH.on) pauseIfPlaying(); });
+{
+  const upright=typeof matchMedia==="function"? matchMedia("(orientation: portrait)") : null;
+  const turned=()=>{ if(upright.matches&&TOUCH.on) pauseIfPlaying(); };
+  if(upright){ if(upright.addEventListener) upright.addEventListener("change",turned); else if(upright.addListener) upright.addListener(turned); }
+}
 wire("btnRespawn",()=>{
   ui.death.classList.add("hide");
   respawn(); setPaused(false); lockPointer();

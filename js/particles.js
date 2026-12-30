@@ -7,42 +7,45 @@
      · it MELTS into the floor — alpha falls off over the last `soft` metres
        above y=0, so a ground shroud reads as dust lying on the carpet
        instead of as panes stood up in it;
-     · it is lit from above — a lighter crown and a darker belly on every
-       puff, which is what gives a cloud of them a volume at all;
+     · it is lit from above, by the slope of its own billows, which is what
+       gives a cloud of them a volume at all, and from below by `glow`;
      · it is sorted back to front every frame on the CPU (a few hundred
        floats), so overlapping billows composite in the right order.
    Debris is two InstancedMeshes (clods and carpet shreds) that fly, bounce
    once and LIE WHERE THEY LAND — the dig leaves its spoil on the floor. */
-import { makeCanvas } from "./textures.js";
+import { makeCanvas, blurFill } from "./textures.js";
 import { rand } from "./utils.js";
 import { markShared } from "./scene.js";
 
 let ATLAS=null;
-/* four puffs on one 2×2 atlas: soft lumps plus a coarse grain, because a
-   smooth radial falloff is fog and dust has dirty edges */
+/* four puffs on one 2×2 atlas: boiling cloud, its edge eaten into by the same
+   noise that lumps it, because a smooth radial falloff is fog and dust has
+   dirty edges. Red and green are the slope of the billow, which the shader
+   turns with the puff and lights; blue is how deep in a fold it lies. */
 function puffAtlas(){
   if(ATLAS) return ATLAS;
   ATLAS=makeCanvas(512,512,(g,w,h)=>{
-    g.clearRect(0,0,w,h);
-    for(let v=0;v<4;v++){
-      const ox=(v%2)*256, oy=Math.floor(v/2)*256, c=128;
-      g.save(); g.beginPath(); g.rect(ox,oy,256,256); g.clip();
-      const lumps=6+v*3;
-      for(let i=0;i<lumps;i++){
-        const a=Math.random()*Math.PI*2, rr=Math.random()*(30+v*12);
-        const x=ox+c+Math.cos(a)*rr, y=oy+c+Math.sin(a)*rr, r=40+Math.random()*(34+v*8);
-        const gr=g.createRadialGradient(x,y,0,x,y,r);
-        gr.addColorStop(0,"rgba(255,255,255,0.30)"); gr.addColorStop(0.55,"rgba(255,255,255,0.13)");
-        gr.addColorStop(1,"rgba(255,255,255,0)");
-        g.fillStyle=gr; g.beginPath(); g.arc(x,y,r,0,Math.PI*2); g.fill();
+    const S=256, N=64, roll=n=>Float32Array.from({length:n},()=>Math.random());
+    const lat=roll(N*N), GR=14030, grit=roll(GR);     // no multiple of a row, so the grit never lines up
+    const vn=(x,y)=>{ const i=Math.floor(x), j=Math.floor(y), f=x-i, e=y-j, u=f*f*(3-2*f), v=e*e*(3-2*e), a=i&63, b=(i+1)&63, c=(j&63)*N, d=((j+1)&63)*N;
+      return (lat[c+a]*(1-u)+lat[c+b]*u)*(1-v)+(lat[d+a]*(1-u)+lat[d+b]*u)*v; };
+    const im=g.createImageData(w,h), D=im.data, H=new Float32Array(S*S), G=new Float32Array(S*S);
+    for(let c=0;c<4;c++){
+      const ox=(c%2)*S, oy=(c>>1)*S, q=c*17.3;
+      for(let y=0;y<S;y++) for(let x=0;x<S;x++){
+        const px=(x+0.5)/S-0.5, py=(y+0.5)/S-0.5, wx=(vn(px*7+q,py*7+3)-0.5)*0.16, wy=(vn(px*7+9,py*7+q)-0.5)*0.16, X=px+wx, Y=py+wy;
+        const r=Math.hypot(X,Y)*2, b=k=>1-Math.abs(vn(X*k+q*1.7,Y*k+q)*2-1);       // billows: round on top, creased between
+        const f=Math.max(0,1-r*r*1.25), b1=b(5.3), b2=b(11);
+        G[y*S+x]=f*0.3+b1*0.34+b2*0.12;                                             // only the big billows are lit: lit fine, a cloud is a boulder
+        H[y*S+x]=f*0.66+(b1*0.5+b2*0.3+b(24)*0.2)*0.5-0.27;
       }
-      for(let i=0;i<900;i++){
-        const a=Math.random()*Math.PI*2, rr=Math.pow(Math.random(),0.6)*112, fall=1-rr/112;
-        g.fillStyle=`rgba(255,255,255,${(0.04+Math.random()*0.18)*fall*fall})`;
-        g.fillRect(ox+c+Math.cos(a)*rr,oy+c+Math.sin(a)*rr,1+Math.random()*3,1+Math.random()*3);
+      for(let y=0;y<S;y++) for(let x=0;x<S;x++){
+        const k=y*S+x, v=H[k], i=((oy+y)*w+ox+x)*4, ed=Math.min(1,Math.min(x,y,S-1-x,S-1-y)/22);
+        const t=Math.max(0,Math.min(1,v/0.54)), gx=x>5&&x<S-6? G[k+6]-G[k-6] : 0, gy=y>5&&y<S-6? G[k+S*6]-G[k-S*6] : 0;
+        D[i]=Math.max(0,Math.min(255,128-gx*260)); D[i+1]=Math.max(0,Math.min(255,128+gy*260)); D[i+2]=120+135*t; D[i+3]=255*0.84*t*t*(3-2*t)*ed*(0.86+0.14*grit[k%GR]);
       }
-      g.restore();
     }
+    g.putImageData(im,0,0);
   });
   ATLAS.wrapS=ATLAS.wrapT=THREE.ClampToEdgeWrapping;
   markShared(ATLAS);                  // cached for the tab, reused by every build
@@ -51,14 +54,16 @@ function puffAtlas(){
 const VS=`
 attribute vec3 iPos; attribute vec4 iPar; attribute vec3 iCol;
 uniform vec3 uCamR; uniform vec3 uCamU;
-varying vec2 vUv; varying vec4 vCol; varying float vWY; varying float vUp;
+uniform vec4 uGlow; varying vec2 vUv; varying vec4 vCol; varying vec3 vLit; varying vec2 vLow;
 #include <fog_pars_vertex>
 void main(){
   float c=cos(iPar.y), s=sin(iPar.y);
   vec2 q=position.xy;
   vec2 r=vec2(c*q.x-s*q.y, s*q.x+c*q.y)*iPar.x;
   vec3 wp=iPos+uCamR*r.x+uCamU*r.y;
-  vWY=wp.y; vUp=q.y;
+  vec2 n=r/iPar.x, L=vec2(0.14,0.55);          // the light, turned into the puff's own frame
+  vLit=vec3(c*L.x+s*L.y,c*L.y-s*L.x,0.7+0.8*dot(n,L));
+  vec3 d=wp-uGlow.xyz; vLow=vec2(wp.y,uGlow.w*exp(-dot(d,d)*0.11)*(0.35+0.65*clamp(0.5-0.8*n.y,0.0,1.0)));
   vUv=(uv+vec2(mod(iPar.w,2.0),floor(iPar.w/2.0)))*0.5;
   vCol=vec4(iCol,iPar.z);
   vec4 mvPosition=viewMatrix*vec4(wp,1.0);
@@ -66,14 +71,16 @@ void main(){
   #include <fog_vertex>
 }`;
 const FS=`
-uniform sampler2D uMap; uniform float uLight; uniform float uSoft; uniform float uFloor;
-varying vec2 vUv; varying vec4 vCol; varying float vWY; varying float vUp;
+uniform sampler2D uMap; uniform float uLight; uniform float uSoft; uniform float uFloor; uniform vec3 uGlowC;
+varying vec2 vUv; varying vec4 vCol; varying vec3 vLit; varying vec2 vLow;
 #include <fog_pars_fragment>
 void main(){
-  float a=texture2D(uMap,vUv).a;
-  float soft=smoothstep(uFloor,uFloor+uSoft,vWY);
-  float lit=mix(0.6,1.14,smoothstep(-0.5,0.5,vUp));
-  gl_FragColor=vec4(vCol.rgb*lit*uLight,a*vCol.a*soft);
+  vec4 m=texture2D(uMap,vUv); if(m.a<0.004) discard;
+  float soft=smoothstep(uFloor,uFloor+uSoft,vLow.x);
+  /* the billow's own slope over the puff's roundness; and, from below,
+     whatever the hole has let out */
+  float lit=clamp(vLit.z+dot(m.rg*2.0-1.0,vLit.xy),0.2,1.35)*(0.5+0.5*m.b);
+  gl_FragColor=vec4(vCol.rgb*lit*uLight+uGlowC*vLow.y,m.a*vCol.a*soft);
   #include <fog_fragment>
 }`;
 /* the pool. spawn() takes a position, a velocity, a size that grows from
@@ -93,7 +100,8 @@ export function makeDustSystem(N=320){
   const mat=new THREE.ShaderMaterial({
     uniforms:THREE.UniformsUtils.merge([THREE.UniformsLib.fog,{
       uMap:{value:null}, uCamR:{value:new THREE.Vector3(1,0,0)}, uCamU:{value:new THREE.Vector3(0,1,0)},
-      uLight:{value:0.74}, uSoft:{value:0.45}, uFloor:{value:0}}]),
+      uLight:{value:0.74}, uSoft:{value:0.45}, uFloor:{value:0},
+      uGlow:{value:new THREE.Vector4(0,-99,0,0)}, uGlowC:{value:new THREE.Color(0x1c4a66)}}]),
     vertexShader:VS, fragmentShader:FS, transparent:true, depthWrite:false, fog:true});
   mat.uniforms.uMap.value=puffAtlas();
   const mesh=new THREE.Mesh(geo,mat);
@@ -103,7 +111,7 @@ export function makeDustSystem(N=320){
   for(let i=0;i<N;i++) P.push({life:0,max:1,x:0,y:0,z:0,vx:0,vy:0,vz:0,s0:1,grow:1,peak:0.5,fade:1,
     rot:0,rotV:0,cell:0,r:1,g:1,b:1,drag:0.42,lift:0.09,d:0});
   const col=new THREE.Color();
-  const sys={mesh, env:1,
+  const sys={mesh, env:1, glow:mat.uniforms.uGlow.value,      // a light under the cloud: position, strength
     spawn(x,y,z,vx,vy,vz,s0,grow,life,peak,fade,tint,drag=0.42,lift=0.09){
       const p=P.find(q=>q.life<=0); if(!p) return;
       Object.assign(p,{life,max:life,x,y,z,vx,vy,vz,s0,grow,peak,fade:fade||1,drag,lift,
@@ -154,8 +162,8 @@ function clodGeo(){
      has to be a function of where a corner IS, or the clod opens at the seams */
   for(let i=0;i<p.count;i++){
     const x=p.getX(i), y=p.getY(i), z=p.getZ(i);
-    const n=Math.sin(x*12.9898+y*78.233+z*37.719)*43758.5453, k=0.7+0.5*(n-Math.floor(n));
-    p.setXYZ(i,x*k,y*k*0.8,z*k);
+    const n=Math.sin(x*12.9898+y*78.233+z*37.719)*43758.5453, k=0.55+0.7*(n-Math.floor(n));
+    p.setXYZ(i,x*k*1.15,y*k*0.75,z*k*0.9);
   }
   g.computeVertexNormals();
   return g;
@@ -169,11 +177,11 @@ function shredGeo(){
 }
 export function makeDebris(N,carpetTint){
   const clodMat=new THREE.MeshPhongMaterial({color:0xffffff, specular:0x0a0806, shininess:4, flatShading:true});
-  const shredMat=new THREE.MeshPhongMaterial({color:carpetTint, specular:0x080a0c, shininess:3, side:THREE.DoubleSide});
+  const shredMat=new THREE.MeshPhongMaterial({color:new THREE.Color(carpetTint).multiplyScalar(0.7), specular:0x080a0c, shininess:3, side:THREE.DoubleSide});
   const clods=new THREE.InstancedMesh(clodGeo(),clodMat,N);
   const shreds=new THREE.InstancedMesh(shredGeo(),shredMat,Math.floor(N/2));
   for(const m of[clods,shreds]){ m.frustumCulled=false; m.userData.animated=true; }
-  const CLOD_TONES=[0x5a3f24,0x42301b,0x6b5334,0x3a2a18,0x4e3a26];
+  const CLOD_TONES=[0x4a3a2c,0x372b20,0x584838,0x2e241b,0x433527];
   const hasColor=typeof clods.setColorAt==="function";
   const D=[];
   const mk=(mesh,i,shred)=>({mesh,i,shred,on:false,rest:false,x:0,y:-50,z:0,vx:0,vy:0,vz:0,
@@ -222,7 +230,7 @@ export function makeDebris(N,carpetTint){
         }
         if(d.y<-6){ d.on=false; park(d); continue; }
         _o.position.set(d.x,d.y,d.z); _o.rotation.set(d.shred? Math.PI/2+d.rx : d.rx,d.ry,d.rz);
-        if(d.shred) _o.scale.set(d.s*1.4,d.s,1); else _o.scale.setScalar(d.s);
+        if(d.shred) _o.scale.set(d.s*1.4,d.s,1); else { const k=0.75+0.5*((d.i*0.618)%1); _o.scale.set(d.s*k,d.s,d.s/k); }
         _o.updateMatrix(); d.mesh.setMatrixAt(d.i,_o.matrix);
       }
       if(dirty){ clods.instanceMatrix.needsUpdate=true; shreds.instanceMatrix.needsUpdate=true; }
@@ -363,10 +371,15 @@ function flameAtlas(){
         const gr=g.createLinearGradient(0,oy+122,0,oy+6);
         gr.addColorStop(0,`rgba(255,255,255,${al})`); gr.addColorStop(0.6,`rgba(255,255,255,${al*0.55})`);
         gr.addColorStop(1,"rgba(255,255,255,0)");
-        g.fillStyle=gr; g.beginPath();
-        pts.forEach(([v,hf,d],i)=>{ const x=ox+64+d-hf, y=oy+122-v*116; i?g.lineTo(x,y):g.moveTo(x,y); });
-        for(let i=pts.length-1;i>=0;i--){ const [v,hf,d]=pts[i]; g.lineTo(ox+64+d+hf, oy+122-v*116); }
-        g.closePath(); g.filter="blur(3px)"; g.fill(); g.filter="none";
+        g.fillStyle=gr;
+        /* the path is built INSIDE the callback: blurFill may shift the
+           canvas first, and a path keeps the transform it was drawn under */
+        blurFill(g,3,"rgb(255,255,255)",()=>{
+          g.beginPath();
+          pts.forEach(([v,hf,d],i)=>{ const x=ox+64+d-hf, y=oy+122-v*116; i?g.lineTo(x,y):g.moveTo(x,y); });
+          for(let i=pts.length-1;i>=0;i--){ const [v,hf,d]=pts[i]; g.lineTo(ox+64+d+hf, oy+122-v*116); }
+          g.closePath(); g.fill();
+        });
       }
       g.restore();
     }
@@ -376,9 +389,9 @@ function flameAtlas(){
   return FLAME_ATLAS;
 }
 const FVS=`
-attribute vec4 iPos; attribute vec4 iCol; attribute vec2 iRot;
+attribute vec4 iPos; attribute vec4 iCol; attribute vec4 iRot;
 uniform vec3 uCamR; uniform vec3 uCamU;
-varying vec2 vUv; varying vec4 vCol;
+varying vec2 vUv; varying vec4 vCol; varying vec2 vQ; varying float vAge; varying float vSeed;
 #include <fog_pars_vertex>
 void main(){
   float c=cos(iRot.x), s=sin(iRot.x);
@@ -386,9 +399,34 @@ void main(){
   vec2 r=vec2(c*q.x-s*q.y, s*q.x+c*q.y)*iPos.w;
   vec3 wp=iPos.xyz+uCamR*r.x+uCamU*r.y;
   vUv=(uv+vec2(mod(iRot.y,2.0),floor(iRot.y/2.0)))*0.5; vCol=iCol;
+  vQ=uv; vAge=iRot.z; vSeed=iRot.w;
   vec4 mvPosition=viewMatrix*vec4(wp,1.0);
   gl_Position=projectionMatrix*mvPosition;
   #include <fog_vertex>
+}`;
+/* the tongue is only where a flame may be. What licks is a noise running up
+   through it: it eats the shape from the tip down as the flame ages, and the
+   colour follows how far inside that ragged edge you are, so the outline is
+   sharp and red and the heart is not */
+const FFS=`
+uniform sampler2D uMap;
+varying vec2 vUv; varying vec4 vCol; varying vec2 vQ; varying float vAge; varying float vSeed;
+#include <fog_pars_fragment>
+float h21(vec2 p){ p=fract(p*vec2(123.34,345.45)); p+=dot(p,p+34.345); return fract(p.x*p.y); }
+float vn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
+  return mix(mix(h21(i),h21(i+vec2(1.0,0.0)),f.x),mix(h21(i+vec2(0.0,1.0)),h21(i+vec2(1.0,1.0)),f.x),f.y); }
+void main(){
+  vec2 q=vec2(vQ.x*3.4,vQ.y*2.6-vAge*3.2)+vSeed*17.0;
+  float n=vn(q)*0.62+vn(q*2.3+5.1)*0.38;
+  vec2 bend=vec2((n-0.5)*0.16*vQ.y,0.0);
+  float a=texture2D(uMap,clamp(vUv+bend*0.5,floor(vUv*2.0)*0.5+0.004,floor(vUv*2.0)*0.5+0.496)).a;
+  float th=0.12+0.50*vAge*vAge+0.34*vQ.y;
+  float d=a+(n-0.52)*1.05-th;
+  float body=smoothstep(0.0,0.16,d), core=smoothstep(0.10,0.62,d);
+  vec3 c=mix(vec3(0.86,0.13,0.015),vec3(1.0,0.46,0.07),smoothstep(0.02,0.30,d));
+  c=mix(c,vec3(1.0,0.86,0.50),core*(1.0-0.6*vAge));
+  gl_FragColor=vec4(c*mix(vec3(0.85),vCol.rgb+0.15,0.35)*body*vCol.a,1.0);
+  #include <fog_fragment>
 }`;
 export function makeFlameSystem(N=260){
   const geo=new THREE.InstancedBufferGeometry();
@@ -397,20 +435,20 @@ export function makeFlameSystem(N=260){
   geo.setIndex([0,1,2,0,2,3]);
   const aPos=new THREE.InstancedBufferAttribute(new Float32Array(N*4),4);
   const aCol=new THREE.InstancedBufferAttribute(new Float32Array(N*4),4);
-  const aRot=new THREE.InstancedBufferAttribute(new Float32Array(N*2),2);
+  const aRot=new THREE.InstancedBufferAttribute(new Float32Array(N*4),4);
   for(const a of[aPos,aCol,aRot]) a.setUsage(THREE.DynamicDrawUsage);
   geo.setAttribute("iPos",aPos); geo.setAttribute("iCol",aCol); geo.setAttribute("iRot",aRot);
   geo.instanceCount=0;
   const mat=new THREE.ShaderMaterial({
     uniforms:THREE.UniformsUtils.merge([THREE.UniformsLib.fog,{
       uMap:{value:null}, uCamR:{value:new THREE.Vector3(1,0,0)}, uCamU:{value:new THREE.Vector3(0,1,0)}}]),
-    vertexShader:FVS, fragmentShader:MFS, transparent:true, depthWrite:false, fog:true,
+    vertexShader:FVS, fragmentShader:FFS, transparent:true, depthWrite:false, fog:true,
     blending:THREE.AdditiveBlending});
   mat.uniforms.uMap.value=flameAtlas();
   const mesh=new THREE.Mesh(geo,mat);
   mesh.frustumCulled=false; mesh.userData.animated=true;
   const P=[];
-  for(let i=0;i<N;i++) P.push({life:0,max:1,x:0,y:0,z:0,vx:0,vy:0,vz:0,s:0.5,rot:0,rv:0,fr:0,a:1,heat:1});
+  for(let i=0;i<N;i++) P.push({life:0,max:1,x:0,y:0,z:0,vx:0,vy:0,vz:0,s:0.5,rot:0,rv:0,fr:0,sd:i*0.618%1,a:1,heat:1});
   const sys={mesh,
     spawn(x,y,z,vx,vy,vz,size,life,alpha,heat=1){
       const p=P.find(q=>q.life<=0); if(!p) return;
@@ -426,10 +464,10 @@ export function makeFlameSystem(N=260){
         const k=1-p.life/p.max;
         /* white-hot root → orange body → a dull red as it curls away */
         const hr=p.heat, r=1, g=Math.max(0.12,0.85-k*0.75)*hr+0.1*(1-hr), b=Math.max(0.02,0.5-k*0.9)*hr;
-        const a=p.a*Math.min(1,k*6)*Math.pow(1-k,1.3);
+        const a=p.a*Math.min(1,k*7)*Math.pow(1-k,0.7);
         pa[n*4]=p.x; pa[n*4+1]=p.y; pa[n*4+2]=p.z; pa[n*4+3]=p.s*(0.7+0.6*Math.sin(Math.min(1,k*1.4)*Math.PI*0.5+0.2));
         pc[n*4]=r; pc[n*4+1]=g; pc[n*4+2]=b; pc[n*4+3]=a;
-        pr[n*2]=p.rot; pr[n*2+1]=p.fr;
+        pr[n*4]=p.rot; pr[n*4+1]=p.fr; pr[n*4+2]=k; pr[n*4+3]=p.sd;
         n++;
       }
       geo.instanceCount=n;

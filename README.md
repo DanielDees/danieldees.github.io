@@ -1,11 +1,11 @@
 # NOCLIP — Escape the Backrooms
 
-**Version: v3.3.0**
+**Version: v3.5.0**
 
 A first-person browser survival horror game, playable right now at
 **[danieldees.github.io](https://danieldees.github.io)** — no install, no login,
-no plugin. Three procedurally generated floors, three things that hunt you, and
-one way down from each.
+no plugin, on a desktop or on a phone held sideways. Three procedurally generated
+floors, three things that hunt you, and one way down from each.
 
 Vanilla JS ES modules on three.js r128 from a CDN: **no build step, no package
 manager, no dependencies to install, and not a single image or audio file** —
@@ -83,6 +83,22 @@ The chimney is real: climb it yourself, tread by tread, into the pale.
 | `F` / `R` | THE NEST only: lantern on/off / hold to crank the charge back up (loudly) |
 | `O` / `ESC` | options / pause — **How to Play** is on the pause menu |
 
+**On a phone or tablet** the controls are on the screen (hold the phone sideways):
+
+| Touch | Action |
+| --- | --- |
+| left thumb, anywhere on the left | move — a floating stick; a short push is a slow walk |
+| right thumb, anywhere else | look (dragging from a button works too) |
+| `RUN` | sprint — tap to start, tap again or stop moving to end it |
+| `CROUCH` | crouch, and tap again to stand |
+| `JUMP` | jump |
+| `USE` | interact — appears when there is something in reach; hold it for the clutch burns |
+| `LIGHT` / `WIND` | THE NEST only: lantern on/off / hold to crank |
+| `MENU` | pause |
+
+On an iPhone, **Share → Add to Home Screen** opens the game full screen with no
+browser bars. Leaving the app or turning the phone upright pauses it.
+
 Headphones recommended — audio is positional, and both monsters are far easier to
 track by ear.
 
@@ -91,6 +107,115 @@ level follows), and one page per level. Pages for levels you haven't reached yet
 stay locked, so the guide never spoils what's coming.
 
 ## Changelog
+
+### v3.5.0 (2026-12-29)
+Every floor is rebuilt to look at, Level 0's entity stalks you instead of patrolling,
+and two mouse bugs are gone. Frame cost is held to v3.4.0's.
+
+**Level 0: the entity**
+- **It watches before it hunts.** It waits behind corners and leans out. Look at it
+  and it ducks back behind its corner, or thins away where it stands. After a
+  sighting it goes 25–36 m off, it keeps 20 m from you, and it only sounds as near
+  as it is.
+- **Watcher or follower.** Each time you get away from it, it chooses again: always a
+  watcher at one bottle, 80% at two, 60% at three, 50% with the fuse, never once
+  the power is on. A watcher never comes for you.
+- **Looking is the defence.** The one that follows waits at the same corners and comes
+  only when you are in range and not looking at it. Seen, it hides. At two bottles
+  it comes at walking pace.
+- **Unseen for half a minute, it is standing where you will look next**: far off,
+  still, facing you, barely there, and gone a moment after you find it.
+- **A new body.** 3.3 m of black wire laid up like muscle, a head wound round a hole,
+  hung from its head as it walks.
+
+**Level 0: the place**
+- **The floor has a history.** Damp, leaks, torn wallpaper, worn lanes and missing
+  ceiling tiles are laid once per place, so a missing tile has its stain round it
+  and its small heap on the carpet below. Loose tiles sit out of true and hanging
+  ones sag.
+- **Carpet with a pile**, footsteps that sound like it, and a knock that is knuckles
+  on a papered wall.
+- **The red ring bends the world a little** as its front passes you.
+- **The outer map** is laid with pillar rows, bays and short partitions. The middle is
+  as open as it was.
+- **The three bottles are never close together**, and the fuse turns up within 25 m
+  of the breaker once you hold all three.
+- **The bottle, the fuse, the breaker and the elevator are rebuilt** as real objects,
+  and the rooms shade themselves under the lamps.
+- **The walk into the elevator** goes through the doors from wherever you pressed the
+  button, and a chase is shut out by the doors instead of cut off.
+
+**THE END**
+- Joinery with profiles, books bound like books, framed paintings of empty places, a
+  rebuilt terminal, disks and catalogues, and a way down that looks dug.
+- The librarian wears a coat of hair, with black glass eyes.
+- The light is warm and worn out, a few reading lamps burn, and the room keeps its
+  dark.
+- The face on the terminal watches you leave.
+
+**THE NEST**
+- Broken limestone and calcite dripstone baked on the GPU, a stream that is water
+  over a bed, silk lit as thread, fungus that looks grown, and clutches that burn
+  down to ash. The cave builds in two thirds of the time.
+- The brood takes after its mother. One that catches you stays on the ground at your
+  heels, screaming, instead of hanging on your shoulder.
+
+**Fixes**
+- **Mouse look no longer jumps.** On Chrome for Windows a fast hand on a high-DPI
+  mouse could throw the view to another angle. The game now asks the pointer lock
+  for raw mouse counts.
+- **The game no longer runs on without the mouse.** Resuming from a menu could leave
+  you walking with a hidden cursor, no mouse look and no way to pause.
+
+### v3.4.0 (2026-11-10)
+The game plays on a phone, loads in a fraction of the time, and asks less of the
+machine everywhere — with the picture unchanged. No AI, generation, objective or
+art changes.
+
+**Phones and tablets**
+- **Touch controls.** A floating stick under the left thumb (analog: a light push is
+  a careful walk), look with the right, and `RUN` / `CROUCH` / `JUMP` / `USE` under
+  the right thumb. `RUN` and `CROUCH` latch, so you can sprint while steering and
+  stay hidden with your hands off the screen; `USE` only appears when there is
+  something to use, and `LIGHT` / `WIND` once you carry the lantern. Prompts, How to
+  Play and the Options sheet use touch wording on a touch device.
+- **No pointer lock needed.** `PLAY`, `RESUME` and `TRY AGAIN` work without it, and
+  the game pauses itself when you leave the app or turn the phone upright.
+- **A phone-sized interface.** The HUD and every menu fit a phone held sideways and
+  keep clear of the notch and the home indicator. Pinch and double-tap zoom, the
+  text callout and rubber-band scrolling are off. Added to the Home Screen it runs
+  full screen.
+- **Sound with the silent switch on** (iOS 16.4+), since the game's radar is what you
+  can hear.
+- **Soft shadows and flames on Safari**, which has no canvas blur filter and drew
+  them hard-edged.
+
+**Loading**
+- **`PLAY` is the loading bar.** It used to look ready and do nothing until the
+  textures had finished; now it shows progress and wakes when level 0 is built and
+  its shaders are compiled.
+- **Only the level you are about to play is generated.** The page used to paint all
+  three levels' textures before the menu could respond. Each level's are now made
+  when you get there, under the black between floors. Startup work before the menu
+  responds is down about 80%, and time to a playable level 0 about 30%.
+- **A freeze near the elevator is gone.** The elevator doors' reflection capture
+  recompiled seventeen shaders in one frame the first time you came near.
+
+**Memory**
+- About a third less texture memory at startup, and each level's textures are
+  released on the way down to the next instead of piling up.
+- Canvases that are finished with (≈300 decals on every level 0 build, a level's
+  book covers and posters at teardown) are emptied immediately instead of waiting for
+  the garbage collector — the difference between running and being killed on a phone.
+
+**Rendering cost (same frame, less work)**
+- **THE NEST draws what you can see.** Anything behind solid rock is skipped: about
+  half the triangles on average (1.25M → 0.61M) and 40% fewer from the worst spots,
+  checked pixel-for-pixel against drawing everything.
+- **LEVEL 0 stops drawing past the fog**: about a quarter fewer draw calls on average
+  and 40% fewer from the worst spots.
+- The interaction prompt and focus test no longer rewrite the page or allocate every
+  frame.
 
 ### v3.3.0 (2026-09-23)
 A graphics and presentation pass over THE END and THE NEST, plus a rewrite of the

@@ -1,13 +1,14 @@
 /* ---------------- the entity ---------------- */
 import { clamp, lerp, angLerp, rand, hash } from "./utils.js";
 import { STATE, monster } from "./state.js";
-import { scene, markShared } from "./scene.js";
-import { W, H, CELL, cellToWorld, worldToCell, isWall, losCells, bfsPath, randomOpenCell, farOpenWorldPoint } from "./map.js";
+import { scene, markShared, camera, lights, lightPool } from "./scene.js";
+import { W, H, CELL, WALL_H, cellToWorld, worldToCell, isWall, losCells, bfsPath, randomOpenCell, farOpenWorldPoint } from "./map.js";
 import { AU, panTo, sfxAlert, sfxStinger, sfxGroan, sfxHeartbeat, sfxKnock, sfxShockwave,
          sfxTeleport } from "./audio.js";
 import { makeCanvas } from "./textures.js";
 import { ui } from "./ui.js";
 import { die } from "./lifecycle.js";
+import { CINE } from "./cutscene.js";
 
 /* one cached puff texture for every steam sprite and fold-poof: rasterizing
    a fresh canvas per sprite (4 per space-fold, every ~7–13s) was a recurring
@@ -30,20 +31,23 @@ function smokeTex(){
 }
 
 /* ================= the body: a man-shape made of black wire =================
-   The classic Lifeform: 3.3m of twisted black cable in the rough shape of a
-   person, arms that reach the floor, fingers that are just the wire running
-   out, and no face — the head is a knot. It is ONE SkinnedMesh on a 21-bone
-   skeleton. Every strand is a tube weighted down the joint chain it runs
-   along, so a wire BENDS through an elbow instead of breaking at it, and a
-   bundle can twist, pinch at the joints and fray without a single seam.
-   The strands also WRITHE: a wave travels down each one in the vertex shader,
-   loudest on the loose ends, so the figure is never quite still even when it
-   is standing in a corridor doing nothing. */
-const WIRE_PAL=[0x0c0b0a,0x100e0c,0x15120e,0x0a0a0b,0x1a1510,0x0e0d0d,0x13100d];
+   The Lifeform: 3.4m of black cable wound round nothing, and it HANGS FROM ITS
+   HEAD. The head is a hole with wire round it; the neck is a hand too long; the
+   trunk is the same hole again, open down a seam that never finds the middle.
+   Its two arms are not a pair. ONE SkinnedMesh, one draw, 33 bones. */
+const WIRE_PAL=[0x1b1815,0x211d18,0x161514,0x2a241c,0x141312,0x1e1b18];
 const _wt=new THREE.Vector3(), _wo=new THREE.Vector3();
+const TAU=Math.PI*2, v3=(x,y,z)=>new THREE.Vector3(x,y,z);
+const sstep=(a,b,x)=>{ const t=clamp((x-a)/(b-a),0,1); return t*t*(3-2*t); };
+const LINE_Y=[2.42,1.57,0.62,-0.33], LINE_END=-1.18;
+/* shared by the skeleton, the wires and the pose. The arms add up to the same
+   length, but the elbow, the shoulder and the finger count do not agree */
+const ARM={ L:{sg:1, x:0.30, y:2.64, up:0.74, fo:0.76, ha:0.20, fi:0.23, ti:0.25, fan:[-1.5,-0.5,0.5,1.5]},
+            R:{sg:-1,x:0.27, y:2.55, up:0.86, fo:0.60, ha:0.18, fi:0.26, ti:0.27, fan:[-1.1,0,1.1]} };
+const HIP_X=0.115, THIGH=0.66, SHIN=0.80, ANKLE=0.10;
 
-/* bind pose, model space, facing +z. Every rotation the pose writes is
-   relative to this, so the bind pose IS the rest silhouette. */
+/* bind pose, model space, facing +z. Limbs and neck hang dead straight in it,
+   so a direction in space is all the pose has to know about a bone. */
 function wireBones(){
   const B={}, list=[];
   const mk=(name,parent,x,y,z)=>{
@@ -54,82 +58,99 @@ function wireBones(){
     b.userData.i=list.length; B[name]=b; list.push(b);
   };
   mk("hips",null,0,1.62,0);
-  mk("spine","hips",0,1.72,0);
-  mk("chest","spine",0,2.08,0);
-  mk("neck","chest",0,2.74,0.01);
-  mk("head","neck",0,2.95,0.03);
-  for(const [s,k] of [[1,"L"],[-1,"R"]]){
-    mk("clav"+k,"chest",s*0.05,2.64,0);
-    mk("upper"+k,"clav"+k,s*0.29,2.70,0);
-    mk("fore"+k,"upper"+k,s*0.35,1.78,0);
-    mk("hand"+k,"fore"+k,s*0.37,0.87,0.02);
-    mk("fing"+k,"hand"+k,s*0.375,0.68,0.02);
-    mk("thigh"+k,"hips",s*0.13,1.56,0);
-    mk("shin"+k,"thigh"+k,s*0.14,0.84,0.02);
-    mk("foot"+k,"shin"+k,s*0.14,0.10,0);
+  mk("spine","hips",0,1.72,-0.03);
+  mk("chest","spine",0,2.08,-0.05);
+  mk("neck","chest",0,2.70,0);
+  mk("neck2","neck",0,2.84,0);
+  mk("head","neck2",0,2.98,0);
+  mk("maw","head",0,3.11,0.12);              // scaled, never turned: it dilates the hole
+  for(const k of ["L","R"]){
+    const a=ARM[k], s=a.sg; let y=a.y;
+    mk("clav"+k,"chest",s*0.05,a.y-0.05,0);
+    mk("upper"+k,"clav"+k,s*a.x,y,0);
+    mk("fore"+k,"upper"+k,s*a.x,y-=a.up,0);
+    mk("hand"+k,"fore"+k,s*a.x,y-=a.fo,0);
+    mk("fing"+k,"hand"+k,s*a.x,y-=a.ha,0);
+    mk("tip"+k,"fing"+k,s*a.x,y-=a.fi,0);
+    mk("thigh"+k,"hips",s*HIP_X,1.56,0);
+    mk("shin"+k,"thigh"+k,s*HIP_X,1.56-THIGH,0);
+    mk("foot"+k,"shin"+k,s*HIP_X,ANKLE,0);
+    for(let i=0;i<4;i++) mk("line"+k+i, i?"line"+k+(i-1):"chest", s*0.05,LINE_Y[i],-0.13);
   }
   return {B,list};
 }
 
-/* every wire in the body goes through here: a polyline of {p,r,b0,b1,w,a}
-   becomes a 4-sided tube (parallel-transport frames, so it never twists
-   about itself) carrying its skin weights and its writhe */
+/* every wire goes through here: a polyline of {p,r,b0,b1,w,a,g} becomes an
+   S-sided parallel-transport tube. a is its writhe, g how exposed it is
+   (0 buried … 1 on the outside), which is all the shadowing the body has. */
 class WireAcc{
-  constructor(){ this.P=[]; this.N=[]; this.C=[]; this.SI=[]; this.SW=[]; this.WR=[]; this.PH=[]; this.I=[]; this.n=0; }
-  strand(pts,col,dir,ph){
-    const n=pts.length, S=4; if(n<2) return;
+  constructor(){ this.P=[]; this.N=[]; this.C=[]; this.SI=[]; this.SW=[]; this.WR=[]; this.PH=[]; this.LY=[]; this.I=[]; this.I0=[]; this.n=0; }
+  strand(pts,o={}){
+    const n=pts.length, S=o.S||3; if(n<2) return;
+    const col=new THREE.Color(o.col!==undefined? o.col : WIRE_PAL[Math.floor(Math.random()*WIRE_PAL.length)]);
+    const dx=rand(-1,1), dy=rand(-1,1), dz=rand(-1,1), dl=1/(Math.hypot(dx,dy,dz)||1), ph=rand(0,7);
     const base=this.n, Nv=new THREE.Vector3(), Bv=new THREE.Vector3();
-    let arc=0;
+    let arc=0, turn=0;
     for(let i=0;i<n;i++){
+      const q=pts[i], g=q.g===undefined?1:q.g, a=q.a*dl;
       _wt.copy(pts[Math.min(n-1,i+1)].p).sub(pts[Math.max(0,i-1)].p).normalize();
       if(i===0){ Nv.set(0,1,0); if(Math.abs(_wt.y)>0.9) Nv.set(1,0,0); }
       Nv.addScaledVector(_wt,-Nv.dot(_wt)).normalize();
       Bv.crossVectors(_wt,Nv);
-      if(i>0) arc+=pts[i].p.distanceTo(pts[i-1].p);
-      const q=pts[i];
+      if(i>0){ const d=q.p.distanceTo(pts[i-1].p); arc+=d; turn+=d*TAU/(2.4*Math.max(q.r,0.004)); }
       for(let k=0;k<S;k++){
-        const th=k/S*Math.PI*2, c=Math.cos(th), s=Math.sin(th);
+        const th=k/S*TAU, c=Math.cos(th), s=Math.sin(th);
         _wo.set(Nv.x*c+Bv.x*s, Nv.y*c+Bv.y*s, Nv.z*c+Bv.z*s);
         this.P.push(q.p.x+_wo.x*q.r, q.p.y+_wo.y*q.r, q.p.z+_wo.z*q.r);
         this.N.push(_wo.x,_wo.y,_wo.z);
-        this.C.push(col.r,col.g,col.b);
+        this.C.push(col.r*g,col.g*g,col.b*g);
         this.SI.push(q.b0,q.b1,0,0); this.SW.push(1-q.w,q.w,0,0);
-        this.WR.push(dir.x,dir.y,dir.z,q.a); this.PH.push(ph+arc*8.5);
+        this.WR.push(dx*a,dy*a,dz*a,Math.min(g*g,1.6)); this.PH.push(ph+arc*8.5,q.r);
+        this.LY.push(c,s,o.coil?turn:-1);
       }
     }
+    const I=o.col===0? this.I0 : this.I;
     for(let i=0;i<n-1;i++) for(let k=0;k<S;k++){
       const a=base+i*S+k, b=base+i*S+(k+1)%S;
-      this.I.push(a,b,a+S, b,b+S,a+S);
+      I.push(a,b,a+S, b,b+S,a+S);
     }
     this.n+=n*S;
   }
+  /* an unlit black solid turned about z, so the lamp behind it never shows
+     through the head: prof is [radius,z] from the back pole to the throat */
+  hollow(at,prof,seg,bone){
+    const base=this.n, m=prof.length;
+    for(const [r,z] of prof) for(let k=0;k<seg;k++){
+      const a=k/seg*TAU, p=at(Math.cos(a)*r,Math.sin(a)*r,z);
+      this.P.push(p.x,p.y,p.z); this.N.push(Math.cos(a),Math.sin(a),0); this.C.push(0,0,0);
+      this.SI.push(bone,bone,0,0); this.SW.push(1,0,0,0); this.WR.push(0,0,0,0); this.PH.push(0,0.001); this.LY.push(1,0,-1);
+    }
+    for(let i=0;i<m-1;i++) for(let k=0;k<seg;k++){
+      const a=base+i*seg+k, b=base+i*seg+(k+1)%seg;
+      this.I0.push(a,b,a+seg, b,b+seg,a+seg);
+    }
+    this.n+=m*seg;
+  }
   geometry(){
-    const g=new THREE.BufferGeometry();
-    g.setAttribute("position",new THREE.Float32BufferAttribute(this.P,3));
-    g.setAttribute("normal",new THREE.Float32BufferAttribute(this.N,3));
-    g.setAttribute("color",new THREE.Float32BufferAttribute(this.C,3));
+    const g=new THREE.BufferGeometry(), f=(k,a,n)=>g.setAttribute(k,new THREE.Float32BufferAttribute(a,n));
+    f("position",this.P,3); f("normal",this.N,3); f("color",this.C,3);
     g.setAttribute("skinIndex",new THREE.Uint16BufferAttribute(this.SI,4));
-    g.setAttribute("skinWeight",new THREE.Float32BufferAttribute(this.SW,4));
-    g.setAttribute("aWr",new THREE.Float32BufferAttribute(this.WR,4));
-    g.setAttribute("aPh",new THREE.Float32BufferAttribute(this.PH,1));
-    g.setIndex(this.I);
+    f("skinWeight",this.SW,4); f("aWr",this.WR,4); f("aPh",this.PH,2); f("aLay",this.LY,3);
+    g.setIndex(this.I0.concat(this.I));       // the black insides first: they depth-kill the wires behind them
     return g;
   }
 }
 
 /* a BUNDLE runs down a joint chain: the axis is a centripetal Catmull-Rom
-   through the joints (so a strand rounds a shoulder instead of folding at
-   it), R is the bundle's radius at each joint, E its [x,z] ellipse, `bulge`
-   swells a span in the middle (thigh, forearm). `ref` is the frame's
+   through the joints, R the bundle's radius at each joint, `bulge` swells a
+   span toward its near end the way muscle does. `ref` is the frame's
    reference axis and must never run parallel to the chain. */
 class WireChain{
   constructor(J,bones,R,o={}){
-    this.J=J; this.bones=bones; this.R=R;
-    this.E=o.E||J.map(()=>[1,1]); this.bulge=o.bulge||bones.map(()=>0);
-    this.ref=o.ref||new THREE.Vector3(0,0,1);
+    this.J=J; this.bones=bones; this.R=R; this.bulge=o.bulge||bones.map(()=>0);
+    this.ref=o.ref||new THREE.Vector3(0,0,1); this.soft=o.soft||0.2;
     this.curve=new THREE.CatmullRomCurve3(J,false,"centripetal");
-    let len=0; for(let i=1;i<J.length;i++) len+=J[i].distanceTo(J[i-1]);
-    this.lenPer=len/(J.length-1);
+    this.len=[]; for(let i=1;i<J.length;i++) this.len.push(J[i].distanceTo(J[i-1]));
   }
   at(s,out){
     const nS=this.J.length-1, t=clamp(s/nS,0,1);
@@ -137,200 +158,253 @@ class WireChain{
     out.D=this.curve.getTangent(t,out.D||new THREE.Vector3()).normalize();
     out.U=(out.U||new THREE.Vector3()).copy(this.ref).addScaledVector(out.D,-this.ref.dot(out.D)).normalize();
     out.V=(out.V||new THREE.Vector3()).crossVectors(out.D,out.U);
-    const k=Math.min(Math.floor(s),nS-1), f=clamp(s-k,0,1);
-    const R=lerp(this.R[k],this.R[k+1],f)*(1+this.bulge[k]*Math.sin(Math.PI*f));
-    out.R=R;
-    out.xs=lerp(this.E[k][0],this.E[k+1][0],f); out.zs=lerp(this.E[k][1],this.E[k+1][1],f);
-    /* skin: the span's bone, blended half-and-half into its neighbour
-       across the last fifth either side of a joint */
+    const k=clamp(Math.floor(s),0,nS-1), f=clamp(s-k,0,1);
+    out.R=lerp(this.R[k],this.R[k+1],f)*(1+this.bulge[k]*Math.sin(Math.PI*Math.pow(f,0.7)));
     out.b0=this.bones[k]; out.b1=this.bones[k]; out.w=0;
-    if(f<0.22&&k>0){ out.b1=this.bones[k-1]; out.w=0.5*(1-f/0.22); }
-    else if(f>0.78&&k<nS-1){ out.b1=this.bones[k+1]; out.w=0.5*(f-0.78)/0.22; }
+    const q=this.soft;
+    if(f<q&&k>0){ out.b1=this.bones[k-1]; out.w=0.5*(1-f/q); }
+    else if(f>1-q&&k<nS-1){ out.b1=this.bones[k+1]; out.w=0.5*(f-1+q)/q; }
     return out;
+  }
+  /* sample stations: rings are spent at the joints, where a wire bends */
+  stations(s0,s1,step){
+    const out=[]; let s=s0;
+    while(s<s1-1e-4){
+      out.push(s);
+      const k=clamp(Math.floor(s),0,this.len.length-1), f=s-k, L=this.len[k];
+      const near=Math.min(f,1-f)*L;
+      s+=Math.min(step*(near<0.12?0.62:1.35)/L,0.34);
+    }
+    out.push(s1); return out;
   }
 }
 const _fr={};
-/* one strand down a chain. o: {s0,s1,ang,twist,rho,rad,kink,peel,fray,wr,tipR} */
-function chainStrand(acc,ch,o){
-  const col=new THREE.Color(WIRE_PAL[Math.floor(Math.random()*WIRE_PAL.length)]);
-  const span=o.s1-o.s0, n=Math.max(4,Math.ceil(span*ch.lenPer/0.035)+1);
-  const kp=[rand(0,7),rand(0,7),rand(0,7)], kf=[rand(2.5,5),rand(2.5,5),rand(2.5,5)];
-  const wob=rand(0,7), pts=[];
+/* one wire down a chain. o: {s0,s1,ang,twist,rho,rad,kink,lift:[{s,w,h}],fray,wr,tipR,S,coil,g} */
+function lay(acc,ch,o){
+  const st=ch.stations(o.s0,o.s1,o.step||0.05), n=st.length;
+  const kp=[rand(0,7),rand(0,7),rand(0,7)], kf=[rand(2.5,5),rand(2.5,5),rand(2.5,5)], wob=rand(0,7), kink=o.kink||0;
+  const pts=[];
   for(let i=0;i<n;i++){
-    const u=i/(n-1), s=o.s0+span*u, F=ch.at(s,_fr);
-    /* peel: a stretch where the strand lifts off the bundle and loops out */
+    const s=st[i], u=(s-o.s0)/(o.s1-o.s0), F=ch.at(s,_fr);
     let lift=0, amp=o.wr;
-    for(const pl of o.peel||[]){
-      const e=Math.exp(-Math.pow((s-pl.s)/pl.w,2));
-      lift+=pl.h*e; amp+=0.03*e;
-    }
-    /* fray: a strand that quits early curls away from the bundle at its end */
-    if(o.fray){ const e=clamp((u-0.72)/0.28,0,1); lift+=o.fray*e*e; amp+=0.045*e; }
-    const th=o.ang+o.twist*s+0.35*Math.sin(s*1.7+wob);
-    const rr=F.R*(o.rho+lift);
-    const p=F.A.clone()
-      .addScaledVector(F.U,Math.cos(th)*rr*F.zs)
-      .addScaledVector(F.V,Math.sin(th)*rr*F.xs);
-    p.x+=Math.sin(s*kf[0]+kp[0])*o.kink; p.y+=Math.sin(s*kf[1]+kp[1])*o.kink*0.5; p.z+=Math.sin(s*kf[2]+kp[2])*o.kink;
-    /* wires taper to a point where they end — hidden in the body at the
-       root, bare at a fingertip */
-    const tip=Math.min(1,u/0.08,(1-u)/0.12);
-    const r=o.rad*lerp(o.tipR||0.18,1,clamp(tip,0,1));
-    pts.push({p,r,b0:F.b0,b1:F.b1,w:F.w,a:amp});
+    for(const pl of o.lift||[]){ const e=Math.exp(-Math.pow((s-pl.s)/pl.w,2)); lift+=pl.h*e; amp+=0.25*pl.h*e; }
+    if(o.fray){ const e=clamp((u-0.7)/0.3,0,1); lift+=o.fray*e*e; amp+=0.3*o.fray*e; }
+    const th=o.ang+o.twist*s+0.22*Math.sin(s*1.7+wob), rr=F.R*o.rho+lift;
+    const p=F.A.clone().addScaledVector(F.U,Math.cos(th)*rr).addScaledVector(F.V,Math.sin(th)*rr);
+    if(kink){ p.x+=Math.sin(s*kf[0]+kp[0])*kink; p.y+=Math.sin(s*kf[1]+kp[1])*kink*0.5; p.z+=Math.sin(s*kf[2]+kp[2])*kink; }
+    /* a wire tapers to a point where it ends, and never outweighs the bundle it is in */
+    const tip=clamp(Math.min(u/0.05,(1-u)/0.1),0,1);
+    const r=Math.min(o.rad,F.R*0.62+0.0012)*lerp(o.tipR||0.2,1,tip);
+    pts.push({p,r,b0:F.b0,b1:F.b1,w:F.w,a:amp,g:o.g===undefined?1:o.g});
   }
-  acc.strand(pts,col,new THREE.Vector3(rand(-1,1),rand(-1,1),rand(-1,1)).normalize(),rand(0,7));
+  acc.strand(pts,o);
 }
-/* a closed-ish free wire (rib, girdle, head knot) bound to one or two bones */
-function looseStrand(acc,pts,rad,bone,wr,blend){
-  const col=new THREE.Color(WIRE_PAL[Math.floor(Math.random()*WIRE_PAL.length)]);
-  const n=pts.length;
-  acc.strand(pts.map((p,i)=>{
-    const u=i/(n-1), tip=Math.min(1,u/0.1,(1-u)/0.1);
-    const bw=blend? blend(p):null;
-    return {p, r:rad*lerp(0.25,1,clamp(tip,0,1)), b0:bone, b1:bw?bw.b:bone, w:bw?bw.w:0, a:wr};
-  }),col,new THREE.Vector3(rand(-1,1),rand(-1,1),rand(-1,1)).normalize(),rand(0,7));
+/* the dark inside of a limb: without it a lamp behind shows through the lay */
+function core(acc,ch,s0,s1,k){
+  const st=ch.stations(s0,s1,0.09);
+  acc.strand(st.map((s,i)=>{ const F=ch.at(s,_fr);
+    return {p:F.A.clone(), r:F.R*k*(i===0||i===st.length-1?0.1:1), b0:F.b0,b1:F.b1,w:F.w,a:0,g:0}; }),{S:5,col:0});
 }
-const peelMaybe=(p,s0,s1)=> Math.random()<p? [{s:rand(s0,s1), w:rand(0.16,0.3), h:rand(0.8,2.0)}] : [];
+/* a binding round a joint: the knob a limb bends at. Wound on a slant and
+   unevenly — square to the limb and evenly spaced it is a row of cuffs */
+function bind(acc,ch,s,half,turns,rho,rad,g=0.9){
+  const L=ch.len[clamp(Math.floor(s),0,ch.len.length-1)], h=half/L, n=Math.ceil(turns*9), ph=rand(0,7), dir=Math.random()<0.5?-1:1, slant=rand(0.35,0.95)*h, w1=rand(0,7), pts=[];
+  for(let i=0;i<=n;i++){
+    const u=i/n, th=ph+dir*u*turns*TAU, F=ch.at(s-h+2*h*(u+0.16*Math.sin(u*7+w1))+slant*Math.cos(th+w1),_fr);
+    const rr=F.R*rho*(0.84+0.2*Math.sin(u*Math.PI)+0.10*Math.sin(th*0.63+w1));
+    pts.push({p:F.A.clone().addScaledVector(F.U,Math.cos(th)*rr).addScaledVector(F.V,Math.sin(th)*rr),
+      r:rad*(i===0||i===n?0.4:1), b0:F.b0,b1:F.b1,w:F.w,a:0.002,g});
+  }
+  acc.strand(pts);
+}
+/* a free wire through given points; skin(p,u) → [b0,b1,w], or one bone */
+function free(acc,P,rad,skin,wr,o={}){
+  const n=P.length, one=typeof skin==="number";
+  acc.strand(P.map((p,i)=>{
+    const u=i/(n-1), k=one? [skin,skin,0] : skin(p,u), t=clamp(Math.min(u/0.12,(1-u)/(o.taper||0.12)),0,1);
+    return {p, r:rad*lerp(o.tipR||0.3,1,t), b0:k[0],b1:k[1],w:k[2], a:wr*(o.pinned?Math.sin(Math.PI*u):1), g:o.g?o.g(u):1};
+  }),o);
+}
+/* slack between two points on two bones: it sags, and it stretches into a web
+   when the bones part */
+function slack(acc,p0,p1,b0,b1,sag,rad){
+  const P=[], n=11, bx=rand(-0.03,0.03), bz=rand(-0.05,0.05);
+  for(let i=0;i<=n;i++){ const u=i/n, k=4*u*(1-u); P.push(p0.clone().lerp(p1,u).add(v3(bx*k,-sag*k,bz*k))); }
+  free(acc,P,rad,(p,u)=>[b0,b1,sstep(0.05,0.95,u)],0.012,{pinned:true,tipR:0.6});
+}
+
+/* the trunk's section by height: [y, centre x, centre z, half width, half depth, half the seam's opening] */
+const TRUNK=[[1.52,0,-0.01,0.145,0.075,0.5],[1.64,0,-0.015,0.125,0.08,0.75],[1.80,-0.012,-0.03,0.088,0.07,1.25],[1.98,-0.01,-0.03,0.115,0.09,1.3],
+  [2.18,0.004,-0.02,0.17,0.125,1.0],[2.36,0.012,-0.012,0.192,0.138,0.72],[2.50,0.012,-0.012,0.18,0.125,0.6],[2.62,0.01,-0.015,0.125,0.09,0.55],[2.70,0.006,-0.01,0.075,0.06,0.5]];
+function trunkAt(y,out){
+  let i=0; while(i<TRUNK.length-2&&y>TRUNK[i+1][0]) i++;
+  const a=TRUNK[i], b=TRUNK[i+1], f=sstep(a[0],b[0],y);
+  for(let k=1;k<6;k++) out[k]=lerp(a[k],b[k],f);
+  return out;
+}
+/* the seam: from the left collar down across to the right hip */
+const seamAt=y=>lerp(-0.62,0.60,clamp((y-1.6)/1.0,0,1));
 
 function buildWireBody(B){
-  const acc=new WireAcc(), V=(x,y,z)=>new THREE.Vector3(x,y,z), I=n=>B[n].userData.i;
-  const X=V(1,0,0);
-  /* ---- the trunk: a braid pinched thin at the waist, barrelled at the ribs ---- */
-  const torso=new WireChain(
-    [V(0,1.40,0),V(0,1.60,0),V(0,2.02,0.01),V(0,2.40,0.02),V(0,2.70,0)],
-    [I("hips"),I("spine"),I("chest"),I("chest")],
-    [0.05,0.12,0.062,0.15,0.11],
-    {E:[[1,1],[1.2,0.72],[1.05,0.8],[1.2,0.72],[1.35,0.6]], bulge:[0.1,0,0.15,0]});
-  for(let i=0;i<22;i++){
-    chainStrand(acc,torso,{s0:rand(0,0.6), s1:rand(3.3,4), ang:rand(0,7),
-      twist:(Math.random()<0.5?-1:1)*rand(0.6,1.6), rho:Math.sqrt(rand(0.12,1)),
-      rad:i<4? rand(0.017,0.022):rand(0.007,0.015), kink:rand(0.004,0.014), wr:rand(0.003,0.008),
-      peel:peelMaybe(0.3,0.8,3.6)});
-  }
-  wrapStrand(acc,torso,1.1,2.1); wrapStrand(acc,torso,0.4,1.2);
-  /* ribs: half-hoops round the chest, sloping down to the front, some of
-     them broken off short — you can see into it between them */
-  for(const y0 of [2.15,2.24,2.33,2.42,2.51]) for(const s of [-1,1]){
-    const a1=rand(0.18,0.48)*Math.PI, pts=[];
-    const rx=0.19*rand(0.98,1.1), rz=0.115*rand(0.98,1.1);
-    for(let a=-Math.PI/2;a<=a1;a+=0.16){
-      const k=(a+Math.PI/2)/Math.PI;
-      pts.push(V(s*rx*Math.cos(a), y0+0.03-0.08*k+Math.sin(a*5+y0*9)*0.006, rz*Math.sin(a)+0.02));
+  const acc=new WireAcc(), I=n=>B[n].userData.i, X=v3(1,0,0), Tk=[];
+  const trunkSkin=p=>p.y>2.08? [I("chest"),I("spine"),0.5*sstep(2.24,2.08,p.y)] : p.y>1.86? [I("spine"),I("chest"),0.5*sstep(1.92,2.08,p.y)]
+    : p.y>1.72? [I("spine"),I("hips"),0.5*sstep(1.86,1.72,p.y)] : [I("hips"),I("spine"),0.5*sstep(1.58,1.72,p.y)];
+  /* ---- the spine: the only thing that goes all the way through ---- */
+  const spine=new WireChain(
+    [v3(0,1.50,-0.02),v3(0,1.72,-0.055),v3(0,2.08,-0.10),v3(0,2.45,-0.105),v3(0,2.72,-0.02)],
+    [I("hips"),I("spine"),I("chest"),I("chest")],[0.05,0.036,0.034,0.038,0.034],{ref:X});
+  core(acc,spine,0,4,0.7);
+  for(let i=0;i<7;i++) lay(acc,spine,{s0:rand(0,0.2),s1:4,ang:i/7*TAU,twist:1.5,rho:1,rad:i%3?0.010:0.016,S:i%3?3:5,coil:i%3===0,wr:0.002});
+  for(let i=0;i<7;i++) bind(acc,spine,0.5+i*0.5+rand(-0.18,0.18),rand(0.012,0.03),rand(1.3,2.2),rand(1.3,1.55),rand(0.006,0.0095),0.55);
+  /* ---- the trunk: one winding from collar to hip, not ribs. Hoops in left
+     and right pairs that stop at a waist are a rib cage, and a rib cage is a
+     person; these go round the back whole, on a slant, and turn in at the seam ---- */
+  const HOOPS=17;
+  for(let j=0;j<HOOPS;j++){
+    const yc=lerp(2.63,1.57,(j+rand(-0.3,0.3))/(HOOPS-1)), slant=rand(-0.09,0.09)-0.03, size=rand(0.94,1.10), dir=Math.random()<0.5?-1:1;
+    const loose=Math.random()<0.25, stop=loose?rand(0.55,0.8):1;
+    for(let d=0;d<2;d++){
+      const n=27, P=[], G=[], e=d?rand(0.72,0.95)*stop:stop, ph=rand(0,7);
+      for(let i=0;i<=n;i++){
+        const u=i/n*e, y0=yc+slant*Math.cos(u*TAU)+0.05*(u-0.5)*dir; trunkAt(clamp(y0,1.52,2.70),Tk);
+        const a0=seamAt(y0), a=a0+dir*lerp(Tk[5],TAU-Tk[5],u), lip=Math.max(1-u/0.10,(u-0.90)/0.10,0);
+        const c=d?0.012:0, rr=size*(1-0.42*lip*lip)+(loose?0.5*sstep(0.7,1,u/stop)*(1-lip):0);
+        P.push(v3(Tk[1]+Math.sin(a)*Tk[3]*rr+Math.cos(u*31+ph)*c, y0-0.05*lip*lip+Math.sin(u*31+ph)*c, Tk[2]+Math.cos(a)*Tk[4]*rr));
+        G.push(lerp(1,0.25,lip)*(0.55+0.45*Math.max(0,Math.cos(a))));
+      }
+      free(acc,P,d?0.004:rand(0.007,0.0115),trunkSkin,0.003,{S:d?3:4,tipR:0.15,taper:0.2,g:u=>G[Math.round(u*n)]});
     }
-    looseStrand(acc,pts,rand(0.006,0.01),I("chest"),0.006);
   }
-  /* the girdle: two loose loops slung round the hips */
-  for(const y0 of [1.55,1.65]){
-    const pts=[], rx=0.15, rz=0.095, ph=rand(0,7);
-    for(let a=0;a<=Math.PI*2.15;a+=0.2)
-      pts.push(V(rx*Math.cos(a+ph), y0+Math.sin(a*2+ph)*0.03, rz*Math.sin(a+ph)));
-    looseStrand(acc,pts,0.009,I("hips"),0.006);
+  /* what hangs inside it */
+  for(let i=0;i<8;i++){
+    const a=rand(0,TAU), y0=rand(2.2,2.6), y1=i<4?rand(1.75,2.0):1.62, P=[];
+    for(let k=0;k<=12;k++){ const u=k/12, r=lerp(0.11,0.05,u)*(1-0.4*Math.sin(Math.PI*u)); P.push(v3(Math.cos(a+u)*r,lerp(y0,y1,u),Math.sin(a+u)*r*0.8-0.03)); }
+    free(acc,P,rand(0.005,0.009),trunkSkin,i<4?0.016:0.006,{tipR:0.3});
   }
-  /* ---- the neck: eight wires, thinner than a wrist ---- */
-  const neck=new WireChain(
-    [V(0,2.36,0.02),V(0,2.66,0),V(0,2.80,0.02),V(0,2.97,0.04),V(0,3.12,0.05)],
-    [I("chest"),I("chest"),I("neck"),I("head")],
-    [0.08,0.06,0.04,0.05,0.07]);
-  for(let i=0;i<8;i++)
-    chainStrand(acc,neck,{s0:rand(0,0.8), s1:rand(3.2,4), ang:rand(0,7),
-      twist:(Math.random()<0.5?-1:1)*rand(1,2.2), rho:rand(0.3,1), rad:rand(0.007,0.012),
-      kink:0.006, wr:0.005});
-  /* ---- the head: a knot. Loops wound round an egg whose axis drifts as
-     it goes, so no two lie in the same plane — there is no face in it ---- */
-  const C=V(0,3.13,0.05), HR=V(0.12,0.185,0.14);
-  const neckBlend=p=> p.y<C.y-0.1? {b:I("neck"),w:0.35} : null;
-  for(let L=0;L<14;L++){
-    const n0=V(rand(-1,1),rand(-1,1),rand(-1,1)).normalize();
-    const n1=V(rand(-1,1),rand(-1,1),rand(-1,1)).normalize();
-    const big=L<3? 1.22:1, turns=rand(0.9,1.4), ph=rand(0,7), pts=[];
-    const e1=new THREE.Vector3(), e2=new THREE.Vector3(), nn=new THREE.Vector3();
-    const N=Math.ceil(28*turns);
-    for(let i=0;i<=N;i++){
-      const u=i/N, th=u*turns*Math.PI*2;
-      nn.copy(n0).lerp(n1,u).normalize();
-      e1.set(0,1,0).addScaledVector(nn,-nn.y); if(e1.lengthSq()<1e-4) e1.set(1,0,0);
-      e1.normalize(); e2.crossVectors(nn,e1);
-      const d=e1.multiplyScalar(Math.cos(th)).addScaledVector(e2,Math.sin(th));
-      const r=big*(0.84+0.14*Math.sin(th*3+ph));
-      pts.push(V(C.x+d.x*HR.x*r, C.y+d.y*HR.y*r, C.z+d.z*HR.z*r));
+  /* ---- the neck ---- */
+  const neck=new WireChain([v3(0,2.46,-0.05),v3(0,2.70,-0.01),v3(0,2.84,0),v3(0,2.98,0.005),v3(0,3.11,0.01)],
+    [I("chest"),I("neck"),I("neck2"),I("head")],[0.13,0.066,0.043,0.042,0.075],{ref:X,soft:0.5});   // it stretches: the length has to spread
+  core(acc,neck,0.7,4,0.7);
+  for(let i=0;i<11;i++) lay(acc,neck,{s0:rand(0,0.5),s1:rand(3.6,4),ang:i/11*TAU,twist:0.75,rho:rand(0.9,1.08),
+    rad:i%4?rand(0.006,0.010):0.014,S:i%4?3:5,coil:i%4===0,wr:0.003,step:0.035,lift:i===5?[{s:2.2,w:0.5,h:0.05}]:[]});
+  /* ---- the head: wound round a hole. Every wire comes off the back of the
+     skull, spirals to the rim and goes down it; there is nothing in there.
+     No chin and no brow: a taper either way and the hole becomes a face ---- */
+  const HC=v3(0,3.12,0.035), ca=Math.cos(0.12), sa=Math.sin(0.12);
+  const at=(x,y,z)=>{ const f=sstep(-0.2,0.8,z), X1=x*0.118*(1+0.05*y)+0.014*f*y, Y=y*(y<0?0.212:0.186), Z=z*0.15-0.02*x*f;
+    return v3(HC.x+X1, HC.y+Y*ca-Z*sa, HC.z+Z*ca+Y*sa); };
+  acc.hollow(at,[[0.01,-0.9],[0.5,-0.75],[0.82,-0.3],[0.86,0.2],[0.78,0.50],[0.66,0.55],[0.52,0.25],[0.32,-0.2],[0.01,-0.4]],14,I("head"));
+  const headSkin=p=>[I("head"),I("maw"),sstep(0.45,0.95,(p.z-HC.z)/0.15)];
+  for(let L=0;L<24;L++){
+    const turns=rand(0.75,1.5), a0=L/24*TAU+rand(-0.2,0.2), size=rand(0.93,1.09), rim=rand(0.66,0.86), deep=rand(0.1,0.8);
+    const tx=rand(-0.16,0.16), ty=rand(-0.16,0.16), n=Math.ceil(24+20*turns), P=[], G=[], wp=rand(0,7), fr=Math.asin(rim), zr=Math.cos(fr);
+    for(let i=0;i<=n;i++){
+      const u=i/n, a=a0+u*turns*TAU; let r,z,g;
+      if(u<0.72){ const f=lerp(2.95,fr,u/0.72); r=Math.sin(f); z=Math.cos(f); g=0.5+1.4*sstep(0.3,0.7,u); }
+      else { const k=(u-0.72)/0.28; r=rim*(1-0.42*k*k-0.1*k); z=zr+0.10*Math.sin(k*Math.PI)-deep*k*k; g=lerp(1.9,0.04,sstep(0.05,0.55,k)); }
+      const w=size*(1+0.045*Math.sin(a*2.3+wp));
+      P.push(at(r*Math.cos(a)*w+tx*z*0.5, r*Math.sin(a)*w+ty*z*0.5, z*(z<0?w:1))); G.push(g);
     }
-    looseStrand(acc,pts,rand(0.006,0.011),I("head"),L<3?0.02:0.01,neckBlend);
+    free(acc,P,rand(0.0055,0.0105),headSkin,0.004,{g:u=>G[Math.round(u*n)]});
   }
-  /* and a few loose ends trailing off the back of the knot */
-  for(let i=0;i<5;i++){
-    const a=rand(-1.6,1.6), drop=rand(0.22,0.42), pts=[];
-    for(let k=0;k<=10;k++){
-      const u=k/10;
-      pts.push(V(C.x+Math.sin(a)*(0.09+u*0.06)+Math.sin(u*7+a*3)*0.015,
-                 C.y+0.05-u*drop, C.z-0.08-u*0.07+Math.cos(u*6+a)*0.012));
+  /* a few strung across the opening, off-centre and none of them parallel */
+  for(let i=0;i<4;i++){
+    const x=lerp(-0.42,0.42,(i+rand(0.2,0.8))/4), h=0.62*Math.sqrt(1-x*x*2.2), P=[], lean=rand(-0.14,0.14);
+    for(let k=0;k<=8;k++){ const u=k/8; P.push(at(x+lean*(u-0.5)*2,lerp(h,-h,u),0.58-0.22*Math.sin(Math.PI*u))); }
+    free(acc,P,rand(0.0028,0.0045),I("maw"),0.004,{pinned:true,tipR:0.8,g:()=>0.8});
+  }
+  for(let i=0;i<7;i++){
+    const a=rand(-1.9,1.9), drop=rand(0.2,0.55), P=[], c=rand(-0.05,0.05);
+    for(let k=0;k<=12;k++){ const u=k/12;
+      P.push(v3(Math.sin(a)*(0.10+u*0.05)+Math.sin(u*5+a)*0.02+c*u, HC.y+0.10-u*drop, HC.z-Math.abs(Math.cos(a))*0.12-0.06*Math.sin(u*2.4))); }
+    free(acc,P,rand(0.004,0.007),I("head"),0.035,{tipR:0.12});
+  }
+  for(const k of ["L","R"]){
+    /* ---- the arm: neck and trunk → shoulder → fingertips. No thumb ---- */
+    const A=ARM[k], s=A.sg, ax=s*A.x, yE=A.y-A.up, yW=yE-A.fo, yK=yW-A.ha, yF=yK-A.fi, nF=A.fan.length;
+    const F=A.fan.map(f=>{ const j=rand(-0.02,0.02);
+      return [v3(ax,yK,f*0.024), v3(ax+s*0.012*rand(-1,1),yF+j,f*0.047), v3(ax-s*0.012,yF-A.ti+0.02*Math.abs(f)+j,f*0.066)]; });
+    const armB=[I("chest"),I("clav"+k),I("upper"+k),I("fore"+k),I("hand"+k),I("fing"+k),I("tip"+k)];
+    const arm=(P0,P1,f)=>new WireChain([P0,P1,v3(ax,A.y,0),v3(ax,yE,0),v3(ax,yW,0),...F[f]],
+      armB,[0.030,0.040,0.044,0.026,0.018,0.012,0.009,0.003],{soft:0.35,bulge:[0,0,0.10,0.34,0,-0.15,-0.1]});
+    const P0m=v3(s*0.08,A.y-0.06,-0.02), P1m=v3(s*0.18,A.y-0.01,-0.01), mid=arm(P0m,P1m,1), dir=s*0.55, N=15;
+    core(acc,mid,1.75,4.9,0.72);
+    for(let i=0;i<N;i++){
+      let P0,P1;
+      if(i<5){ P0=v3(s*rand(0.02,0.05),2.84-0.03*i,-0.05+0.03*i); P1=v3(s*0.15,A.y+0.055-0.01*i,-0.06+0.03*i); }
+      else { const front=i%2, t=(i-5)/9;
+        P0=v3(s*(front?rand(0.05,0.13):rand(0.08,0.15)), lerp(2.44,2.02,t), front?0.125-0.04*t:-0.12);
+        P1=v3(s*lerp(0.19,0.235,t), A.y-lerp(0.05,0.18,t), front?0.07:-0.07); }
+      const big=i%5===2;
+      lay(acc,arm(P0,P1,i%nF),{s0:0,s1:7,ang:TAU*i/N+0.2,twist:dir,rho:big?0.72:rand(0.86,1.08),rad:big?0.0165:rand(0.0065,0.011),
+        S:big?5:3,coil:big,kink:rand(0,0.004),wr:0.003,tipR:0.12,step:0.062,g:big?0.8:1,
+        lift:Math.random()<0.3?[{s:rand(2.4,3.7),w:rand(0.14,0.26),h:rand(0.03,0.085)}]:[]});
     }
-    looseStrand(acc,pts,0.006,I("head"),0.05);
-  }
-  for(const [s,k] of [[1,"L"],[-1,"R"]]){
-    /* ---- the arm: out of the ribs, over the shoulder, down to the floor,
-       and splitting four ways at the wrist. The fingers ARE the wire ---- */
-    const F=[0,1,2,3].map(f=>{
-      const z=(f-1.5);
-      return [V(s*0.375,0.68,0.02+z*0.035), V(s*(0.38+0.008*f),0.46,0.03+z*0.055),
-              V(s*0.372,0.26+0.035*Math.abs(z),0.05+z*0.07)];
-    });
-    const armChain=f=>new WireChain(
-      [V(s*rand(0,0.1),rand(2.42,2.64),rand(-0.1,0.1)),
-       V(s*rand(0.1,0.18),2.64+rand(-0.04,0.02),rand(-0.07,0.07)),
-       V(s*0.29,2.67,0),V(s*0.35,1.78,0),V(s*0.37,0.87,0.02),...F[f]],
-      [I("chest"),I("clav"+k),I("upper"+k),I("fore"+k),I("hand"+k),I("fing"+k),I("fing"+k)],
-      [0.04,0.045,0.052,0.036,0.026,0.012,0.009,0.004],
-      {bulge:[0,0,0.25,0.18,0,0,0]});
-    const arms=[0,1,2,3].map(armChain);
+    for(let i=0;i<4;i++) lay(acc,mid,{s0:rand(1.9,2.4),s1:rand(3.3,4.0),ang:rand(0,7),twist:-dir*rand(1,3),rho:1.12,rad:rand(0.004,0.006),wr:0.004,fray:rand(0.05,0.16),tipR:0.2});
+    bind(acc,mid,3.0,0.035,3.2,1.42,0.009); bind(acc,mid,4.0,0.022,2.6,1.4,0.006);
+    for(let f=0;f<nF;f++){ const c=arm(P0m,P1m,f);
+      for(let i=0;i<2;i++) lay(acc,c,{s0:4.1,s1:7,ang:rand(0,7),twist:2.2,rho:0.5,rad:0.0075,wr:0.001,tipR:0.1,step:0.045});
+      for(const j of [5,6]) bind(acc,c,j,0.010,1.7,1.35,0.0045); }
+    /* slack under the arm: a web when it reaches for you */
+    for(let i=0;i<5;i++) slack(acc,v3(s*rand(0.16,0.2),rand(2.12,2.42),rand(-0.08,0.08)),v3(s*rand(A.x+0.03,A.x+0.05),rand(yE+0.06,yE+0.45),rand(-0.03,0.03)),I("chest"),I("upper"+k),rand(0.08,0.30),rand(0.004,0.0075));
+    /* ---- the leg: straight out of the winding, down to a foot that points
+       every way at once ---- */
+    const hx=s*HIP_X, T=[[-0.38,0.34],[0.36,0.36],[1.45,0.25],[-1.75,0.23],[2.95,0.19]].map(([t,L])=>{ const x=Math.sin(t*s), z=Math.cos(t*s);
+      return [v3(hx+x*L*0.42,0.062,z*L*0.42), v3(hx+x*L,0.010,z*L)]; });
+    const leg=(P0,t)=>new WireChain([P0,v3(hx,1.54,0),v3(hx,1.56-THIGH,0.008),v3(hx,ANKLE+0.02,-0.004),...T[t]],
+      [I("hips"),I("thigh"+k),I("shin"+k),I("foot"+k),I("foot"+k)],[0.03,0.050,0.029,0.019,0.012,0.003],{soft:0.28,bulge:[0,0.10,0.32,0,0],ref:X});
+    const shank=leg(v3(s*0.07,1.64,0),1);
+    core(acc,shank,0.5,3.0,0.74);
     for(let i=0;i<14;i++){
-      const ch=armChain(i%4), early=i>=11;
-      chainStrand(acc,ch,{s0:rand(0,0.9), s1:early? rand(3.4,4.1):7-rand(0,0.12),
-        ang:rand(0,7), twist:(Math.random()<0.5?-1:1)*rand(0.9,2.0), rho:Math.sqrt(rand(0.1,1)),
-        rad:i<2? rand(0.014,0.017):rand(0.006,0.012), kink:rand(0.004,0.012), wr:rand(0.003,0.007),
-        peel:peelMaybe(0.35,2.3,4.6), fray:early? rand(1.4,2.8):0, tipR:early?0.3:0.12});
+      const a=TAU*i/14, big=i%5===1, y0=1.70+0.14*Math.abs(Math.sin(a*1.5)); trunkAt(y0,Tk);
+      lay(acc,leg(v3(s*(0.03+0.055*(1+Math.cos(a))*0.5),y0,Tk[2]+0.06*Math.sin(a)),i%5),{s0:0,s1:5,ang:a,twist:-dir*1.3,
+        rho:big?0.72:rand(0.86,1.08),rad:big?0.018:rand(0.007,0.012),S:big?5:3,coil:big,g:big?0.8:1,kink:rand(0,0.004),wr:0.003,tipR:0.12,
+        lift:Math.random()<0.3?[{s:rand(1.3,2.7),w:rand(0.14,0.26),h:rand(0.03,0.08)}]:[]});
     }
-    wrapStrand(acc,arms[1],rand(2.2,2.6),rand(3.0,3.4)); wrapStrand(acc,arms[2],rand(3.3,3.6),rand(3.9,4.2));
-    /* ---- the leg: out of the pelvis, down, and three toes of wire ---- */
-    const T=[-1,0,1].map(t=>{
-      const a=t*0.42+s*0.12, d=V(Math.sin(a),0,Math.cos(a));
-      return [V(s*0.14,0.10,0).addScaledVector(d,0.16).add(V(0,-0.05,0)),
-              V(s*0.14,0.10,0).addScaledVector(d,0.34).add(V(0,-0.088,0))];
-    });
-    const legs=T.map(tj=>new WireChain(
-      [V(s*0.05,1.48,0),V(s*0.13,1.56,0),V(s*0.14,0.84,0.02),V(s*0.14,0.10,0),...tj],
-      [I("hips"),I("thigh"+k),I("shin"+k),I("foot"+k),I("foot"+k)],
-      [0.05,0.068,0.038,0.03,0.012,0.004],
-      {bulge:[0,0.3,0.2,0,0], ref:X}));
-    for(let i=0;i<13;i++){
-      chainStrand(acc,legs[i%3],{s0:rand(0,0.9), s1:5-rand(0,0.1), ang:rand(0,7),
-        twist:(Math.random()<0.5?-1:1)*rand(0.8,1.9), rho:Math.sqrt(rand(0.1,1)),
-        rad:i<3? rand(0.015,0.019):rand(0.007,0.014), kink:rand(0.004,0.01), wr:rand(0.003,0.007),
-        peel:peelMaybe(0.35,1.5,2.6), tipR:0.12});
-    }
-    wrapStrand(acc,legs[0],rand(1.1,1.4),rand(1.8,2.1)); wrapStrand(acc,legs[1],rand(2.2,2.4),rand(2.7,2.95));
+    for(let i=0;i<3;i++) lay(acc,shank,{s0:rand(1.1,1.5),s1:rand(2.4,2.9),ang:rand(0,7),twist:dir*rand(1.5,3.5),rho:1.12,rad:rand(0.004,0.006),wr:0.004,fray:rand(0.03,0.10),tipR:0.2});
+    bind(acc,shank,2.0,0.045,3.4,1.42,0.010); bind(acc,shank,3.0,0.024,2.4,1.5,0.007);
+    slack(acc,v3(s*0.13,1.62,rand(-0.06,0.06)),v3(s*0.155,rand(1.1,1.3),rand(-0.03,0.05)),I("hips"),I("thigh"+k),0.05,0.007);
+    /* ---- the leads: out of its back and along the floor behind it ---- */
+    const line=new WireChain([v3(s*0.05,2.42,-0.10),...LINE_Y.slice(1).map(y=>v3(s*0.05,y,-0.13)),v3(s*0.05,LINE_END,-0.13)],
+      [0,1,2,3].map(i=>I("line"+k+i)),[0.012,0.014,0.018,0.03,0.05],{soft:0.5});
+    for(let i=0;i<3;i++) lay(acc,line,{s0:0,s1:i?rand(1.7,3.4):rand(3.5,4),ang:TAU*i/3,twist:dir*1.6,rho:1,
+      rad:i?rand(0.005,0.008):0.012,S:i?3:5,coil:!i,wr:0.004,kink:0.02,fray:i?rand(0.03,0.08):0,tipR:0.4,step:0.07});
   }
   return acc.geometry();
 }
-/* a wire WOUND round a bundle over part of its length — the binding that
-   stops a limb reading as a neat hank of parallel cable */
-function wrapStrand(acc,ch,s0,s1){
-  chainStrand(acc,ch,{s0, s1, ang:rand(0,7), twist:(Math.random()<0.5?-1:1)*rand(7,12),
-    rho:rand(1.02,1.2), rad:rand(0.005,0.008), kink:0.003, wr:0.006, tipR:0.4});
-}
 
 export function makeMonster(){
-  /* The wire is near-black by vertex colour; what draws it is the SPECULAR
-     — a thin hot line down every strand wherever a fixture rakes across it,
-     which is exactly how cable reads in a dim room. */
-  const WR={t:{value:0}, a:{value:1}};
+  const WR={t:{value:0}, a:{value:1}, f:{value:1}};
   const mat=new THREE.MeshPhongMaterial({color:0xffffff, vertexColors:true,
-    specular:0x33302c, shininess:52, skinning:true});
+    specular:0x4a453b, shininess:26, skinning:true, transparent:true});
   mat.onBeforeCompile=sh=>{
-    sh.uniforms.uWT=WR.t; sh.uniforms.uWA=WR.a;
+    sh.uniforms.uWT=WR.t; sh.uniforms.uWA=WR.a; sh.uniforms.uWF=WR.f;
     sh.vertexShader=sh.vertexShader
-      .replace("#include <common>","#include <common>\nattribute vec4 aWr;\nattribute float aPh;\nuniform float uWT;\nuniform float uWA;")
-      .replace("#include <begin_vertex>",
-        "#include <begin_vertex>\n  float wv=aPh-uWT;\n  transformed+=aWr.xyz*(sin(wv)*0.65+sin(wv*2.37+1.3)*0.35)*aWr.w*uWA;");
+      .replace("#include <common>",`#include <common>
+attribute vec4 aWr; attribute vec2 aPh; attribute vec3 aLay;
+uniform float uWT; uniform float uWA; uniform float uWF;
+varying vec4 vLay; varying float vThin;`)
+      /* a wire is never drawn thinner than about a pixel (it would break into
+         sparkle down the corridor), and pays for it in gloss */
+      .replace("#include <begin_vertex>",`#include <begin_vertex>
+  float wv=aPh.x-uWT;
+  transformed+=aWr.xyz*(sin(wv)*0.65+sin(wv*2.37+1.3)*0.35)*uWA;
+  float wd=-(modelViewMatrix*vec4(transformed,1.0)).z;
+  float wmin=wd*0.0015/projectionMatrix[1][1];
+  float wsw=max(0.0,sin(aPh.x*0.42-uWT*0.9)-0.82)*2.6;
+  transformed+=normal*(max(wmin-aPh.y,0.0)+aPh.y*wsw);
+  vLay=vec4(aLay,aWr.w*min(1.0,aPh.y/(wmin*2.0)));
+  /* it thins from the feet up, the head last */
+  vThin=clamp(uWF*1.7-0.7*(1.0-clamp(position.y/3.0,0.0,1.0)),0.0,1.0);`);
+    sh.fragmentShader=sh.fragmentShader
+      .replace("#include <common>","#include <common>\nvarying vec4 vLay; varying float vThin;")
+      .replace("#include <specularmap_fragment>",`float specularStrength=vLay.w;
+  diffuseColor.a*=vThin;
+  if(vLay.z>=0.0){
+    float lk=0.5+0.5*dot(vLay.xy,vec2(cos(vLay.z),sin(vLay.z)));
+    lk=mix(0.62+0.6*lk*lk,0.8,smoothstep(1.2,3.2,vViewPosition.z));
+    specularStrength*=lk; diffuseColor.rgb*=lk;
+  }`);
   };
   const g=new THREE.Group();
   const {B,list}=wireBones();
@@ -338,12 +412,15 @@ export function makeMonster(){
   body.add(B.hips);
   body.updateMatrixWorld(true);
   body.bind(new THREE.Skeleton(list));
+  /* blended, so that it can fade, yet drawn as an opaque thing would be: over
+     the decals, under its own aura, and still writing depth */
+  body.renderOrder=-0.5;
   body.frustumCulled=false;                 // the bind-pose bounds don't follow a flailing arm
   g.add(body);
   g.userData.B=B; g.userData.WR=WR; g.userData.body=body;
   g.userData.head=B.head;
   /* smoothed pose knobs (see poseMonster) */
-  g.userData.P={hunch:0.26, flare:0.06, rise:0, kill:0, knock:0, agit:0, tilt:0};
+  g.userData.P=newPose();
   /* ---- darkness aura ----
      aura: nested transparent black shells spanning the light-disruption
      radius. TRUE 3D — it darkens floor, walls and air around it from any
@@ -373,110 +450,251 @@ export function makeMonster(){
 
 /* ================= the pose =================
    One function drives the skeleton for the AI, the breaker cutscene and the
-   kill. `mode` is calm | alert | chase | kill; v is the ground speed
-   it actually covered this frame, so the stride never outruns the body.
-   Slow knobs (hunch, flare, reach…) ease toward their targets; the gait and
-   the jitter are written raw on top of them every frame. */
+   kill. `mode` is calm | alert | chase | kill; v is the ground speed it
+   actually covered this frame.
+   IT HANGS FROM ITS HEAD. The head rides a rail (a point in the body's frame
+   that never bobs), the feet are planted by the ground, and the trunk is solved
+   to reach from one to the other, the neck stretching for what is left. The
+   arms are aimed, bone by bone, in the body's frame. Everything held or stepped
+   is clocked on P.t, in seconds. */
+const UP=new THREE.Vector3(0,1,0), DN=new THREE.Vector3(0,-1,0), XA=new THREE.Vector3(1,0,0);
+const newPose=()=>({t:0, mode:"calm", mt:9, vs:0, v0:0, walk:0, run:0, hip:1.53, hz:-0.04, y:2.80, z:0.42, x:0.04, pitch:0.30, roll:0, gath:0, rise:0, hl:1.53, cad:0.60/1.16,
+  kill:0, knock:0, agit:0, gape:0, drag:0, swing:0, hunch:0, yaw:null, pend:0, pendV:0,
+  hy:0, h0:0, h1:0, r0:0, r1:0, hT:-1, hN:1.5, hK:0});
+const BALL=0.34;                            // how far ahead of the ankle a foot rolls off the floor
+const LEN=["up","fo","ha","fi","ti"], ARM_B=["upper","fore","hand","fing","tip"];
+/* arm poses for the left side: x out, y up, z ahead, one direction per bone */
+const V5=(...a)=>a.map(d=>v3(...d).normalize());
+const ARM_KEY=[
+  V5([0.22,-0.22,0.95],[-0.05,0.02,1],[0,0.35,1],[0.1,0.05,1],[0.05,-0.6,0.8]),          // out in front, held there
+  V5([0.62,0.42,0.55],[0.10,0.40,0.9],[-0.1,0.0,1],[-0.1,-0.7,0.7],[-0.1,-1,0.1]),       // over its head
+  V5([0.30,-0.80,-0.50],[0.22,-0.55,-0.80],[0.1,-0.5,-0.9],[0,-0.7,-0.7],[0,-0.8,-0.3]), // left behind
+  V5([0.92,-0.20,0.10],[0.45,-0.80,0.40],[0,-1,0.35],[-0.1,-0.9,0.5],[-0.2,-0.7,0.7]),   // out sideways, forearm hanging
+  V5([0.10,-0.95,0.30],[0.02,-0.72,-0.70],[0,-0.8,-0.6],[0,-0.9,-0.4],[0,-1,0.1]),       // hanging dead
+];
+/* the right arm reaches, the left is flung: out in front together they are a
+   zombie's, out sideways together a scarecrow's */
+const ARM_SEQ={L:[3,4,1,2,3,2,1,4], R:[0,2,0,4,2,4]};
+const ARM_KILL={
+  L:V5([0.66,-0.66,0.00],[-0.30,-0.88,0.36],[-0.25,-0.40,0.88],[-0.10,0.00,1],[-0.25,-0.35,0.90]),
+  R:V5([0.74,0.66,-0.10],[-0.36,-0.90,0.25],[-0.10,-0.45,0.90],[0.05,-0.35,0.95],[-0.35,-0.65,0.65]) };
+const KNOCK=V5([0.62,0.10,-0.40],[-0.30,0.86,0.40],[0,0.30,0.95],[0,-0.2,1],[0,-0.7,0.6]);
+/* scratch: the pose allocates nothing */
+const _a=new THREE.Quaternion(), _b=new THREE.Quaternion(), _e=new THREE.Euler();
+const qHip=new THREE.Quaternion(), qSpn=new THREE.Quaternion(), qChe=new THREE.Quaternion(), qPar=new THREE.Quaternion(), qLeg=new THREE.Quaternion();
+const pNeck=new THREE.Vector3(), pHead=new THREE.Vector3(), pMid=new THREE.Vector3(), pA=new THREE.Vector3(), pB=new THREE.Vector3(), pC=new THREE.Vector3();
+const DIR={L:ARM_B.map(()=>new THREE.Vector3()), R:ARM_B.map(()=>new THREE.Vector3())};
+const FOOT={L:{z:0,y:0,p:0}, R:{z:0,y:0,p:0}};
+const CURL=[0.02,0.10,0.14,0.30,0.55];     // how far each bone of a hanging arm falls short of plumb
+let eP=null, eDt=0;
+const ease=(key,to,rate)=>{ eP[key]+=(to-eP[key])*(1-Math.exp(-eDt*rate)); };
 const rot=(b,x,y,z)=>{ b.rotation.set(x,y,z); };
-/* stepped noise: holds a value for 1/hz s then jumps — the Lifeform does not
-   move smoothly, it RE-POSES, and that is most of what makes it wrong */
-const jolt=(t,hz,k)=>(hash(Math.floor(t*hz)*1.37+k*17.9)-0.5)*2;
+const wrap=a=>Math.atan2(Math.sin(a),Math.cos(a));
+/* a re-pose: over in d seconds, a little past the mark and back onto it */
+const snap=(t,d)=>{ const u=clamp(t/d,0,1), w=u-1; return 1+2.1*w*w*w+1.1*w*w; };
+/* aim bone b (bind: straight down) along world dir d under parent qPar, which
+   becomes the bone's own frame */
+function aim(b,d){
+  pA.copy(d).applyQuaternion(_a.copy(qPar).invert());
+  b.quaternion.setFromUnitVectors(DN,pA);
+  qPar.multiply(b.quaternion);
+}
+/* where a foot is, by phase: planted and carried back by the ground for D of
+   the stride; then it snaps through and WAITS out in front, in the air, for the
+   floor to arrive under it */
+function footAt(f,ph,S,D,h,P){
+  const w=P.walk, lift=0.55+0.40*P.run, u=ph<D? ph/D : (ph-D)/(1-D); 
+  if(ph<D){ f.z=S*(0.5-u); f.y=0; f.p=lift*w*sstep(0.55,1,u); }
+  else {
+    const g=1-Math.pow(1-clamp(u/0.6,0,1),2.4);
+    f.z=S*(-0.5+g)+0.10*S*w*Math.sin(Math.PI*clamp((u-0.25)/0.75,0,1));
+    f.y=h*w*sstep(0,0.30,u)*(1-sstep(0.60,1,u));
+    f.p=w*(lift*(1-sstep(0.1,0.5,u))+0.30*sstep(0.1,0.4,u)*(1-sstep(0.6,0.95,u)));
+  }
+}
+/* the arm's target for this moment: which key it is holding, and since when */
+function armKey(k,t,per,out,agit,sg){
+  const n=Math.floor(t/per), q=ARM_SEQ[k], a=ARM_KEY[q[n%q.length]], b=ARM_KEY[q[(n+1)%q.length]], f=snap(t-n*per,0.10);
+  for(let i=0;i<5;i++){ pB.copy(a[i]).lerp(b[i],f); pB.x*=sg; out[i].lerp(pB,agit); }
+}
 export function poseMonster(dt,v,mode){
   const m=monster, u=m.mesh.userData, B=u.B, P=u.P;
-  const tNow=performance.now()/1000;
-  const chase=mode==="chase", alert=mode==="alert", kill=mode==="kill";
-  const walk01=clamp(v/2.2,0,1), run01=clamp((v-2.2)/4.8,0,1);
-  /* ---- slow knobs ---- */
-  const tg={
-    hunch: kill?0.62 : chase?0.46 : alert?0.0 : 0.24+0.06*walk01,
-    flare: kill?0.22 : chase?0.30 : alert?0.26 : 0.06,
-    rise:  alert?1:0,
-    kill:  kill?1:0,
-    knock: m.knockAnim>0?1:0,
-    agit:  chase||kill?1 : alert?0.6 : 0,
-  };
-  const k=kill? 1 : 1-Math.exp(-dt*(chase?6:3.2));
-  for(const key in tg) P[key]+= (tg[key]-P[key])*k;
+  const chase=mode==="chase", alert=mode==="alert", kill=mode==="kill", calm=!chase&&!alert&&!kill;
+  if(mode!==P.mode){ P.mode=mode; P.mt=0; }
+  P.t+=dt; P.mt+=dt;
+  const t=P.t, mt=P.mt; eP=P; eDt=kill?1e3:dt;
+  /* ---- slow knobs. Each change of mind runs down from the head: it goes
+     first, on a stretched neck, and the body is drawn after it ---- */
+  ease("vs",v,14);                           // the AI drops single frames of movement at a waypoint
+  const go01=clamp(P.vs/1.6,0,1), run01=clamp((P.vs-2.2)/4.8,0,1);
+  ease("walk",go01,9); ease("run",run01,5);
+  const w=P.walk, r=P.run, headGo=!alert||mt>0.12, bodyGo=(!alert||mt>0.26)&&(!chase||mt>0.10);
+  if(headGo){
+    ease("y",   kill?1.50 : chase?2.48 : alert?3.16 : 2.72-0.04*w-0.10*r, alert?13:7);
+    ease("z",   kill?0.86 : chase?0.80 : alert?0.09 : 0.44+0.06*w+0.12*r, alert?10:8);
+    ease("x",   kill?0.05 : alert||chase?0 : 0.045, 6);
+    ease("pitch",kill?0.80 : chase?0.02 : alert?0.16 : 0.34, 9);
+    ease("gape", kill?0.75 : chase?0.35 : alert?0.18 : 0, 7);
+  }
+  if(bodyGo){
+    ease("hip", kill?1.44 : chase?1.44-0.09*r : alert?1.75 : 1.53-0.08*w-0.09*r, alert?11:7);
+    ease("hz",  kill?-0.22 : chase?-0.04 : alert?0 : -0.05, 7);
+    ease("rise",alert?1:0, alert?11:10);
+    ease("agit",chase||kill?1:0, chase?9:4);
+    ease("hunch",kill?1:chase?0.5:alert?-0.5:0, 7);
+  }
+  /* drawn up, its feet are pulled in under it; only ground covered lets them out again, or they would slide */
+  if(!alert) P.gath*=Math.exp(-v*dt/0.45); else if(bodyGo) ease("gath",0.8,11);
+  ease("kill",kill?1:0,6); ease("knock",m.knockAnim>0?1:0,11); ease("drag",clamp(P.vs/7,0,1),3);
   /* the wires crawl faster when it is coming for you */
-  u.WR.t.value+=dt*(1.6+2.8*P.agit);
+  u.WR.t.value+=dt*(1.6+2.8*Math.max(P.agit,0.6*P.rise));
   u.WR.a.value=1+1.2*P.agit;
 
-  /* ---- gait: phase from real ground speed ---- */
-  m.anim+=dt*(1.5+v*1.6);
-  const ph=m.anim, A=(0.20+0.44*run01)*walk01;
-  const legs={L:ph+Math.PI, R:ph};
-  const stand={};
-  for(const s of ["L","R"]){
-    const p=legs[s];
-    const tx=-A*Math.sin(p)-0.04*P.hunch;
-    const bend=0.10+0.12*P.hunch+(0.45+0.5*run01)*walk01*Math.pow(Math.max(0,Math.cos(p)),1.5);
-    rot(B["thigh"+s], tx, 0, (s==="L"?1:-1)*0.03);
-    rot(B["shin"+s], bend, 0, 0);
-    rot(B["foot"+s], -(tx+bend)*0.8, 0, 0);
-    stand[s]=0.72*Math.cos(tx)+0.74*Math.cos(tx+bend)+0.10;
+  /* ---- the feet: phase from ground covered, in strides ---- */
+  const S=lerp(1.16,1.70,r), D=lerp(0.60,0.38,r), off=lerp(0.5,0.40,Math.max(0.5*w,r));
+  m.anim+=v*dt*(P.cad+D/S)/2; P.cad=D/S;
+  const ph=m.anim-Math.floor(m.anim), h=lerp(0.09,0.15,r);
+  footAt(FOOT.L,ph,S,D,h,P); footAt(FOOT.R,(ph+off)%1,S,D,h,P);
+  if(P.kill>0.5){ FOOT.L.z=0.10; FOOT.R.z=-0.42; FOOT.L.y=FOOT.R.y=0; FOOT.L.p=0; FOOT.R.p=0.35; }
+  const width=0.065+0.12*P.kill, sway=Math.cos(TAU*(ph-D/2));
+  const hx=lerp(0.035,0.085,r)*w*sway+0.03*(1-w)*(1-P.rise)*(1-P.kill);
+  let hip=P.hip;
+  for(const k in FOOT){ const f=FOOT[k];
+    f.z=f.z*(1-P.gath)+P.hz*0.7-0.10*P.agit*(1-P.kill); f.p=lerp(f.p,0.62,P.rise);
+    const air=f.y, cp=Math.cos(f.p), sp=Math.sin(f.p);
+    f.y+=ANKLE*cp+BALL*sp; f.z+=BALL*(1-cp)+ANKLE*sp;
+    /* a planted leg must reach the floor; a foot in the air can fall short of its mark */
+    const dz=f.z-P.hz; hip=Math.min(hip,f.y+1.5*air+Math.sqrt(2.105-Math.min(dz*dz,1.2)));
   }
-  /* hips ride the longer (planted) leg so the feet neither float nor sink */
-  B.hips.position.y=Math.max(stand.L,stand.R)+0.06;
-  const sway=Math.sin(ph)*walk01;
-  rot(B.hips, 0, 0.14*A*Math.sin(ph), 0.05*sway+0.02*Math.sin(tNow*0.7)*(1-walk01));
-  /* ---- spine: the stoop, rising to its full height when it notices you ---- */
-  const J=P.agit*(chase?1:0.4);
-  rot(B.spine, P.hunch*0.45, -B.hips.rotation.y*0.6, -0.03*sway);
-  rot(B.chest, P.hunch*0.55+0.05*jolt(tNow,7,1)*J, -B.hips.rotation.y*0.8+0.16*jolt(tNow,6,2)*J,
-      0.04*sway+0.08*jolt(tNow,5,3)*J);
-  const lookUp=-(P.hunch*0.72);
-  rot(B.neck, lookUp*0.45+P.kill*0.35, 0, 0);
-  /* the head keeps the twitch the AI owns (head.rotation is overwritten by
-     the twitch block in updateMonster when it fires; this is the rest) */
-  const tilt=0.16+0.34*P.rise+Math.sin(tNow*0.6)*0.07*(1-walk01);
-  B.head.userData.rest=[lookUp*0.55+P.kill*0.4, 0, tilt];
-
-  /* ---- arms: they HANG. Whatever the chest does, the upper arm is
-     counter-rotated back toward the vertical, then swung, flared, flung ---- */
-  const trunk=B.spine.rotation.x+B.chest.rotation.x;
-  const armA=(0.28+0.85*run01)*walk01;
-  for(const s of ["L","R"]){
-    const sg=s==="L"?1:-1, opp=s==="L"?legs.R:legs.L;
-    const swing=-armA*Math.sin(opp);
-    let ux=-trunk*0.9+swing+0.12*P.hunch, uz=sg*(P.flare+0.12*run01*Math.abs(Math.sin(opp)));
-    let fx=-(0.18+0.35*run01*Math.max(0,Math.sin(opp+0.6))), hx=0.05, fg=-0.25;
-    /* chase: flung arms — the stride's swing plus stepped jolts per arm */
-    ux+=0.35*jolt(tNow,9,sg*5)*J; uz+=sg*0.22*Math.abs(jolt(tNow,8,sg*7))*J;
-    fx+=0.3*jolt(tNow,11,sg*9)*J;
-    /* the reach: over you, both arms out, fingers open */
-    ux=lerp(ux,-1.45-trunk*0.35,P.kill); uz=lerp(uz,sg*0.16,P.kill);
-    fx=lerp(fx,-0.35,P.kill); fg=lerp(fg,0.3,P.kill);
-    /* the knock: the right arm raised to the wall, the forearm rapping */
-    if(s==="R"&&P.knock>0.01){
-      ux=lerp(ux,-1.25-trunk*0.5,P.knock);
-      fx=lerp(fx,-1.0+0.32*Math.sin(tNow*26),P.knock);
-      fg=lerp(fg,-0.9,P.knock);
+  /* the hips go down at once and come up slower, or a foot leaving the floor jerks them */
+  hip=P.hl=kill?hip:Math.min(hip,P.hl+(hip-P.hl)*(1-Math.exp(-dt*18)));
+  /* ---- the trunk: from the hips to the rail ---- */
+  B.hips.position.set(hx,hip+0.06,P.hz);
+  pHead.set(P.x,P.y,P.z-0.24*P.knock);
+  pA.copy(pHead).sub(B.hips.position);
+  let reach=pA.length(); if(reach>1.60){ pA.multiplyScalar(1.60/reach); pHead.copy(B.hips.position).add(pA); reach=1.60; }
+  const Ln=0.28, cb=(1.166+reach*reach-Ln*Ln)/(2.16*reach);
+  const th=clamp((Math.atan2(pA.z,pA.y)-(cb<1?Math.acos(cb):0))/0.80,-0.25,1.45), lean=-Math.asin(clamp(pA.x/reach,-0.5,0.5));
+  /* ---- the arms, before the chest that has to follow them ---- */
+  const kick=clamp(P.v0-v,-2.5,2.5); P.v0=v;
+  if(dt>0){                                  // exact pendulum step: the same swing at any frame rate
+    const W0=3.3, Z=0.16, wd=W0*Math.sqrt(1-Z*Z), x0=-0.10*w-0.10*r+0.05*w*Math.sin(TAU*ph);
+    P.pendV=clamp(P.pendV+kick*0.38,-1.6,1.6);
+    const e=Math.exp(-Z*W0*dt), c=Math.cos(wd*dt), s=Math.sin(wd*dt), d0=P.pend-x0, q=(P.pendV+Z*W0*d0)/wd;
+    P.pend=x0+e*(d0*c+q*s); P.pendV=e*(P.pendV*c-(W0*W0*d0+Z*W0*P.pendV)/wd*s);
+  }
+  for(const k in DIR){
+    const A=ARM[k], sg=A.sg, d=DIR[k], L=sg>0, p=P.pend, stiff=P.rise;
+    /* calm: plumb, both together. Alert: the hands turn out, a little off the body */
+    for(let i=0;i<5;i++){
+      const a=p*(1+0.22*i)+CURL[i]*(1-0.7*stiff)*(L?1:1.35);
+      d[i].set(sg*(0.045+0.13*stiff-(i>0?0.05*(1-stiff):0)),-Math.cos(a),Math.sin(a)).normalize();
     }
-    rot(B["clav"+s], 0, 0, sg*(0.05*P.rise+0.06*P.kill));
-    rot(B["upper"+s], ux, 0, uz);
-    rot(B["fore"+s], fx, 0, 0);
-    rot(B["hand"+s], hx, 0, -sg*0.05);
-    rot(B["fing"+s], fg+0.12*Math.sin(tNow*1.3+sg), 0, 0);
+    const ag=P.agit*(1-P.kill);
+    if(ag>0.002) armKey(k,t,L?0.46:0.59,d,ag,sg);
+    if(P.kill>0.002) for(let i=0;i<5;i++){ pB.copy(ARM_KILL[k][i]); pB.x*=sg; d[i].lerp(pB,P.kill); }
+    if(!L&&P.knock>0.002){ const rap=Math.sin(t*26)*0.16; for(let i=0;i<5;i++){ pB.copy(KNOCK[i]); pB.x*=sg; if(i===1) pB.z+=rap; d[i].lerp(pB,P.knock); } }
+  }
+  const ty=-0.24*(DIR.L[0].z-DIR.R[0].z)*P.agit;
+  const hyaw=-0.15*w*Math.cos(TAU*ph);
+  rot(B.hips, th*0.30, hyaw, lean*0.3-0.05*w*sway);
+  rot(B.spine,th*0.30, ty*0.4-hyaw*0.5, lean*0.3+0.03*w*sway);
+  rot(B.chest,th*0.40, ty*0.6-hyaw*0.5, lean*0.4+0.02*w*sway+0.045*(1-P.rise));
+  qHip.copy(B.hips.quaternion); qSpn.copy(qHip).multiply(B.spine.quaternion); qChe.copy(qSpn).multiply(B.chest.quaternion);
+  pC.copy(B.spine.position).applyQuaternion(qHip).add(B.hips.position);
+  pC.add(pA.copy(B.chest.position).applyQuaternion(qSpn));                    // pC: the chest joint, until the leads
+  pNeck.copy(B.neck.position).applyQuaternion(qChe).add(pC);
+  /* the neck bows up out of the shoulders and takes whatever length is left */
+  pMid.copy(pNeck).add(pHead).multiplyScalar(0.5).add(pA.set(0,0.62,0.03).applyQuaternion(qChe).multiplyScalar(0.07));
+  pA.copy(pMid).sub(pNeck); let l=pA.length()||1e-3; pA.multiplyScalar(1/l);
+  _a.setFromUnitVectors(UP,pA); B.neck.quaternion.copy(_b.copy(qChe).invert()).multiply(_a); B.neck2.position.set(0,l,0);
+  pA.copy(pHead).sub(pMid); l=pA.length()||1e-3; pA.multiplyScalar(1/l);
+  qPar.setFromUnitVectors(UP,pA); B.neck2.quaternion.copy(_a.invert()).multiply(qPar); B.head.position.set(0,l,0);
+
+  /* ---- the head's own aim. It is the LAST thing to turn: the body squares up
+     to you first, and the head keeps looking where it was, then is simply on
+     you. Calm, it holds one bearing in the room and re-poses to the next ---- */
+  const by=m.mesh.rotation.y; if(P.yaw===null){ P.yaw=by; P.hy=P.h0=P.h1=by; }
+  if(calm){
+    if(t>=P.hN||Math.abs(wrap(P.h1-by))>0.95){
+      const at=t>=P.hN&&t-P.hN<0.1?P.hN:t, n=++P.hK;
+      P.h0=P.hy; P.r0=P.roll; P.hT=at; P.hN=at+1.1+2.9*hash(n*5.1);
+      P.h1=by+(hash(n*2.9)<0.5?-1:1)*(0.12+0.5*hash(n*7.7)); P.r1=(hash(n*3.3)-0.35)*0.72;
+    }
+  } else if(kill||(chase&&P.hT<t-mt)||(alert&&mt>0.36&&P.hT<t-mt)){ P.h0=P.hy; P.r0=P.roll; P.hT=t; P.hN=0; P.r1=kill?0.30:alert?0.42:0.07; }
+  if(!calm&&P.hN===0) P.h1=by;
+  const sn=kill?1:snap(t-P.hT,0.13);
+  P.hy=P.h0+wrap(P.h1-P.h0)*sn; P.roll=lerp(P.r0,P.r1,sn);
+  _e.set(P.pitch,clamp(wrap(P.hy-by),-1.35,1.35),P.roll,"YXZ");
+  _b.setFromEuler(_e).premultiply(_a.copy(qPar).invert());
+  _e.setFromQuaternion(_b,"XYZ");
+  const rest=B.head.userData.rest||(B.head.userData.rest=[0,0,0]);
+  rest[0]=_e.x; rest[1]=_e.y; rest[2]=_e.z;
+  if(kill) rot(B.head,rest[0],rest[1],rest[2]);
+  B.head.scale.setScalar(1+0.35*P.kill);     // one frozen frame, and nobody can swear it was smaller
+  B.maw.scale.set(1+P.gape*0.45, 1+P.gape*0.9, 1);
+
+  /* ---- set the arms ---- */
+  for(const k in DIR){
+    const A=ARM[k], sg=A.sg, d=DIR[k], clav=B["clav"+k];
+    rot(clav,0,0,sg*0.22*P.hunch-0.04*(1-P.rise)*(1-P.kill));
+    qPar.copy(qChe).multiply(clav.quaternion);
+    pB.copy(clav.position).applyQuaternion(qChe).add(pC).add(pA.copy(B["upper"+k].position).applyQuaternion(qPar));
+    /* the elbow and the wrist give before a hand goes through the carpet */
+    if(P.kill<0.5) for(let n=0;n<4;n++){
+      let y=pB.y, low=9; for(let i=0;i<5;i++){ y+=A[LEN[i]]*d[i].y; low=Math.min(low,y); }
+      if(low>0.05) break;
+      const up=(0.06-low)*0.85; for(let i=1;i<5;i++){ d[i].y=Math.min(d[i].y+up,0.2); d[i].z+=(d[i].z<-0.15?-1:1)*0.35*up; d[i].normalize(); }
+    }
+    const fan=1.4*Math.max(P.agit,P.kill);   // the fingers spread across your view, not along it
+    for(let i=0;i<5;i++){ aim(B[ARM_B[i]+k],d[i]); if(i===2){ _a.setFromAxisAngle(UP,sg*fan); B["hand"+k].quaternion.multiply(_a); qPar.multiply(_a); } }
+  }
+  /* ---- set the legs: two bones onto a planted foot, the knee ahead ---- */
+  for(const k in FOOT){
+    const f=FOOT[k], sg=ARM[k].sg, th0=B["thigh"+k];
+    pA.copy(th0.position).applyQuaternion(qHip).add(B.hips.position);
+    pB.set(sg*width+hx*0.35,f.y,f.z).sub(pA);
+    const L=clamp(pB.length(),0.55,THIGH+SHIN-0.002); pB.normalize();
+    const a=Math.acos(clamp((THIGH*THIGH+L*L-SHIN*SHIN)/(2*THIGH*L),-1,1)), kn=Math.PI-Math.acos(clamp((THIGH*THIGH+SHIN*SHIN-L*L)/(2*THIGH*SHIN),-1,1));
+    qLeg.setFromEuler(_e.set(Math.atan2(-pB.z,-pB.y),0,Math.asin(clamp(pB.x,-1,1)),"XYZ"));
+    qLeg.multiply(_a.setFromAxisAngle(UP,sg*(0.10+0.18*P.kill))).multiply(_a.setFromAxisAngle(XA,-a));
+    th0.quaternion.copy(_a.copy(qHip).invert()).multiply(qLeg);
+    B["shin"+k].quaternion.setFromAxisAngle(XA,kn);
+    qLeg.multiply(B["shin"+k].quaternion).invert();
+    B["foot"+k].quaternion.setFromAxisAngle(XA,f.p).premultiply(qLeg);
+  }
+  /* ---- the leads: hung from the back, solved so the last length always lies
+     on the carpet, thrown wide when it turns ---- */
+  if(dt>0){ const d=wrap(by-P.yaw); P.yaw=by; ease("swing",clamp(d/dt*0.10,-0.5,0.5),4); }
+  const top=pA.copy(B.lineL0.position).applyQuaternion(qChe).add(pC).y;
+  _b.copy(qChe).invert();
+  for(const k in ARM){
+    const sg=ARM[k].sg, wv=Math.sin(TAU*ph+sg)*0.05*w, a0=0.10+0.20*P.drag+wv, a1=0.20+0.34*P.drag-wv;
+    const a2=Math.acos(clamp((top-0.065-0.85*Math.cos(a0)-0.95*Math.cos(a1))/0.95,-0.2,1));
+    B["line"+k+0].quaternion.setFromEuler(_e.set(a0,0,sg*0.05-P.swing,"XYZ")).premultiply(_b);
+    rot(B["line"+k+1], a1-a0, 0, -P.swing*0.6);
+    rot(B["line"+k+2], a2-a1, 0, sg*0.06);
+    rot(B["line"+k+3], Math.PI/2-a2, 0, sg*0.22-P.swing);
   }
   if(m.knockAnim>0) m.knockAnim-=dt;
 }
-/* head twitch: snappy stepped jolts of the knot — occasional bursts when
-   it's alone, near-constant while it's coming for you. Written as an offset
-   on the rest the pose just set, and settling back onto it. */
+/* head twitch, an offset on the rest the pose just set. Alone, it is one wrong
+   angle, taken in an instant and HELD; coming for you, a short burst of them.
+   Rare and brief on purpose: the steadier the head, the worse the body. */
 export function twitchHead(dt,agitated){
   const m=monster, H=m.mesh.userData.B.head, r=H.userData.rest||[0,0,0.16];
   const tw=H.userData.tw||(H.userData.tw=[0,0,0]);
   if(m.twitchDur>0){
     m.twitchDur-=dt;
-    const j=Math.floor(performance.now()/1000*16)+m.twitchSeed;
-    tw[0]=(hash(j*2.3+71)-0.5)*0.35; tw[1]=(hash(j)-0.5)*1.0; tw[2]=(hash(j*1.7+13)-0.5)*0.6;
-    if(m.twitchDur<=0) m.twitchT = agitated? rand(0.12,0.55) : rand(3.5,9);
+    const j=(agitated?Math.floor(performance.now()/1000*14):0)+m.twitchSeed;
+    tw[0]=(hash(j*2.3+71)-0.5)*0.35; tw[1]=(hash(j)-0.5)*0.8; tw[2]=(hash(j*1.7+13)-0.5)*0.7;
+    if(m.twitchDur<=0) m.twitchT = agitated? rand(0.7,1.9) : rand(3.5,9);
   } else {
     const settle=Math.pow(0.001,dt);          // snap back to rest fast
     tw[0]*=settle; tw[1]*=settle; tw[2]*=settle;
     m.twitchT-=dt;
     if(m.twitchT<=0){
-      m.twitchDur = agitated? rand(0.5,1.3) : rand(0.25,0.7);
+      m.twitchDur = agitated? rand(0.12,0.30) : rand(0.3,1.1);
       m.twitchSeed = Math.floor(Math.random()*1e4);
     }
   }
@@ -505,19 +723,676 @@ export function escalateMonster(){
   monster.shockTimer=Math.min(monster.shockTimer, shockPeriod());  // pull in an in-flight wait
   /* the darkness aura grows 5% wider and 5% deeper each step */
   if(monster.mesh){
-    const k=1+0.05*monster.escalation;
-    for(const s of monster.mesh.userData.aura){
-      s.scale.setScalar(k);
-      s.material.opacity=s.userData.baseOp*k;
-    }
+    for(const s of monster.mesh.userData.aura) s.scale.setScalar(1+0.05*monster.escalation);
+    auraTo(watch.air);
   }
 }
+function auraTo(k){
+  k*=1+0.05*monster.escalation;
+  for(const s of monster.mesh.userData.aura) s.material.opacity=s.userData.baseOp*k;
+}
+/* ---------------- what the player can see ---------------- */
+/** Is the straight line a→b clear of wall? Exact: every cell it passes through. */
+export function sightLine(ax,az,bx,bz){
+  const x0=ax/CELL+W/2, y0=az/CELL+H/2, dx=bx/CELL+W/2-x0, dy=bz/CELL+H/2-y0;
+  let cx=Math.floor(x0), cy=Math.floor(y0);
+  const sx=dx>0?1:-1, sy=dy>0?1:-1, ix=dx?Math.abs(1/dx):Infinity, iy=dy?Math.abs(1/dy):Infinity;
+  let tx=dx?((dx>0?cx+1:cx)-x0)/dx:Infinity, ty=dy?((dy>0?cy+1:cy)-y0)/dy:Infinity;
+  for(;;){
+    if(isWall(cx,cy)) return false;
+    if(Math.min(tx,ty)>=1) return true;
+    if(tx<ty){ tx+=ix; cx+=sx; } else { ty+=iy; cy+=sy; }
+  }
+}
+const BODY_R=0.55, FOG_END=55, FINE=18;
+/** How much of a body at (x,z) is clear of the walls from `eye` {x,z,yaw,half}:
+    0 none … 7 all its width. Outside the view it is 0, unless `round`. A `rays`
+    of FINE finds the chink a hand's width across that the seven step over. */
+export function witness(eye,x,z,round=false,rays=3){
+  const dx=x-eye.x, dz=z-eye.z, d=Math.hypot(dx,dz);
+  if(d>FOG_END) return 0;
+  if(d<1.2) return 7;
+  if(!round && Math.abs(wrap(Math.atan2(-dx,-dz)-eye.yaw))>eye.half+1.6/d) return 0;   // an arm's length past the edge of the frame
+  const px=-dz/d*BODY_R, pz=dx/d*BODY_R;
+  let n=0;
+  for(let k=-rays;k<=rays;k++) if(sightLine(eye.x,eye.z,x+px*k/rays,z+pz*k/rays)) n++;
+  return n;
+}
+const PEEK_R=0.45, BODY_H=3.3;
+/** The same for the watcher, who minds the top and bottom of the frame too:
+    0 none … 3 all of its width. eye={x,y,z,yaw,pitch,th,tw}: th and tw are the
+    tangents of half the view, up and across (tw=Infinity looks every way). */
+function glimpse(eye,x,z){
+  const dx=x-eye.x, dz=z-eye.z, d=Math.hypot(dx,dz);
+  if(d>FOG_END) return 0;
+  if(d<1.2) return 3;
+  const s=Math.sin(eye.yaw), c=Math.cos(eye.yaw), all=eye.tw===Infinity;
+  const fwd=-dx*s-dz*c, side=dx*c-dz*s;
+  let deep=fwd;
+  if(!all){
+    const cp=Math.cos(eye.pitch), sp=Math.sin(eye.pitch);
+    const top=(BODY_H-eye.y), low=-eye.y, zt=fwd*cp+top*sp+PEEK_R, zl=fwd*cp+low*sp+PEEK_R;   // reckoned from its near side
+    deep=Math.max(zt,zl);
+    if(deep<=0) return 0;
+    if(zt>0&&top*cp-fwd*sp<-eye.th*zt) return 0;     // all of it under the frame
+    if(zl>0&&low*cp-fwd*sp> eye.th*zl) return 0;     // or over it
+  }
+  const px=-dz/d*PEEK_R, pz=dx/d*PEEK_R;
+  let n=0;
+  for(let k=-1;k<=1;k++){
+    if(!all&&Math.abs(side+k*PEEK_R)>eye.tw*deep) continue;
+    if(sightLine(eye.x,eye.z,x+px*k,z+pz*k)) n++;
+  }
+  return n;
+}
+/* SEEN is what makes it leave, and only that. Whether it may be somewhere else
+   the next frame is asked of glimpse and witness, to which a sliver is a sighting. */
+const SEEN_SHARE=[0.10,0.15,0.25];     // of its width, inside the frame and clear of the rock: at one bottle, at two, and from the third on
+const SEEN_LEFT=1.2;                   // of 255: a tenth of what it takes out of the dark at arm's length
+const SEEN_EDGE=0.05;                  // of the frame, each side: nobody is looking there
+const SEEN_FAR=25;                     // past this it is a shape in the dark, and nobody is sure of one
+const seenShare=()=>SEEN_SHARE[clamp(monster.escalation,0,2)];
+/** How much of the width of a body at (x,z) the eye has, 0…1. */
+export function shareInView(eye,x,z){
+  const dx=x-eye.x, dz=z-eye.z, d=Math.hypot(dx,dz);
+  if(d>FOG_END) return 0;
+  if(d<1.2) return 1;
+  const s=Math.sin(eye.yaw), c=Math.cos(eye.yaw), cp=Math.cos(eye.pitch), sp=Math.sin(eye.pitch);
+  const fwd=-dx*s-dz*c, side=dx*c-dz*s, top=BODY_H-eye.y, zt=fwd*cp+top*sp, zl=fwd*cp-eye.y*sp;
+  if(Math.max(zt,zl)<=0) return 0;
+  if(zt>0&&top*cp-fwd*sp<-eye.th*zt) return 0;
+  if(zl>0&&-eye.y*cp-fwd*sp>eye.th*zl) return 0;
+  let n=0;
+  for(let k=0;k<20;k++){
+    const o=((k+0.5)/10-1)*PEEK_R, ox=-dz/d*o, oz=dx/d*o;
+    if(Math.abs(side+ox*c-oz*s)>eye.tw*(1-2*SEEN_EDGE)*Math.max(zt,zl)) continue;
+    if(sightLine(eye.x,eye.z,x+ox,z+oz)) n++;
+  }
+  return n/20;
+}
+/** What the picture has of it, in 255ths: how far a body this `solid` moves the
+    pixels it covers. Fitted to renders with it there and not there: in the dark
+    it blots out the fog's own colour, against a lit wall it blots out the wall. */
+export function leftToSee(eye,x,z,solid){
+  const t=clamp((Math.hypot(x-eye.x,z-eye.z)-5.4)/49.6,0,1), clear=1-t*t*(3-2*t);
+  return solid*(4.5*clear+68*backdrop(eye,x,z,0));
+}
+const isSeen=(eye,x,z,solid)=>Math.hypot(x-eye.x,z-eye.z)<=SEEN_FAR && leftToSee(eye,x,z,solid)>=SEEN_LEFT && shareInView(eye,x,z)>=seenShare();
+const _eye={x:0,y:0,z:0,yaw:0,pitch:0,th:1,tw:1,half:1}, _next={};
+export function playerEye(){
+  const o=_eye;
+  o.x=camera.position.x; o.y=camera.position.y; o.z=camera.position.z;
+  o.yaw=camera.rotation.y; o.pitch=camera.rotation.x;
+  o.th=Math.tan(camera.fov*Math.PI/360); o.tw=o.th*camera.aspect; o.half=Math.atan(o.tw);
+  return o;
+}
+/** It has come for you and not yet lost you, and the seconds the lamps still have to catch up with that: read by the tests. */
+export const stalk={after:false, ease:0};
+function resetStalk(){ stalk.after=false; stalk.ease=0; }
+/** All of it there at once, for the scripted shots and the kill. */
+export function monsterWhole(){
+  const u=monster.mesh.userData;
+  u.WR.f.value=1; u.body.visible=true; u.body.material.opacity=1; monster.lurk=monster.kept=false;
+  watch.air=1; auraTo(1);
+}
+
+/* ---------------- it watches ----------------
+   Until it comes for you, seeing you, hearing you and the pulse only tell it
+   where to watch from next. It keeps a corner between itself and YOUR EYE, and
+   what shows past it is part of a shape at the dark end of somewhere. Look at it
+   and it is back behind that corner in a step, and it gives the corner up before
+   you can be anywhere the corner would not cover it. Away from any corner it is
+   only ever a long way off, thinning to nothing as it gives ground, and the
+   nearer you are the less of it there is. Nothing about it is ever cut: it changes places only
+   when nobody could see it, or there is nothing left of it to see, and the lamps
+   where it is going have sunk before any of it is past the edge. Every objective
+   makes it bolder. In one manner that is all it does; in the other it will also
+   come for you from that corner, if you are in reach and have not looked its way.
+   The one exception to its corners is a player who has not had it in view for half
+   a minute: then it stands in the open where the next long look will end. */
+const SINK_T=1.75;                     // what the lamps take to follow it (SINK_V, lights.js)
+const NEAR_D=7;                        // nobody gets nearer than this to a corner it is keeping
+const DARK_T=0.35;                     // this long out of all sight before it changes places: a sliver of it one frame ago is still in your eye
+const OUT=1.35;                        // from the edge of cover to a body's width inside it
+const DEPTHS=[0.8,1.2,1.6,2.0,2.5,3.0];
+const READY=0.8;                       // where it waits, unseen: a step from the edge, or you are past before it is out
+const PAD=0.42;                        // rock this near its middle is in its way
+const KEEP=20;                         // unseen and away from its corner, it lets you get no nearer than this
+const AWAY=[25,36];                    // where it goes when a sighting is over: out of reach of its own rumble
+const NOTICE_T=0.4;                    // in sight this long before it lets on: an eye takes that long to get to it
+const STARTLE=10;                      // …and nearer than this it does not wait to be sure
+const PRESS=10;                        // its corner gone from behind it and nowhere to run: what is left of it goes by the metres inside this
+const SHY=[12,20];                     // away from any corner it is never there to be seen nearer than this: what is left of it goes by the metres left
+const DUCK_V=3.4;                      // back behind its corner with your eye on it: a flinch, not a walk
+const FLANK_T=[0.3,0.7], FLANK_R=3;    // it leaves a corner before you can be where the corner no longer covers it: hidden, it needs less warning than leaning out
+const CLOSE_T=0.85;                    // …or where it stands, at the pace you are coming
+const COVER=8;                         // metres it will walk in view to one
+const AIR_T=0.7;                       // its dark goes after it, so nothing jumps when it does
+const LONE_T=60;                       // watching this long unseen, it may take up the other manner
+const STRIKE_K=0.9;                    // it comes for you from a tenth short of how far it can keep you in sight once it has
+const MISS_T=30;                       // this long since you truly had it in view and it stands where you will look next
+const STAND_SEE=[9.5,10];              // of 255, as showAt reckons it: the least it will stand for (what is drawn can come out 3 under), and what it is held down to where the light would give more
+const STAND_THIN=1.9;                  // a body at opacity o out there covers o^(1/this) of what it covers whole
+const STAND_D=[21,27], STAND_LEAD=0.9; // nearer it would be a thing in the open, and more so the seconds you need to notice it and lose it at the pace you are closing; further no lamp near you reaches the wall behind it
+const STAND_OFF=[0.1,0.8];             // radians past the edge of the frame: a small turn, or the corridor you are about to turn into
+const STAND_RUSH=0.45;                 // walked at, it goes over this long to be gone by KEEP; twice as fast if you break into a run
+const STAND_SHARE=0.6;                 // of its width in view, and you have found it
+const STAND_LOOK=0.15;                 // it asks this often whether the place still holds
+const STAND_WAIT=4;                    // with no such place, this long before it goes back to keeping corners
+const STAND_FOR={watch:45, follow:15}; // unfound, it gives up: the one that comes for you must get back to a corner to do it
+const COME_T=2.5;                      // it was watching you: it need not see you again until it is round its corner
+/* mode: "" about its business · "wait" behind the corner while the lamps sink ·
+   "peek" out past it · "back" going in again · "slip" to a corner close by ·
+   "thin" caught in the open, going out where it is · "stand" where you will look next */
+export const watch={mode:"", unseen:0, spot:0, dark:0, next:8, wait:0, sink:0, had:false, lone:0, from:1, air:1, ear:99, speed:0,
+  cx:0, cz:0, wx:0, wz:0, t:1, far:0, seen:0, eyed:0, linger:0, gx:0, gz:0, hx:0, hz:0, tried:0, show:0, lit:0, wait0:0, out:true, duck:false, open:true, nerve:0, strike:false,
+  missed:0, look:0, stood:0, side:0, yaw:0, turn:0, still:false};
+/* a watcher is one step bolder than the floor is: on the first bottle's footing it was never in your part of the building */
+const bold=k=>clamp((monster.escalation+1)/4,0,1)*(k[1]-k[0])+k[0];
+/* at the first bottle → with everything done. B_SHOW stays clear of SEEN_SHARE, or a peek is looked at and never ends */
+const B_NEXT=[11,5], B_LO=[11,9.5], B_HI=[18,16], B_SHOW=[0.42,0.72], B_LINGER=[0.12,1.1],
+      B_DWELL=[2.2,5], B_FADE=[0.45,0.95], B_GO=[1.5,1.0], B_BODY=[0.80,1], B_THIN=[1.2,2.0];
+/* black wire on black fog is nothing at all (2–3 of 255 at 25m, 5 at 12m). It is
+   a shape only against a wall or a ceiling a lamp still reaches */
+const SHOW=[15,30];                    // of 255: what a peek takes out of the picture
+const SHOW_LEAST=6.5, SHOW_GIVE=0.2, SHOW_SLACK=2, SHOW_HOLD=4, SHOW_OVER=0.6;   // …and what it settles for, a second at a time, while no such corner comes up
+const B_AIM=[20,25];
+const B_STRIKE=[2.6,1.2];              // seconds its corner must be off your screen before it comes: a look its way and it starts again
+const strikeReach=()=>STRIKE_K*sightMult()*(STATE.sprinting&&STATE.moving? 27.3 : STATE.crouch? 19*0.4 : 19);
+const solidAt=o=>1-(1-o)*(1-o);        // wire lies over wire: faded, it covers more than its opacity
+function resetWatch(next){
+  const q=watch;
+  q.mode=""; q.had=q.strike=q.still=false; q.sink=q.dark=q.unseen=q.spot=q.lone=q.tried=q.nerve=0; q.next=next;
+}
+/* how much light falls on what is behind (x,z), as seen from the eye: the wall
+   the look ends on, and the floor on the way to it */
+function backdrop(eye,x,z,lamp=0.4){
+  const dx=x-eye.x, dz=z-eye.z, d=Math.hypot(dx,dz)||1, ux=dx/d, uz=dz/d;
+  let r=d; const end=Math.min(d+20,50);
+  while(r<end){ const c=worldToCell(eye.x+ux*(r+0.5),eye.z+uz*(r+0.5)); if(isWall(c.cx,c.cy)) break; r+=0.5; }
+  const hx=eye.x+ux*r, hz=eye.z+uz*r;
+  let s=0;
+  for(const L of lights){
+    const lx=L.world.x-eye.x, lz=L.world.z-eye.z, al=lx*ux+lz*uz;
+    if(al>d-1&&al<r+1&&Math.abs(lx*uz-lz*ux)<1.7) s+=lamp;         // the lamp itself, over its shoulder
+    const a=Math.hypot(L.world.x-hx,L.world.z-hz); if(a>8) continue;
+    const reach=clamp((27-Math.hypot(L.world.x-eye.x,L.world.z-eye.z))/10,0,1);   // the light pool's own reach
+    s+=(L.warm?0.5:L.bright)*Math.pow(1-a/8,1.5)*reach;
+  }
+  return s*clamp(1-(r-5.4)/49.6,0,1);
+}
+/* What the eye has behind a body standing at (x,z): the wall and the ceiling on
+   the lines through it, by the pool lights as they burn this frame. With `ahead`
+   it is reckoned off the fixtures instead, as they will burn once it is at that
+   corner and the player has come near enough for the pool to reach them (lights.js). */
+const SEE_Y=[0.45,1.1,1.75,2.4,3.0], EYE_Y=1.62, POOL_Y=WALL_H-0.5, POOL_D=11, POOL_K=2.2;
+const lampOnto=(I,lx,ly,lz,nx,ny,nz,nn,reach,decay)=>{
+  const l=Math.hypot(lx,ly,lz); if(l>=reach) return 0;
+  const cos=(lx*nx+ly*ny+lz*nz)/(l*nn);
+  return cos<=0? 0 : I*Math.pow(1-l/reach,decay)*cos;
+};
+export const lit={wall:0, ceil:0};
+export function lightBehind(eye,x,z,ahead){
+  const dx=x-eye.x, dz=z-eye.z, d=Math.hypot(dx,dz)||1, ux=dx/d, uz=dz/d;
+  const sink=22*(1+0.10*monster.escalation), base=STATE.powerOn? 1.43 : 1.19;
+  lit.wall=lit.ceil=0;
+  for(const y of SEE_Y){
+    const slope=(y-EYE_Y)/d, end=Math.min(FOG_END, slope<0? EYE_Y/-slope : slope>0? (WALL_H-EYE_Y)/slope : FOG_END);
+    let r=d, px=x, pz=z, wall=false, nx=0, nz=0;
+    while(r<end){
+      r=Math.min(end,r+0.25); const qx=eye.x+ux*r, qz=eye.z+uz*r, c=worldToCell(qx,qz);
+      if(isWall(c.cx,c.cy)){ const o=worldToCell(px,pz); nx=o.cx-c.cx; nz=o.cy-c.cy; wall=true; break; }
+      px=qx; pz=qz;
+    }
+    if(!wall&&slope<=0) continue;                           // the floor gives a black body nothing to stand against
+    const hy=wall? EYE_Y+slope*r : WALL_H, ny=wall?0:-1, nn=Math.hypot(nx,ny,nz)||1;
+    let e=0;
+    if(ahead) for(const L of lights){
+      const lx=L.world.x-px, lz=L.world.z-pz; if(Math.abs(lx)>=POOL_D||Math.abs(lz)>=POOL_D||L.on<=0) continue;
+      const k=clamp(1-Math.hypot(L.world.x-x,L.world.z-z)/sink,0,1);
+      const g=lampOnto(base*L.on*(L.warm?0.5:L.bright)*(1-0.35*k),lx,POOL_Y-hy,lz,nx,ny,nz,nn,POOL_D,POOL_K);
+      if(g&&sightLine(L.world.x,L.world.z,px,pz)) e+=g;
+    }
+    else for(const P of lightPool){
+      if(P.intensity<=0) continue;
+      const g=lampOnto(P.intensity,P.position.x-px,P.position.y-hy,P.position.z-pz,nx,ny,nz,nn,P.distance,P.decay);
+      if(g&&sightLine(P.position.x,P.position.z,px,pz)) e+=g;
+    }
+    e*=clamp(1-(r-5.4)/49.6,0,1)/SEE_Y.length;
+    if(wall) lit.wall+=e; else lit.ceil+=e;
+  }
+}
+/* …and so what a body there takes out of the picture, of 255: fitted to frames
+   drawn with it and without it at 150 corners, to within 2 */
+const SHOW_K=[5.15,100.7,747];
+export function showAt(eye,x,z,ahead){ lightBehind(eye,x,z,ahead); return SHOW_K[0]+SHOW_K[1]*lit.wall+SHOW_K[2]*lit.ceil; }
+const roomFor=(x,z)=>{
+  for(const [ox,oz] of [[PAD,PAD],[PAD,-PAD],[-PAD,PAD],[-PAD,-PAD]]){ const c=worldToCell(x+ox,z+oz); if(isWall(c.cx,c.cy)) return false; }
+  return true;
+};
+const hiddenFrom=(eye,x,z)=>!witness(eye,x,z,true,FINE);
+const inPool=(x,z)=>{ for(const L of lights) if(Math.hypot(L.world.x-x,L.world.z-z)<3) return true; return false; };
+/* a corner is a point with rock in ONE of the four cells round it, (wx,wz) the
+   way into that rock. Seen from an eye it throws a shadow; it stands `t` past
+   the corner, across the edge of that shadow by `show` of its width */
+const _at={x:0,z:0};
+function pastCorner(eye,cx,cz,wx,wz,t,side){
+  const dx=cx-eye.x, dz=cz-eye.z, d=Math.hypot(dx,dz)||1, ux=dx/d, uz=dz/d;
+  let nx=-uz, nz=ux; if(nx*wx+nz*wz<0){ nx=-nx; nz=-nz; }
+  _at.x=cx+ux*t+nx*side; _at.z=cz+uz*t+nz*side;
+  return _at;
+}
+const edge=show=>PEEK_R*(1-2*show);
+/* Will the corner still hide it from wherever you could be in a moment? From a ring
+   of places round (ex,ez) that you could walk to, further out the way you are
+   moving (vx,vz), either where it hides is out of sight, or some depth behind the
+   corner is: it has only to step there */
+const _ring={x:0,z:0};
+function coverHolds(ex,ez,ring,vx,vz,cx,cz,wx,wz,hx,hz){
+  for(let k=-1;k<8;k++){
+    const sx=Math.sin(k*Math.PI/4), sz=Math.cos(k*Math.PI/4); let r=k<0? 0 : Math.max(ring,sx*vx+sz*vz);
+    while(r>1&&!sightLine(ex,ez,ex+sx*r,ez+sz*r)) r-=0.75;
+    if(k>=0&&r<=1) continue;
+    _ring.x=ex+sx*r; _ring.z=ez+sz*r;
+    if(hiddenFrom(_ring,hx,hz)) continue;
+    let room=false;
+    for(const t of DEPTHS){ const h=pastCorner(_ring,cx,cz,wx,wz,t,OUT); if(roomFor(h.x,h.z)&&hiddenFrom(_ring,h.x,h.z)){ room=true; break; } }
+    if(!room) return false;
+  }
+  return true;
+}
+function putAt(m,x,z){
+  m.pos.x=x; m.pos.z=z; m.path=[]; m.repath=0; m.curSpeed=0; m.knockMove=null; m.knockT=Math.max(m.knockT,2);
+  m.mesh.position.set(x,m.mesh.position.y,z);
+  watch.sink=SINK_T; m.mesh.userData.body.material.opacity=0;
+}
+/* choose the next corner: ahead of where the player is walking, at the last of
+   the light they will see from there, with its back way already out of sight */
+function takePost(m,eye){
+  const q=watch, sp=Math.hypot(STATE.velX,STATE.velZ), nx={...eye}; nx.tw=Infinity;
+  if(STATE.moving&&sp>1){
+    let r=sp*(SINK_T+rand(0.5,2));
+    while(r>1.5&&!sightLine(eye.x,eye.z,eye.x+STATE.velX/sp*r,eye.z+STATE.velZ/sp*r)) r-=1;
+    nx.x+=STATE.velX/sp*r; nx.z+=STATE.velZ/sp*r;
+  }
+  const lo=bold(B_LO), hi=bold(B_HI), side=edge(bold(B_SHOW)), aim=bold(B_AIM);
+  const least=Math.max(SHOW_LEAST,SHOW[0]-q.tried*SHOW_GIVE);
+  const x0=Math.max(1,Math.floor((nx.x-hi)/CELL+W/2)), x1=Math.min(W-1,Math.ceil((nx.x+hi)/CELL+W/2));
+  const y0=Math.max(1,Math.floor((nx.z-hi)/CELL+H/2)), y1=Math.min(H-1,Math.ceil((nx.z+hi)/CELL+H/2));
+  let best=null, bs=-9;
+  for(let gy=y0;gy<=y1;gy++) for(let gx=x0;gx<=x1;gx++){
+    const x=(gx-W/2)*CELL, z=(gy-H/2)*CELL, d=Math.hypot(x-nx.x,z-nx.z);
+    if(d<lo||d>hi||Math.hypot(x-eye.x,z-eye.z)<lo-1) continue;
+    let n=0, wx=0, wz=0;
+    for(const [a,b] of [[-1,-1],[0,-1],[-1,0],[0,0]]) if(isWall(gx+a,gy+b)){ n++; wx=a?-1:1; wz=b?-1:1; }
+    if(n!==1) continue;
+    const off=Math.abs(wrap(Math.atan2(-(x-nx.x),-(z-nx.z))-eye.yaw));
+    if(off>0.95) continue;
+    /* how far behind the corner there is room depends on the angle it is seen at */
+    for(const t of [rand(0.7,1.2),rand(1.2,2.0),rand(2.0,3.0)]){
+      const o=pastCorner(nx,x,z,wx,wz,t,side), ox=o.x, oz=o.z;
+      if(!roomFor(ox,oz)||inPool(ox,oz)||!glimpse(nx,ox,oz)) continue;
+      const h=pastCorner(nx,x,z,wx,wz,t,OUT), hx=h.x, hz=h.z;
+      if(!roomFor(hx,hz)||!hiddenFrom(eye,hx,hz)||!hiddenFrom(nx,hx,hz)) continue;
+      const see=showAt(nx,ox,oz,true);
+      if(see<least||see>SHOW[1]) continue;
+      const s=rand(0,0.5)-Math.abs(see-aim)*0.05-Math.abs(off-0.35)*0.5;
+      if(s>bs&&coverHolds(nx.x,nx.z,FLANK_R+1,0,0,x,z,wx,wz,hx,hz)&&coverHolds(eye.x,eye.z,FLANK_R+1,0,0,x,z,wx,wz,hx,hz)){ bs=s; best={x,z,wx,wz,t,hx,hz}; }
+    }
+  }
+  if(!best) return false;
+  q.cx=best.x; q.cz=best.z; q.wx=best.wx; q.wz=best.wz; q.t=best.t;
+  putAt(m,best.hx,best.hz);
+  q.mode="wait"; q.wait=q.wait0=rand(9,14); q.show=least; q.lit=0; q.out=false; q.seen=q.eyed=q.nerve=0; q.linger=bold(B_LINGER)*rand(0.7,1.3)+NOTICE_T;
+  return true;
+}
+/* …and somewhere not to be: hidden now, and hidden if they turn round */
+function hide(m,eye,lo,hi){
+  for(let t=0;t<90;t++){
+    const a=rand(-Math.PI,Math.PI), r=rand(lo,hi+(t>45?14:0));
+    const c=worldToCell(eye.x+Math.sin(a)*r,eye.z+Math.cos(a)*r);
+    if(isWall(c.cx,c.cy)) continue;
+    const p=cellToWorld(c.cx,c.cy);
+    if(Math.hypot(p.x-eye.x,p.z-eye.z)<lo||!hiddenFrom(eye,p.x,p.z)) continue;
+    putAt(m,p.x,p.z);
+    if(watch.had){ watch.had=false; rollManner(); }  // that sighting is over: what comes next may be the other
+    return true;
+  }
+  return false;
+}
+const away=(m,eye)=>hide(m,eye,AWAY[0],AWAY[1]);
+/* caught away from any corner: the nearest place this eye does not reach, if
+   it is a few strides off and not past you */
+function slip(m,eye,least=SHY[0]+4){
+  const q=watch, a=worldToCell(m.pos.x,m.pos.z), d=Math.hypot(m.pos.x-eye.x,m.pos.z-eye.z); let best=null, bl=1e9;
+  if(d<least) return false;
+  q.open=least>0;
+  for(let y=-2;y<=2;y++) for(let x=-2;x<=2;x++){
+    const cx=a.cx+x, cy=a.cy+y; if(isWall(cx,cy)) continue;
+    const p=cellToWorld(cx,cy); if(Math.hypot(p.x-eye.x,p.z-eye.z)<d-2||!hiddenFrom(eye,p.x,p.z)) continue;
+    const r=bfsPath(a.cx,a.cy,cx,cy); if(!r) continue;
+    const l=r.length*CELL+Math.hypot(p.x-m.pos.x,p.z-m.pos.z);
+    if(l<bl){ bl=l; best=p; }
+  }
+  if(!best) return false;
+  setPathTo(best.x,best.z);
+  if(wayLeft(m)>COVER){ m.path=[]; return false; }
+  q.mode="slip"; q.wait=9; m.knockMove=null; m.pauseT=0;
+  return true;
+}
+/* ---- it stands where you will look next ---- */
+const _spot={x:0,z:0,a:0,see:0}, _soon={};
+const coverFor=see=>Math.pow(Math.min(1,STAND_SEE[1]/see),STAND_THIN);
+const closing=(dx,dz,d)=> STATE.moving? Math.max(0,(STATE.velX*dx+STATE.velZ*dz)/d) : 0;
+/* what a body standing at (x,z) would take out of the picture once this eye has it; 0, it is no place to stand.
+   `hid`: a wall still covers it, so it may be uncovered in the frame as you walk on */
+function standSee(eye,x,z,give,hid){
+  const dx=x-eye.x, dz=z-eye.z, d=Math.hypot(dx,dz);
+  if(d<STAND_D[0]-give+closing(dx,dz,d)*STAND_LEAD||d>STAND_D[1]+give) return 0;
+  const a=_spot.a=wrap(Math.atan2(-dx,-dz)-eye.yaw), off=Math.abs(a)-eye.half;
+  if((!hid&&off<(give?0:STAND_OFF[0]))||off>STAND_OFF[1]+give*0.2||witness(eye,x,z,true)<7) return 0;
+  const see=showAt(eye,x,z,false);
+  return see<STAND_SEE[0]-give? 0 : see;
+}
+/* where the eye will be in a moment, at the pace you are going */
+function eyeSoon(eye){
+  const sp=Math.hypot(STATE.velX,STATE.velZ); if(!STATE.moving||sp<1) return null;
+  let r=Math.min(sp,5); while(r>0.5&&!sightLine(eye.x,eye.z,eye.x+STATE.velX/sp*(r+0.5),eye.z+STATE.velZ/sp*(r+0.5))) r-=0.5;
+  Object.assign(_soon,eye); _soon.x+=STATE.velX/sp*r; _soon.z+=STATE.velZ/sp*r;
+  return _soon;
+}
+/* the best of them, off the side of the frame you are turning toward. Failing
+   that, one that will be there when you have taken another step or two */
+function findStand(eye){
+  const turn=watch.turn, hi=STAND_D[1], K=hi/CELL|0; let bs=-9, bx=0, bz=0, bsee=0;
+  for(let e=eye,pass=0;e&&pass<2&&bs===-9;pass++,e=eyeSoon(eye)){
+    const c=worldToCell(e.x,e.z);
+    for(let y=-K-1;y<=K+1;y++) for(let x=-K-1;x<=K+1;x++){
+      if(isWall(c.cx+x,c.cy+y)) continue;
+      for(let k=0;k<9;k++){
+        const px=(c.cx+x-W/2+0.5)*CELL+(k%3-1)*1.3, pz=(c.cy+y-H/2+0.5)*CELL+((k/3|0)-1)*1.3;
+        const see=standSee(e,px,pz,0,pass); if(!see) continue;
+        const s=-Math.max(0,Math.abs(_spot.a)-e.half)-Math.max(0,STAND_SEE[1]-see)*0.15+(Math.abs(turn)>0.4&&_spot.a*turn>0? 2 : 0);
+        if(s<=bs||inPool(px,pz)||(pass&&(!hiddenFrom(eye,px,pz)||Math.hypot(px-eye.x,pz-eye.z)<KEEP))) continue;
+        bs=s; bx=px; bz=pz; bsee=see;
+      }
+    }
+  }
+  _spot.x=bx; _spot.z=bz; _spot.see=bsee;
+  return bs>-9;
+}
+function standThere(m){
+  const q=watch, u=m.mesh.userData;
+  m.groanT=Math.max(m.groanT,1.2);
+  putAt(m,_spot.x,_spot.z); u.body.material.opacity=coverFor(_spot.see);
+  q.gx=_spot.x; q.gz=_spot.z; q.side=Math.sign(_spot.a);
+  m.mesh.rotation.y=m.faceAng=Math.atan2(STATE.pos.x-m.pos.x,STATE.pos.z-m.pos.z);
+  m.knockAnim=0; faceYou(m); poseMonster(2,0,"calm");       // you may find it on the next frame, and it must have been standing
+}
+/* one frame of standing there. In the frame it does nothing at all but go out */
+function beStanding(m,dt,d,eye){
+  const q=watch, body=m.mesh.userData.body.material;
+  m.groanT=Math.max(m.groanT,1.2); m.pauseT=0; q.speed=0; m.curSpeed=0;
+  q.still=witness(eye,m.pos.x,m.pos.z)>0;
+  if(q.still){
+    q.spot=shareInView(eye,m.pos.x,m.pos.z)>=STAND_SHARE? q.spot+dt : 0;
+    if(q.spot>=NOTICE_T||d-KEEP<0.3+closing(m.pos.x-eye.x,m.pos.z-eye.z,d)*(STAND_RUSH+0.1)){
+      if(q.spot>=NOTICE_T) q.missed=0;
+      q.had=true; q.mode="thin"; q.from=body.opacity; q.open=true; m.path=[]; q.out=false;           // back to its corners as soon as it has moved off
+    }
+    return;
+  }
+  q.spot=0; q.stood+=dt; q.look-=dt;
+  const turned=Math.abs(q.turn)>0.4&&q.side*q.turn<0;
+  if(q.unseen<DARK_T||q.look>0) return;
+  q.look=STAND_LOOK;
+  const soon=eyeSoon(eye); let see=standSee(eye,m.pos.x,m.pos.z,1,false);
+  if(!see&&soon&&d>=KEEP&&q.dark) see=standSee(soon,m.pos.x,m.pos.z,1,true);
+  if(q.stood<STAND_FOR[m.manner]){
+    if(see&&!turned){ body.opacity=coverFor(see); return; }
+    if(findStand(eye)){ standThere(m); return; }
+    if(see){ body.opacity=coverFor(see); return; }
+  } else q.missed=MISS_T*0.5;
+  if(!away(m,eye)){ const p=farOpenWorldPoint(eye.x,eye.z,44); putAt(m,p.x,p.z); }
+  q.mode="";
+}
+/* the head squared to the body, and no jolt of it due */
+function faceYou(m){
+  const P=m.mesh.userData.P;
+  P.h0=P.h1=P.hy=m.mesh.rotation.y; P.hN=P.t+4; m.twitchDur=0; m.twitchT=Math.max(m.twitchT,1);
+}
+function wayLeft(m){
+  let l=0, x=m.pos.x, z=m.pos.z;
+  for(const p of m.path){ l+=Math.hypot(p.x-x,p.z-z); x=p.x; z=p.z; }
+  return l;
+}
+/* …or none: it goes out like something you only thought was there, walking off
+   the straightest way that is away from you */
+function thin(m,eye,open=true){
+  const q=watch, a=worldToCell(m.pos.x,m.pos.z); let best=null, bd=Math.hypot(m.pos.x-eye.x,m.pos.z-eye.z)+2;
+  q.open=open;
+  for(let y=-3;y<=3;y++) for(let x=-3;x<=3;x++){
+    if(isWall(a.cx+x,a.cy+y)) continue;
+    const p=cellToWorld(a.cx+x,a.cy+y), d=Math.hypot(p.x-eye.x,p.z-eye.z);
+    if(d>bd&&corridorClear(m.pos.x,m.pos.z,p.x,p.z)){ bd=d; best=p; }
+  }
+  m.path=best? [best] : [];
+  q.mode="thin"; q.from=m.mesh.userData.body.material.opacity; m.knockMove=null; m.pauseT=0;
+}
+/* out of your sight, or there is nothing left to see: it is somewhere else */
+function gone(m,eye){
+  const q=watch;
+  if(!away(m,eye)){
+    /* no hidden cell in that ring: 44m off, it is all but lost in the fog */
+    const p=farOpenWorldPoint(eye.x,eye.z,44); putAt(m,p.x,p.z);
+    if(q.had){ q.had=false; rollManner(); }
+  }
+  q.mode=""; q.still=false; m.pauseT=rand(3,6); q.next=q.out? bold(B_NEXT)*rand(0.7,1.3) : rand(1.5,3); q.out=true; q.lone=0;
+}
+/* one frame of it. True while it is keeping to cover: watchStep moves it then */
+function beWatching(m,dt,d,knows){
+  const q=watch, eye=playerEye(), n=glimpse(eye,m.pos.x,m.pos.z), body=m.mesh.userData.body.material.opacity;
+  /* moved by a script while it stood at its corner: that corner is nothing to it */
+  if((q.mode==="wait"||q.mode==="peek"||q.mode==="back")&&Math.hypot(q.cx-m.pos.x,q.cz-m.pos.z)>CELL) q.mode="";
+  q.sink=Math.max(0,q.sink-dt); q.speed=0; q.duck=false;
+  q.dark=hiddenFrom(eye,m.pos.x,m.pos.z)? q.dark+dt : 0;
+  q.unseen=n? 0 : q.unseen+dt;                       // a head turned away can turn back
+  if(dt>0) q.turn+=(wrap(eye.yaw-q.yaw)/dt-q.turn)*Math.min(1,dt*10);
+  q.yaw=eye.yaw;
+  if(!CINE.active) q.missed+=dt;
+  if(q.mode==="stand"){ beStanding(m,dt,d,eye); return q.mode!==""; }
+  const inSight=n>0&&isSeen(eye,m.pos.x,m.pos.z,solidAt(body));
+  q.spot=inSight? q.spot+dt : 0;
+  const close=inSight&&d<STARTLE, seen=close||q.spot>=NOTICE_T;
+  if(seen) q.missed=0;
+  if(inSight){ q.had=true; q.lone=0; }
+  else if(!n&&(q.lone+=dt)>LONE_T){ q.lone=0; rollManner(); }
+  /* noticed in the open it goes out; at its corner it has the corner to go behind */
+  if((seen||(n&&d<SHY[0]))&&(!q.mode||(q.mode==="slip"&&q.open))&&d<SHY[0]+4) thin(m,eye);
+  if(q.mode==="thin"){
+    q.speed=q.still? 0 : 3.4; m.groanT=Math.max(m.groanT,1.2);
+    if(body<=0&&q.air<=0) gone(m,eye);
+    return q.mode!=="";
+  }
+  if(!q.mode){
+    if(n){ if(!seen) return false; if(!slip(m,eye)) thin(m,eye); q.speed=3.4; return true; }
+    if(q.missed>MISS_T&&q.unseen>DARK_T&&!witness(eye,m.pos.x,m.pos.z)&&(q.look-=dt)<=0){
+      q.look=STAND_LOOK;
+      if(findStand(eye)){ standThere(m); q.mode="stand"; q.stood=0; q.spot=0; return true; }
+    }
+    /* too near, or standing where a turned head would find it */
+    if(d<KEEP||(q.unseen>0.7&&!q.dark&&d<=20)){
+      if(q.dark>DARK_T&&away(m,eye)) return false;     // nobody could see it go
+      thin(m,eye); q.speed=3.4; return true;
+    }
+    if(q.unseen>0.7&&!q.dark&&away(m,eye)) return false;
+    /* about to be walked in on: it is not there when you are */
+    if(!q.sink&&STATE.moving&&q.dark>DARK_T){
+      Object.assign(_next,eye); _next.tw=Infinity;
+      _next.x+=STATE.velX*1.2; _next.z+=STATE.velZ*1.2;
+      if(glimpse(_next,m.pos.x,m.pos.z)){ if(d<=20){ thin(m,eye); return true; } if(away(m,eye)) return false; }
+    }
+    if(knows) q.next=Math.min(q.next,bold(B_NEXT)*0.5);
+    q.next-=dt;
+    if(q.next>0||q.unseen<0.7||q.dark<DARK_T||(q.missed>MISS_T&&q.missed<MISS_T+STAND_WAIT)) return false;
+    if(takePost(m,eye)) return true;
+    q.next=0.3; q.tried+=0.3;
+    return false;
+  }
+  if(q.mode==="slip"){
+    q.wait-=dt; q.speed=3.4; m.groanT=Math.max(m.groanT,1.2);
+    if(!m.path.length||q.wait<=0){
+      if(q.dark>DARK_T) gone(m,eye); else if(!q.dark&&!slip(m,eye,q.open? undefined : 0)) thin(m,eye,q.open);
+    }
+    return q.mode!=="";
+  }
+  /* it keeps the corner between itself and wherever your eye has got to */
+  m.groanT=Math.max(m.groanT,1.2); m.pauseT=0;       // a voice from that spot would be proof
+  q.wait-=dt;
+  const cd=Math.hypot(q.cx-eye.x,q.cz-eye.z);
+  let h=pastCorner(eye,q.cx,q.cz,q.wx,q.wz,q.t,OUT);
+  /* you have walked round and its shadow has swung into the wall: it finds the depth that still has room */
+  if(!roomFor(h.x,h.z)) for(const t of DEPTHS){
+    h=pastCorner(eye,q.cx,q.cz,q.wx,q.wz,t,OUT);
+    if(roomFor(h.x,h.z)&&hiddenFrom(eye,h.x,h.z)){ q.t=t; break; }
+  }
+  q.hx=h.x; q.hz=h.z;
+  const good=roomFor(q.hx,q.hz);
+  const r=pastCorner(eye,q.cx,q.cz,q.wx,q.wz,q.t,READY), ready=roomFor(r.x,r.z), rx=ready? r.x : q.hx, rz=ready? r.z : q.hz;
+  /* a corner is only worth keeping while there is still somewhere behind it, wherever you go next */
+  const lead=FLANK_T[q.mode==="peek"? 1 : 0];
+  const holds=good&&(q.mode==="back"||coverHolds(eye.x,eye.z,FLANK_R,STATE.velX*lead,STATE.velZ*lead,q.cx,q.cz,q.wx,q.wz,q.hx,q.hz));
+  const near=Math.max(NEAR_D,(STATE.velX*(q.cx-eye.x)+STATE.velZ*(q.cz-eye.z))/(cd||1)*CLOSE_T);
+  const p=pastCorner(eye,q.cx,q.cz,q.wx,q.wz,q.t,edge(bold(B_SHOW)));
+  const off=Math.abs(wrap(Math.atan2(-(p.x-eye.x),-(p.z-eye.z))-eye.yaw));
+  /* a flash of a failing tube is not light to stand against */
+  if(q.mode!=="back"&&!q.sink) q.lit+=(showAt(eye,p.x,p.z)-q.lit)*Math.min(1,dt/SHOW_OVER);
+  /* the manner that comes for you does it from here: in reach, with a line to you, its corner off your screen. Looked at, it only ever hides */
+  if(m.manner==="follow"&&q.mode!=="back"){
+    const turned=Math.tan(Math.min(off,1.5))>eye.tw*(1-2*SEEN_EDGE);
+    q.nerve= turned&&!inSight&&cd<strikeReach()&&witness(eye,p.x,p.z,true)>0? q.nerve+dt : 0;
+    if(q.nerve>bold(B_STRIKE)){ q.strike=true; return true; }
+  }
+  if(q.mode==="wait"){
+    q.gx=rx; q.gz=rz;
+    if(!holds||close||cd<Math.max(NEAR_D+2,near)||q.wait<=0){ q.mode="back"; }
+    /* it does not step out under your eyes, or behind your back; and it holds on for the
+       light behind it to come up, until you are nearly on it or it has waited long enough */
+    else if(!q.sink&&off>0.16&&off<0.85&&roomFor(p.x,p.z)&&!inPool(p.x,p.z)&&glimpse(eye,p.x,p.z)&&q.lit<=SHOW[1]+2*SHOW_SLACK
+      &&(cd<STARTLE+SHOW_HOLD||q.wait<q.wait0*0.4||q.lit>=q.show-SHOW_SLACK)){ q.mode="peek"; q.far=cd; q.out=true; q.tried=0; }
+  }
+  if(q.mode==="peek"){
+    q.gx=p.x; q.gz=p.z;
+    if(inSight){ q.seen+=dt; if(off<0.24) q.eyed+=dt; }
+    /* …and with more of it out than it meant, it does not stay to be looked at */
+    if(!holds||close||q.eyed>q.linger||q.seen>bold(B_DWELL)||q.wait<=0||cd<near||cd<q.far-5||!roomFor(p.x,p.z)||q.lit>SHOW[1]+3*SHOW_SLACK
+      ||(seen&&shareInView(eye,m.pos.x,m.pos.z)>bold(B_SHOW)+0.3)){ q.mode="back"; if(n) m.curSpeed=Math.max(m.curSpeed,2); }
+  }
+  if(q.mode==="back"){
+    q.gx=q.hx; q.gz=q.hz;
+    if(!n&&q.dark>DARK_T){
+      q.seen=q.eyed=0; gone(m,eye);
+      return q.mode!=="";
+    }
+    /* nothing behind the corner any more: the next cover, at a run */
+    if(!good&&n){ if(!slip(m,eye,0)) thin(m,eye,false); q.speed=3.4; }
+  }
+  if(q.mode==="back"&&n) q.duck=true;
+  if(q.mode==="wait"||q.mode==="peek") q.speed=1.5;
+  else if(q.mode==="back") q.speed=q.duck? DUCK_V : bold(B_GO);
+  return q.mode!=="";
+}
+/* on its own feet: it turns the way it is going before it goes, and turns to
+   you again only once it is standing. A duck does not wait for the turn */
+function watchStep(m,dt){
+  const q=watch;
+  m.knockT=Math.max(m.knockT,1.4);
+  let gx=q.gx, gz=q.gz;
+  if(q.mode==="slip"||q.mode==="thin"){
+    while(m.path.length&&Math.hypot(m.path[0].x-m.pos.x,m.path[0].z-m.pos.z)<0.2) m.path.shift();
+    if(!m.path.length) return;
+    gx=m.path[0].x; gz=m.path[0].z;
+  }
+  const x=gx-m.pos.x, z=gz-m.pos.z, l=Math.hypot(x,z);
+  if(l<(m.path.length?0.02:0.06)){
+    if(q.still) return;
+    m.curSpeed=0; m.faceAng=Math.atan2(STATE.pos.x-m.pos.x,STATE.pos.z-m.pos.z);
+    return;
+  }
+  if(l>0.15) m.faceAng=Math.atan2(x,z);
+  const step=Math.min(l,m.curSpeed*(q.duck? 1 : Math.max(0.1,Math.cos(m.faceAng-m.mesh.rotation.y)))*dt);
+  m.pos.x+=x/l*step; m.pos.z+=z/l*step;
+}
+/* how much of it there is to see. It gathers behind cover, lets go as it draws
+   off, and is all there from the moment it has you */
+function veil(m,dt,free){
+  const q=watch, mat=m.mesh.userData.body.material, o=mat.opacity, full=bold(B_BODY);
+  m.lurk=free; m.kept=free&&(q.mode==="wait"||q.mode==="peek"||q.mode==="back"||q.mode==="stand"||q.still);
+  if(!free){ mat.opacity=Math.min(1,o+dt/0.4); return; }
+  if(q.mode==="stand") return;
+  if(q.still){
+    const eye=STATE.pos, x=m.pos.x-eye.x, z=m.pos.z-eye.z, d=Math.hypot(x,z), c=closing(x,z,d);
+    const left=c? (d-KEEP-0.3)/c-0.1 : 9;
+    mat.opacity=Math.max(0,o-dt*Math.min(q.from*2/STAND_RUSH,Math.max(q.from/bold(B_THIN),left>0? o/left : 99)));
+    if(!mat.opacity) q.air=Math.max(0,q.air-dt/AIR_T);
+    return;
+  }
+  if(q.mode==="thin"){
+    /* run at, it is out by arm's length: what is left of it goes by the metres left */
+    const lo=q.open? SHY[0] : 2.5, hi=q.open? SHY[1] : PRESS;
+    const rush=STATE.moving&&o>q.from*clamp((m.pos.distanceTo(STATE.pos)-lo)/(hi-lo),0,1);
+    mat.opacity= q.dark>DARK_T? 0 : Math.max(0,o-dt*q.from/(rush? 0.45 : bold(B_THIN)));
+    if(!mat.opacity) q.air=Math.max(0,q.air-dt/AIR_T);
+    return;
+  }
+  const going=q.mode==="back"||q.mode==="slip";
+  /* never gone before it is out of sight: a long way to cover is a slow fade */
+  const left=q.mode==="slip"? wayLeft(m) : 0;
+  const last=going&&glimpse(playerEye(),m.pos.x,m.pos.z)? Math.min(o,0.12) : 0;   // the edge of the cover takes the last of it
+  let v= going? Math.max(last,o-dt*full/Math.max(bold(B_FADE),left/2.6))
+    : q.mode==="wait"||q.sink? 0
+    : Math.min(q.mode==="peek"? full : Math.max(0.6*full,o-dt*0.5),o+dt*full/(q.mode==="peek"?0.7:1.5));   // away from its cover it is never all there
+  /* away from any corner, the nearer you are the less of it there is */
+  if(!q.mode){ const most=full*clamp((m.pos.distanceTo(STATE.pos)-SHY[0])/(SHY[1]-SHY[0]),0,1); if(v>most) v=Math.max(most,o-dt*full/0.45); }
+  mat.opacity=v;
+}
+
+/* ---------------- which of the two it is ----------------
+   Both keep the same corners and hide the same way when they are seen. One never
+   comes for you. The other does, from its corner, once you are in reach and have
+   not looked its way for a moment: watched for, it is no danger at all. Rolled,
+   never blended: when it wakes, each time you get away from it, when it has been
+   seen and gone or has watched a minute unseen, and when the odds move under it. */
+export const manner={next:"watch", odds:1, rolls:0};
+/* the chance that it only watches; monster.pin settles it for a test */
+function watchOdds(){
+  if(monster.pin) return monster.pin==="watch"? 2 : -1;
+  return STATE.powerOn? 0 : STATE.hasFuse? 0.5 : STATE.bottles>=3? 0.6 : STATE.bottles===2? 0.8 : 1;
+}
+function rollManner(){
+  manner.odds=watchOdds(); manner.rolls++;
+  manner.next=Math.random()<manner.odds? "watch" : "follow";
+}
+/* awake: out of sight, with its first corner `next` seconds off */
+function takeManner(next){
+  const m=monster, u=m.mesh.userData;
+  m.manner=manner.next;
+  m.path=[]; m.repath=0; m.knockMove=null; m.lurk=m.kept=false;
+  resetStalk(); resetWatch(next); watch.missed=0;
+  u.body.visible=true; u.WR.f.value=1; u.body.material.opacity=0;
+  watch.sink=SINK_T;
+}
+function changeManner(m){
+  if(watchOdds()!==manner.odds) rollManner();        // the power comes on seconds after escalateMonster is called
+  m.manner=manner.next;                              // nothing of it changes that could be seen
+}
+
 /* ---- the space-fold: every ~15s (tightening 2s per objective, floored)
    it teleports 2–4 wall segments along its current route, never landing
    closer than one segment to the destination. Both ends of the fold poof
    into a knot of dark fog crossed with shear lines that dissipates over a
    second. The fold itself carries its own speed; the entity's legs were
-   never the threat. ---- */
+   never the threat. Only once it has come for you. ---- */
 const TELE_BASE=13, TELE_STEP=2, TELE_MIN=7;
 const telePeriod=()=>Math.max(TELE_MIN, TELE_BASE-TELE_STEP*monster.escalation);
 const poofs=[];
@@ -574,6 +1449,7 @@ function updatePoofs(dt){
 export function clearMonsterFx(){
   for(const p of poofs) scene.remove(p.g);
   poofs.length=0;
+  resetStalk(); resetWatch(rand(8,14)); manner.next=monster.manner;
 }
 /* fold along the current path. Returns false when there is nowhere to go
    (no route, or already within two segments of the destination). */
@@ -617,6 +1493,7 @@ export function wakeMonster(){
   monster.teleT=telePeriod()*rand(0.9,1.2);
   triggerShockwave(p.x,p.z);            // announce it from the spawn point
   monster.shockTimer=shockPeriod();     // …then recurring, tightening per objective
+  rollManner(); takeManner(rand(8,14));
 }
 /* final-objective rush: it bolts for the spot at full chase speed using the
    normal last-known-location hunt logic — but running, not walking. The
@@ -625,9 +1502,10 @@ export function monsterRushTo(x,z){
   if(!monster.active) return;
   monster.lastSeen=new THREE.Vector3(x,0,z);
   monster.state="hunt";
-  monster.searchT=monster.pos.distanceTo(monster.lastSeen)/SPEED_TARGETS.chase+6;
+  monster.searchT=monster.pos.distanceTo(monster.lastSeen)/chaseSpeed()+6;
   monster.repath=0;
   monster.rush=true;
+  resetWatch(rand(12,18)); stalk.after=true;
 }
 export function monsterCanSee(){
   const d=monster.pos.distanceTo(STATE.pos);
@@ -712,16 +1590,53 @@ function openCellToward(from,to){
   return randomOpenCell(0);
 }
 function startAlert(){
+  resetWatch(rand(12,18)); stalk.after=true;
   monster.state="alert";
   monster.alertT=rand(0.55,0.9);
   monster.path=[];
   sfxAlert(panTo(monster.pos.x,monster.pos.z));
 }
-const SPEED_TARGETS={wander:2.0, investigate:3.4, alert:0, chase:7.04, hunt:3.4};  // chase +10% (was 6.4)
+const SPEED_TARGETS={wander:2.0, alert:0, hunt:3.4};
+/* its chase is a walk beside yours at two bottles and a little more with each objective: all of its pace is for once the breaker is thrown */
+const CHASE_V=[4.6,4.9,5.2], CHASE_FULL=7.04;
+const chaseSpeed=()=>monster.escalation>3? CHASE_FULL : CHASE_V[clamp(monster.escalation-1,0,2)];
 /* write-on-change for the per-frame fear overlays: identical opacity writes
    still dirty style; quantizing to 0.01 also skips imperceptible deltas.
    Read-compare (not a cache) — cutscenes/lifecycle write these directly too. */
 const setFx=(el,v)=>{ const s=String(Math.round(v*100)/100); if(el.style.opacity!==s) el.style.opacity=s; };
+/* what you hear of it from `d` metres off, by what it is doing: how near it
+   is (0..1), the level of the proximity bed and of its breathing */
+export function monsterVoiceAt(d,state,o={}){
+  const prox=clamp(1-d/22,0,1);
+  /* all entity noise +20% in v1.5 (bed 0.30→0.36 / 0.17→0.204) */
+  o.prox=prox;
+  o.bed=(state==="chase"||state==="alert")? prox*0.36 : prox*0.204;
+  o.breath=state==="chase"? clamp(1-d/28,0,1)*0.54 : clamp(1-d/18,0,1)*0.29;
+  return o;
+}
+/* the chase as sound: the bed, the breathing and your heart, for one frame.
+   Both the AI and the elevator cutscene drive them through here, so handing it
+   from one to the other cannot be heard. `lag` scales the time constants;
+   `shut` 0..1 puts a closed door between you. */
+export function monsterVoices(dt,v,pan,lag=1,shut=0){
+  if(AU.ctx){
+    const t=AU.ctx.currentTime;
+    AU.proxGain.gain.setTargetAtTime(v.bed, t, 0.25*lag);
+    AU.proxOsc.frequency.setTargetAtTime(46+v.prox*30, t, 0.4);
+    AU.breathGain.gain.setTargetAtTime(v.breath, t, 0.35*lag);
+    /* keep its constant sounds glued to its true direction */
+    if(AU.breathPan) AU.breathPan.pan.setTargetAtTime(pan, t, 0.15);
+    if(AU.proxPan)   AU.proxPan.pan.setTargetAtTime(pan*0.7, t, 0.2);
+    if(shut!==AU.shut){
+      AU.shut=shut;
+      AU.proxLP.frequency.setTargetAtTime(lerp(240,70,shut), t, 0.08);
+      AU.breathBP.frequency.setTargetAtTime(lerp(420,150,shut), t, 0.08);
+    }
+  }
+  AU.heartTimer-=dt;
+  if(v.prox>0.25 && AU.heartTimer<=0){ sfxHeartbeat(); AU.heartTimer = lerp(1.4,0.45,v.prox); }
+}
+const VOICE={};
 export function updateMonster(dt){
   updatePoofs(dt);
   /* delayed first wake: the almond-water grab lights a short fuse */
@@ -742,7 +1657,8 @@ export function updateMonster(dt){
     triggerShockwave(m.pos.x,m.pos.z); m.shockTimer=shockPeriod();
     /* every pulse after the wake one doubles as a sounding: the building
        hands it your position at this instant and it walks the echo down */
-    if(!m.rush && m.state!=="chase" && m.state!=="alert"){
+    if(m.state==="wander"||!stalk.after) watch.next=0;        // until it is after you, it only comes to look
+    else if(!m.rush && m.state!=="chase" && m.state!=="alert"){
       m.lastSeen=STATE.pos.clone();
       m.state="hunt";
       m.searchT=m.pos.distanceTo(m.lastSeen)/SPEED_TARGETS.hunt+6;
@@ -754,48 +1670,56 @@ export function updateMonster(dt){
   m.repath-=dt;
   const sees=monsterCanSee(), hears=monsterHears();
   if(sees) m.lastSeen=STATE.pos.clone();
+  /* it watches until it comes for you, and again once it has lost you */
+  const st=stalk;
+  if(m.state==="wander") st.after=false; else if(m.state==="alert"||m.state==="chase"||m.rush) st.after=true;
+  m.ease=(st.ease=Math.max(0,st.ease-dt))>0;
+  if(m.state==="wander") changeManner(m);
+  /* watching, it has no other business: no alert, hunt, chase or kill below is for it */
+  let free=!st.after;
+  if(free) m.state="wander"; else watch.dark=watch.missed=0;
+  let stood=free && beWatching(m,dt,d,sees||hears);           // at its corner, or on its way out of sight
+  /* …until its corner has been off your screen long enough. It was watching: it knows where you are */
+  if(watch.strike){ startAlert(); st.ease=SINK_T; m.lastSeen=STATE.pos.clone(); m.come=COME_T; free=stood=false; }
 
   /* ---- state transitions ---- */
-  switch(m.state){
-    case "wander":
-      if(sees) startAlert();
-      else if(hears){ m.state="investigate"; m.lastSeen=STATE.pos.clone(); m.repath=0; }
-      break;
-    case "investigate":
-      if(sees) startAlert();
-      else if(m.lastSeen && m.pos.distanceTo(m.lastSeen)<1.5){ m.state="wander"; m.path=[]; }
-      break;
+  if(!free) switch(m.state){
     case "alert":
       m.alertT-=dt;
       m.faceAng=Math.atan2(dx,dz);                  // turn toward the player
       if(m.alertT<=0){
-        if(sees){ m.state="chase"; sfxStinger(); }
+        if(sees||m.come>0){ m.state="chase"; sfxStinger(); }
         else    { m.state="hunt"; m.searchT=6; }
       }
       break;
     case "chase":
-      if(!sees){ m.state="hunt"; m.searchT=6; }
+      if(sees) m.come=0;
+      else if(m.come>0) m.come-=dt;
+      else { m.state="hunt"; m.searchT=6; }
       break;
     case "hunt":
       if(sees){ m.state="chase"; m.rush=false; }    // re-acquire without a fresh alert
       else {
         const arrived = m.lastSeen && m.pos.distanceTo(m.lastSeen)<1.5;
-        m.searchT -= dt*(arrived?2.5:1);
-        if(m.searchT<=0){ m.state="wander"; m.rush=false; m.path=[]; }
+        m.searchT -= dt*(arrived? 2.5:1);
+        if(m.searchT<=0){
+          m.state="wander"; m.rush=false; m.path=[];
+          rollManner();                             // you got away: what watches you next may be the other
+        }
       }
       break;
   }
 
   /* ---- speed ramps: accelerate into a chase, wind down out of one ---- */
-  let tgtSpeed=SPEED_TARGETS[m.state];
-  if(m.rush && m.state==="hunt") tgtSpeed=SPEED_TARGETS.chase;   // running, not walking
+  const tgtSpeed=stood? watch.speed : m.state==="chase"||(m.rush&&m.state==="hunt")? chaseSpeed() : SPEED_TARGETS[m.state];   // a rush is run, not walked
   const rate = tgtSpeed>m.curSpeed? 3.6 : 5.0;      // ~1.8s 0→full, quicker to slow
   m.curSpeed += clamp(tgtSpeed-m.curSpeed, -rate*dt, rate*dt);
 
   /* ---- pathing ---- */
-  if(m.state==="chase"){
+  if(stood){ /* it has its own way to go */ }
+  else if(m.state==="chase"){
     if(m.repath<=0){ setPathTo(STATE.pos.x,STATE.pos.z); m.repath=0.4; }
-  } else if(m.state==="hunt"||m.state==="investigate"){
+  } else if(m.state==="hunt"){
     if(m.repath<=0&&m.lastSeen){ setPathTo(m.lastSeen.x,m.lastSeen.z); m.repath=0.8; }
   } else if(m.state==="wander"){
     if(m.pauseT>0){ m.pauseT-=dt; }                 // it sometimes just… stands there
@@ -821,15 +1745,15 @@ export function updateMonster(dt){
   }
 
   /* ---- the space-fold: it periodically poofs ahead along its route ---- */
-  m.teleT-=dt;
-  if(m.teleT<=0){
+  if(!free&&(m.teleT-=dt)<=0){
     /* a failed fold (nowhere to go) retries soon; a real one waits a period */
     m.teleT = teleportAlongPath(m)? telePeriod()*rand(0.85,1.25) : rand(2,4);
   }
 
   /* ---- movement (real displacement drives the animation) ---- */
   const prevX=m.pos.x, prevZ=m.pos.z;
-  if(m.knockMove && !m.path.length){
+  if(stood) watchStep(m,dt);
+  else if(m.knockMove && !m.path.length){
     /* sidle up to the wall it intends to rap on (animated like any walk).
        Checked before curSpeed: in wander the speed target never drops, so
        a paused entity still carries a nonzero curSpeed. */
@@ -859,18 +1783,27 @@ export function updateMonster(dt){
   const movedSpeed=Math.hypot(m.pos.x-prevX,m.pos.z-prevZ)/Math.max(dt,1e-5);
 
   /* ---- the body: gait from the ground it actually covered ---- */
-  poseMonster(dt, movedSpeed, m.state==="chase"? "chase" : m.state==="alert"? "alert" : "calm");
-  twitchHead(dt, m.state==="chase"||m.state==="alert");
+  if(!watch.still){                                 // found where it stands, not a wire of it moves
+    if(watch.mode==="stand") faceYou(m);
+    poseMonster(dt, movedSpeed, m.state==="chase"? "chase" : m.state==="alert"? "alert" : "calm");
+    twitchHead(dt, m.state==="chase"||m.state==="alert");
+  }
   m.mesh.position.set(m.pos.x, 0, m.pos.z);
   const turnRate = m.state==="alert"? 0.16 : 0.1;   // deliberate, unsettling turn
   m.mesh.rotation.y = angLerp(m.mesh.rotation.y, m.faceAng, 1-Math.pow(1-turnRate,dt*60));
+  veil(m,dt,free);
+  if(watch.air<1){
+    if(watch.mode!=="thin") watch.air=Math.min(1,watch.air+dt/AIR_T);
+    auraTo(watch.air);
+  }
 
   /* kill reach +25% (was 1.25) — it can actually land the grab now. The world
      freezes on this frame, so the pose it is left in is what the death camera
      looks up at: squared to you, bent over you, both arms out. */
-  if(d<1.5625){
+  if(d<1.5625&&!free){
     m.faceAng=Math.atan2(dx,dz); m.mesh.rotation.y=m.faceAng;
     poseMonster(0,0,"kill");
+    monsterWhole();
     const H=m.mesh.userData.B.head, r=H.userData.rest; H.rotation.set(r[0],r[1],r[2]);
     die();
   }
@@ -882,15 +1815,15 @@ export function updateMonster(dt){
   if(m.knockMove){
     if(Math.hypot(m.knockMove.x-m.pos.x,m.knockMove.z-m.pos.z)<=0.15){
       m.faceAng=m.knockMove.face;
-      /* near-global volume: gentle falloff keeps a sense of distance &
-         direction without ever making the knocks easy to miss */
-      const vol=0.72*(0.45+0.55*clamp(1-d/80,0,1));
-      sfxKnock(vol, 2+Math.floor(Math.random()*3), panTo(m.pos.x,m.pos.z));
+      /* as loud as it is near: a knock that sounds beside you with nothing
+         there is proof of something you cannot see */
+      const vol=0.72*Math.pow(clamp(1-d/80,0,1),2);
+      sfxKnock(vol, 2+Math.floor(Math.random()*3), panTo(m.pos.x,m.pos.z), d);
       m.knockAnim=0.9;                        // the arm comes up and raps with it
       m.knockMove=null;
       m.knockT=rand(1.7,4.0);
     }
-  } else if(calm && movedSpeed<0.25){
+  } else if(calm && !stood && movedSpeed<0.25){
     m.knockT-=dt;
     if(m.knockT<=0){
       m.knockT=rand(1.7,4.0);
@@ -915,30 +1848,21 @@ export function updateMonster(dt){
      gain ever received: the entity's drone sat under the death card, under
      the menu and straight through the respawn, forever. A sustained gain
      may only be written by a frame the world is still running in. */
-  const prox = clamp(1 - d/22, 0, 1);
-  if(AU.ctx && !STATE.dead){
-    const t=AU.ctx.currentTime;
-    /* all entity noise +20% in v1.5 (bed 0.30→0.36 / 0.17→0.204) */
-    const bedGain = (m.state==="chase"||m.state==="alert")? prox*0.36 : prox*0.204;
-    AU.proxGain.gain.setTargetAtTime(bedGain, t, 0.25);
-    AU.proxOsc.frequency.setTargetAtTime(46+prox*30, t, 0.4);
-    const breathTarget = (m.state==="chase")? clamp(1-d/28,0,1)*0.54 : clamp(1-d/18,0,1)*0.29;
-    AU.breathGain.gain.setTargetAtTime(breathTarget, t, 0.35);
-    /* keep its constant sounds glued to its true direction */
-    const entPan=panTo(m.pos.x,m.pos.z);
-    if(AU.breathPan) AU.breathPan.pan.setTargetAtTime(entPan, t, 0.15);
-    if(AU.proxPan)   AU.proxPan.pan.setTargetAtTime(entPan*0.7, t, 0.2);
-  }
+  /* a watcher changes places in a frame; what you hear and feel of it follows by degrees */
+  const near=watch.ear= free? clamp(d,watch.ear-dt*30,watch.ear+dt*30) : d;
+  const prox=monsterVoiceAt(near,m.state,VOICE).prox;
+  /* the rumble, the breath and the pulse in your ears say it is coming, and until it is they say nothing */
+  if(free) VOICE.bed=VOICE.breath=VOICE.prox=0;
+  if(!STATE.dead) monsterVoices(dt,VOICE,panTo(m.pos.x,m.pos.z));
   m.groanT-=dt;
   if(m.groanT<=0){
     m.groanT=rand(4.2,9.2);                  // 30% more frequent
-    if(d<48) sfxGroan(clamp(1-d/48,0.04,1)*(m.state==="chase"?0.54:0.36),   // +20% louder
-                      panTo(m.pos.x,m.pos.z));
+    const far=clamp(1-d/48,0,1);                 // calm, its voice drops away faster than its distance
+    if(d<48) sfxGroan(m.state==="chase"? Math.max(far,0.04)*0.54 : Math.max(far*far,0.02)*0.36,
+                      panTo(m.pos.x,m.pos.z), d);
   }
   setFx(ui.dread, m.state==="chase"? (0.35+prox*0.6) : prox*0.55);
   /* analogue static climbs as it closes in — strongest when it could touch you */
   setFx(ui.staticfx, prox<=0? 0
-    : Math.pow(prox,1.6)*0.4 + (d<2.6? (1-d/2.6)*0.26 : 0));
-  AU.heartTimer-=dt;
-  if(prox>0.25 && AU.heartTimer<=0){ sfxHeartbeat(); AU.heartTimer = lerp(1.4,0.45,prox); }
+    : Math.pow(prox,1.6)*0.4 + (near<2.6? (1-near/2.6)*0.26 : 0));
 }

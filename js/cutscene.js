@@ -15,10 +15,11 @@ import { AU, panTo, sfxAlert, sfxStinger, sfxClunk, sfxPowerOn,
          sfxComputerBoot, sfxComputerStatic, sfxSpiderShriek, sfxSpiderTap,
          sfxSpiderScratch, sfxSpiderDig, sfxHoleRumble, sfxStoneStep } from "./audio.js";
 import { ui, renderObjectives } from "./ui.js";
-import { monsterRushTo, poseMonster } from "./monster.js";
+import { monsterRushTo, poseMonster, monsterVoiceAt, monsterVoices, monsterWhole } from "./monster.js";
 import { exitDoor, ELEV } from "./props.js";
 import { win, enterTheEnd, enterTheNest } from "./lifecycle.js";
 import { LIB, losCells2, revealHole } from "./library.js";
+import { weepLook } from "./library.js";
 import { CAVE } from "./cave.js";
 import { spiderPose, spiderDigPose, spiderFootWorld } from "./spider.js";
 import { startUpdraftWind, sfxHatchTap, sfxBodyFall } from "./audio.js";
@@ -236,6 +237,20 @@ const T_PRESS=0.75, T_DING=2.65, T_DOORS_O=3.65, T_WALK0=5.25, T_WALK1=7.05,
       T_HAY=T_POP+0.5,                             // 0.5s later: indicator, panel & brakes go to hell
       T_LURCH=20.25,                               // drop + blackout
       T_FADE0=23.95, T_FADE1=26.45, T_END=27.15;
+/* The walk in is a straight line to CAR_Z, which clears both leaves only from
+   inside a cone in front of the doors (WAIT_K metres aside per metre back).
+   Someone who called the car from outside it steps over while they wait:
+   `wait` is the nearest place in the cone, no closer to the doors than it
+   takes to see them, and `via` bends the way there round the corner of the
+   wall for someone who reached the button from beside it. Local x/z. */
+const CAR_Z=1.7, WAIT_K=0.34;
+function waitSpot(x,z){
+  const ax=Math.abs(x), s=Math.sign(x), over=ax-WAIT_K*(z+CAR_Z);
+  if(over<=0) return {via:[x,z], wait:[x,z]};
+  const wz=Math.max(z,lerp(z,1.2,ease(over/0.6))), wx=Math.min(ax,WAIT_K*(wz+CAR_Z));
+  const round=clamp((0.42-z)/0.5,0,1);
+  return {via:[s*lerp((ax+wx)/2,ax+0.1,round), lerp((z+wz)/2,1.0,round)], wait:[s*wx,wz]};
+}
 export function startElevatorCine(item){
   CINE.active=true; CINE.kind="elev"; CINE.t=0;
   ui.prompt.classList.remove("show");
@@ -245,15 +260,18 @@ export function startElevatorCine(item){
   const org=l2w(0,0,0), outP=l2w(0,0,1);
   const out={x:outP.x-org.x, z:outP.z-org.z};               // unit outward
   const eye0={x:STATE.pos.x, y:STATE.y+STATE.curEyeH, z:STATE.pos.z};
+  const at0=g.worldToLocal(new THREE.Vector3(eye0.x,0,eye0.z)), spot=waitSpot(at0.x,at0.z);
+  const via=l2w(spot.via[0],0,spot.via[1]), wait=l2w(spot.wait[0],0,spot.wait[1]);
+  wait.y=STATE.curEyeH;                           // feet on the floor, even if you pressed it mid-jump
   const btn=l2w(u.btnLocal.x,u.btnLocal.y,u.btnLocal.z);
   const doorCtr=l2w(0,1.4,0.0);                   // centre of the doorway, from outside
-  const cabEye=l2w(0,1.55,-1.7);
+  const cabEye=l2w(0,1.55,-CAR_Z);
   const backLook=l2w(0,1.3,-2.5);
-  D={fired:new Set(), u, g, org, out, eye0,
+  D={fired:new Set(), u, g, org, out, eye0, via, wait, btn, doorCtr,
+     stride:Math.min(1,Math.hypot(wait.x-eye0.x,wait.z-eye0.z)/1.5),
      yaw0:STATE.yaw, pitch0:STATE.pitch,
-     aBtn:lookAngles(eye0.x,eye0.y,eye0.z,btn.x,btn.y,btn.z),
-     aDoors:lookAngles(eye0.x,eye0.y,eye0.z,doorCtr.x,doorCtr.y,doorCtr.z),
-     aIn:lookAngles(eye0.x,eye0.y,eye0.z,backLook.x,backLook.y,backLook.z),
+     aDoors:lookAngles(wait.x,wait.y,wait.z,doorCtr.x,doorCtr.y,doorCtr.z),
+     aIn:lookAngles(wait.x,wait.y,wait.z,backLook.x,backLook.y,backLook.z),
      aOut:{yaw:Math.atan2(-out.x,-out.z), pitch:-0.06},   // camera fwd = (-sin,-cos) → this faces +out
      aDisp:(()=>{ const dl=u.dispLocal, dw=l2w(dl.x,dl.y,dl.z);
        const a=lookAngles(cabEye.x,cabEye.y,cabEye.z,dw.x,dw.y,dw.z);
@@ -274,13 +292,25 @@ export function startElevatorCine(item){
   D.emergLight=u.emergLight;
   /* the entity is wherever its AI left it — vanish it until the script
      conjures it sprinting down the corridor */
-  monster.mesh.visible=false;
-  if(AU.ctx){
-    const tA=AU.ctx.currentTime;
-    AU.breathGain.gain.setTargetAtTime(0,tA,0.3);
-    AU.proxGain.gain.setTargetAtTime(0,tA,0.3);
-  }
-  ui.dread.style.opacity=0; ui.staticfx.style.opacity=0;
+  monster.mesh.visible=false; monsterWhole();
+  /* its sound stays: if it was after you, the chase carries on at the level it
+     had until the script brings the body back (chaseSound) */
+  const hunted=monster.active && monster.state!=="wander";
+  D.carry=monsterVoiceAt(hunted? monster.pos.distanceTo(STATE.pos) : Infinity, monster.state);
+  D.run={prox:0, bed:0, breath:0}; D.voice={};
+  D.fear0=[+ui.dread.style.opacity||0, +ui.staticfx.style.opacity||0];
+}
+/* ---- the chase, from the button to the doors sealing: what it was when you
+   pressed, sinking while the car comes, then the sprint's own swell over the
+   top of it, and the doors shutting it out as they meet ---- */
+const T_MUFFLE0=T_DOORS_C+0.75, T_MUFFLE1=T_DOORS_C+1.35;
+function chaseSound(dt,t){
+  const k=lerp(1,0.4,seg(t,T_DING,T_WALK1)), shut=seg(t,T_MUFFLE0,T_MUFFLE1), duck=1-0.88*shut;
+  const v=D.voice, c=D.carry, r=D.run;
+  v.prox=Math.max(c.prox*k,r.prox);
+  v.bed=Math.max(c.bed*k,r.bed)*duck;
+  v.breath=Math.max(c.breath*k,r.breath)*duck;
+  monsterVoices(dt,v,panTo(monster.pos.x,monster.pos.z,camera.position), D.monRun? 0.6:1, shut);
 }
 /* ---- brake sparks: friction spray forced through the door seam, ramping
    with the cab's fall. Simulated in the elevator group's local frame so
@@ -369,11 +399,7 @@ function runMonster(dt){
   const prox=clamp(1-d/22,0,1);
   ui.dread.style.opacity=0.35+prox*0.6;
   ui.staticfx.style.opacity=Math.pow(prox,1.6)*0.4;
-  if(AU.ctx){
-    const tA=AU.ctx.currentTime;
-    AU.breathGain.gain.setTargetAtTime(clamp(1-d/28,0,1)*0.54,tA,0.2);
-    AU.proxGain.gain.setTargetAtTime(prox*0.36,tA,0.2);
-  }
+  monsterVoiceAt(d,"chase",D.run);
 }
 function updateElevator(dt){
   const t=CINE.t, u=D.u;
@@ -454,14 +480,14 @@ function updateElevator(dt){
   cue("cry",T_WALK1+0.55,()=>{ sfxAlert(0); sfxStinger(); });
   cue("doorsC",T_DOORS_C,()=>sfxElevDoors(1.3));
   cue("thud",T_THUD,()=>sfxElevThud());
-  cue("gone",T_THUD+0.8,()=>{                  // sealed out — and no longer needed
-    monster.mesh.visible=false;
+  cue("sealed",T_THUD+0.2,()=>{                // the last of it, well before the car moves
     if(AU.ctx){
       const tA=AU.ctx.currentTime;
-      AU.breathGain.gain.setTargetAtTime(0,tA,0.5);
-      AU.proxGain.gain.setTargetAtTime(0,tA,0.5);
+      AU.breathGain.gain.setTargetAtTime(0,tA,0.25);
+      AU.proxGain.gain.setTargetAtTime(0,tA,0.25);
     }
   });
+  cue("gone",T_THUD+0.8,()=>{ monster.mesh.visible=false; });   // sealed out — and no longer needed
   cue("start",T_START,()=>{ sfxElevDing(); sfxElevJolt(); D.descend=startElevDescend(); });
   cue("f1",T_F1,()=>{ u.drawFloor("-1"); litBtn(1,0x39e052); sfxFloorBlip(); });
   cue("f2",T_F2,()=>{ u.drawFloor("-2"); litBtn(2,0x39e052); sfxFloorBlip(); });
@@ -488,6 +514,11 @@ function updateElevator(dt){
   updateSparks(dt,t);
   /* ---- the sprinter ---- */
   if(D.monRun && t<T_THUD+0.2) runMonster(dt);
+  if(t<T_THUD+0.2) chaseSound(dt,t);
+  if(t<1.3){                                   // the fear overlays let go over a second
+    const k=1-seg(t,0,1.1);
+    ui.dread.style.opacity=D.fear0[0]*k; ui.staticfx.style.opacity=D.fear0[1]*k;
+  }
   if(t>=T_THUD+0.5){                           // fear drains once it's locked out
     const k=seg(t,T_THUD+0.5,T_START+0.8);
     ui.dread.style.opacity=0.8*(1-k); ui.staticfx.style.opacity=0.45*(1-k);
@@ -495,17 +526,22 @@ function updateElevator(dt){
   /* ---- camera ---- */
   let cx,cy,cz,yaw,pitch;
   if(t<T_WALK0){
-    cx=D.eye0.x; cy=D.eye0.y; cz=D.eye0.z;
+    /* over to the doors while the car is coming (nowhere, if you are there) */
+    const ks=seg(t,T_PRESS+0.2,T_DOORS_O-0.2), a=(1-ks)*(1-ks), b=2*ks*(1-ks), c=ks*ks;
+    cx=a*D.eye0.x+b*D.via.x+c*D.wait.x;
+    cz=a*D.eye0.z+b*D.via.z+c*D.wait.z;
+    cy=lerp(D.eye0.y,D.wait.y,seg(t,0,0.3))+Math.sin(ks*Math.PI*4)*0.022*D.stride;
+    const aBtn=lookAngles(cx,cy,cz,D.btn.x,D.btn.y,D.btn.z), aDoors=lookAngles(cx,cy,cz,D.doorCtr.x,D.doorCtr.y,D.doorCtr.z);
     const kb=seg(t,0,0.6);                       // glance down at the call button
-    yaw=angLerp(D.yaw0,D.aBtn.yaw,kb); pitch=lerp(D.pitch0,D.aBtn.pitch,kb);
+    yaw=angLerp(D.yaw0,aBtn.yaw,kb); pitch=lerp(D.pitch0,aBtn.pitch,kb);
     /* then, ~0.75s after the press, turn back to face the doors and wait */
     const kr=seg(t,T_PRESS+0.75,T_PRESS+1.6);
-    yaw=angLerp(yaw,D.aDoors.yaw,kr); pitch=lerp(pitch,D.aDoors.pitch,kr);
+    yaw=angLerp(yaw,aDoors.yaw,kr); pitch=lerp(pitch,aDoors.pitch,kr);
   } else {
     const k=seg(t,T_WALK0,T_WALK1);
-    cx=lerp(D.eye0.x,D.cabEye.x,k);
-    cy=lerp(D.eye0.y,D.cabEye.y,k)+Math.sin(k*Math.PI*3)*0.03*(1-k);
-    cz=lerp(D.eye0.z,D.cabEye.z,k);
+    cx=lerp(D.wait.x,D.cabEye.x,k);
+    cy=lerp(D.wait.y,D.cabEye.y,k)+Math.sin(k*Math.PI*3)*0.03*(1-k);
+    cz=lerp(D.wait.z,D.cabEye.z,k);
     if(t<T_WALK1){
       const ki=seg(t,T_WALK0,T_WALK0+0.8);       // walk-in starts from the doors-facing gaze
       yaw=angLerp(D.aDoors.yaw,D.aIn.yaw,ki); pitch=lerp(D.aDoors.pitch,D.aIn.pitch,ki);
@@ -942,7 +978,7 @@ function updateTerminal(dt){
     if(t-D.lastStatic>0.09){
       D.lastStatic=t;
       const a=Math.min(1,(t-TC_WARN)*1.1)*(0.82+0.18*hash(Math.floor(t*13)));
-      screen.warn(a,t);
+      screen.warn(a,t,weepLook());
     }
   }
   /* ---- camera: onto the screen, up and out, hold, back into your eyes ---- */
@@ -975,8 +1011,8 @@ function updateTerminal(dt){
   STATE.yaw=yaw; STATE.pitch=pitch;
   setCam(cx,cy,cz,yaw,pitch);
   if(t>=TC_END){
-    screen.warn(1,t);                  // the face stays on the glass for good…
-    LIB.weeping=true; LIB.weepT=t;     // …and updateLibrary keeps the tears running
+    screen.warn(1,t,weepLook());       // the face stays on the glass for good…
+    LIB.weeping=true; LIB.weepT=t;     // …and updateLibrary keeps it crying, and watching
     endDigFx();
     CINE.active=false; CINE.kind=null; D=null;
     ui.dread.style.opacity=0;

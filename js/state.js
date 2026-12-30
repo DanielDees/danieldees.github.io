@@ -37,6 +37,17 @@ export const STATE={
   frenzyT:0,                     // >0: the brood is frenzied, the matriarch enraged
 };
 export const KEYS={};
+export const LOOK={raw:false};   // the pointer lock is giving raw mouse counts (ui.js lockPointer)
+/* ---- touch input (phones and tablets) ----
+   The on-screen controls write here and into KEYS; player.js reads both, so
+   the keyboard path is untouched. `on` is decided once, from the primary
+   pointer, and touch.js also switches it on at the first real touch (a
+   laptop with a touchscreen). `str`/`fwd` are the stick, each −1…1, and
+   `sprint` is the RUN button's latch. */
+export const TOUCH={
+  on: typeof matchMedia==="function" && matchMedia("(hover: none) and (pointer: coarse)").matches,
+  str:0, fwd:0, sprint:false,
+};
 export const monster={
   active:false, mesh:null, pos:new THREE.Vector3(),
   wakeT:0, shock:null, shockTimer:0, escalation:0,
@@ -47,6 +58,11 @@ export const monster={
   knockAnim:0,          // >0: the arm is up, rapping on the wall it walked to
   teleT:20,             // countdown to the next space-fold (see monster.js)
   rush:false,           // hunt at full chase speed (final-objective sprint)
+  lurk:false,           // stalking, not after you: the lamps follow it by degrees (lights.js)
+  kept:false,           // …and at a corner it leans out of: the lamps it stands against hold steady
+  manner:"watch",       // "watch": it only ever watches · "follow": it also comes for you from its corner when you are in reach and not looking (monster.js)
+  come:0,               // seconds it may still chase blind, coming out from behind that corner
+  pin:null,             // set to either, every roll comes up that way (tests, the console)
   holdAt30:false,       // breaker cinematic: arm the 30m freeze ring
   held:false,           // frozen by the cinematic until control returns
 };

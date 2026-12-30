@@ -8,6 +8,7 @@ export const AU = {
   vol:{master:0.90, music:0.75, sound:0.90},
   humVoices:null, proxGain:null, proxOsc:null, proxPan:null,
   breathGain:null, breathPan:null,
+  proxLP:null, breathBP:null, shut:0,   // the filters a closing door muffles the entity with (monsterVoices)
   heartTimer:0, stepTimer:0,
   droneGain:null,                       // level-0 drone bed (faded out in THE END)
   spiderBedGain:null, spiderBedPan:null, // the librarian's skitter, bound in spider.js
@@ -24,7 +25,15 @@ export function applyVolumes(){
 export function audioInit(){
   if(AU.started) return;
   AU.started=true;
+  /* an iPhone's ring/silent switch mutes Web Audio outright unless the page
+     says it is playing media rather than making interface sounds. A game
+     whose whole radar is what you can hear cannot be silent because of a
+     switch on the side of the phone. (Safari 16.4+; nothing else has it.) */
+  try{ if(navigator.audioSession) navigator.audioSession.type="playback"; }catch(e){}
   const C = AU.ctx = new (window.AudioContext||window.webkitAudioContext)();
+  /* this runs inside the PLAY tap, which is the gesture iOS requires before
+     a context may run — but it still hands the context over suspended */
+  if(C.state!=="running"&&C.resume) C.resume();
   AU.master=C.createGain(); AU.master.connect(C.destination);
   AU.music=C.createGain();  AU.music.connect(AU.master);
   AU.sfx=C.createGain();    AU.sfx.connect(AU.master);
@@ -68,7 +77,7 @@ export function audioInit(){
   const pg=AU.proxGain=C.createGain(); pg.gain.value=0;
   const po=AU.proxOsc=C.createOscillator(); po.type="sawtooth"; po.frequency.value=46;
   const po2=C.createOscillator(); po2.type="square"; po2.frequency.value=49.3;
-  const pf=C.createBiquadFilter(); pf.type="lowpass"; pf.frequency.value=240;
+  const pf=AU.proxLP=C.createBiquadFilter(); pf.type="lowpass"; pf.frequency.value=240;
   po.connect(pf); po2.connect(pf); pf.connect(pg);
   const pp=AU.proxPan=C.createStereoPanner?C.createStereoPanner():null;
   if(pp){ pg.connect(pp); pp.connect(AU.sfx); } else pg.connect(AU.sfx);
@@ -80,7 +89,7 @@ export function audioInit(){
     const d=buf.getChannelData(0);
     for(let i=0;i<len;i++) d[i]=Math.random()*2-1;
     const src=C.createBufferSource(); src.buffer=buf; src.loop=true;
-    const bp=C.createBiquadFilter(); bp.type="bandpass"; bp.frequency.value=420; bp.Q.value=0.8;
+    const bp=AU.breathBP=C.createBiquadFilter(); bp.type="bandpass"; bp.frequency.value=420; bp.Q.value=0.8;
     const breathe=C.createGain(); breathe.gain.value=0.5;
     const blfo=C.createOscillator(); blfo.frequency.value=0.45;
     const blfoG=C.createGain(); blfoG.gain.value=0.45;
@@ -195,16 +204,56 @@ function noiseBurst(dur,filterFreq,peak,type="lowpass"){
   const g=C.createGain(); g.gain.value=peak;
   src.connect(f); f.connect(g); g.connect(AU.sfx); src.start(t);
 }
+/* noise eased in over `rise` and gone by `dur`, between two filters that never ring */
+function footNoise(out,at,rise,dur,low,high,peak){
+  const C=AU.ctx, sr=C.sampleRate, len=Math.floor(sr*dur), up=sr*rise;
+  const buf=C.createBuffer(1,len,sr), d=buf.getChannelData(0);
+  for(let i=0;i<len;i++)
+    d[i]=(Math.random()*2-1)*(i<up? Math.pow(Math.sin(i/up*Math.PI/2),2) : Math.pow(1-(i-up)/(len-up),2.5));
+  const src=C.createBufferSource(); src.buffer=buf;
+  let n=src;
+  for(const [type,freq] of [["highpass",low],["lowpass",high]]){
+    if(!freq) continue;
+    const f=C.createBiquadFilter(); f.type=type; f.frequency.value=freq; f.Q.value=-3;   // dB: −3 is flat, 0 already has a bump
+    n.connect(f); n=f;
+  }
+  const g=C.createGain(); g.gain.value=peak;
+  n.connect(g); g.connect(out); src.start(at);
+}
+let foot=1;
+/* old carpet on a slab: a dead thump, the pad giving, a dry scuff of pile on top.
+   One note repeated is a steel deck, so no two are alike; long, bright or swept
+   noise is wading, so it is all over in a tenth of a second */
+function carpetStep(crouched,sprinting){
+  const C=AU.ctx, t=C.currentTime, len=rand(0.85,1.15);
+  const k=(crouched?0.029:sprinting?0.135:0.088)*rand(0.8,1.15);
+  foot=-foot;
+  const out=C.createGain();
+  if(C.createStereoPanner){
+    const p=C.createStereoPanner(); p.pan.value=foot*rand(0.05,0.13);
+    out.gain.value=Math.SQRT2;                             // a panner takes 3 dB off a centred source
+    out.connect(p); p.connect(AU.sfx);
+  } else out.connect(AU.sfx);
+  /* the heel: a cycle or two, falling too fast to be a note */
+  const o=C.createOscillator(), g=C.createGain(), f0=rand(80,128);
+  o.frequency.setValueAtTime(f0,t);
+  o.frequency.exponentialRampToValueAtTime(f0*rand(0.36,0.5),t+0.04);
+  env(g,t,0.004,k*0.32,0.06*len);
+  o.connect(g); g.connect(out); o.start(t); o.stop(t+0.12);
+  footNoise(out,t,0.004,0.08*len,0,rand(95,150),k*3.3);
+  footNoise(out,t,0.004,0.07*len,0,(crouched?210:sprinting?380:300)*rand(0.8,1.25),k*1.35);
+  footNoise(out,t+rand(0.002,0.008),0.009,0.065*len,400,
+    (crouched?800:sprinting?1250:1050)*rand(0.8,1.25),k*rand(0.15,0.27));
+}
 export function sfxStep(crouched,sprinting,muted=false){
-  /* feet on damp carpet: a muffled brush + soft pad thump, no hard click.
-     muted = THE END's thick grey-blue pile, which swallows half of it */
   if(!AU.ctx)return;
+  if(!muted) return carpetStep(crouched,sprinting);
+  /* THE END's thick grey-blue pile, which swallows half of it */
   const C=AU.ctx,t=C.currentTime;
-  let peak=crouched?0.022:(sprinting?0.12:0.065);
-  if(muted) peak*=0.45;
-  noiseBurst(0.13, muted?150:(crouched?200:300), peak);   // low-passed fiber brush
-  const o=C.createOscillator();o.type="sine";o.frequency.setValueAtTime(muted?58:74,t);
-  o.frequency.exponentialRampToValueAtTime(muted?36:44,t+0.07);
+  const peak=(crouched?0.022:(sprinting?0.12:0.065))*0.45;
+  noiseBurst(0.13, 150, peak);
+  const o=C.createOscillator();o.type="sine";o.frequency.setValueAtTime(58,t);
+  o.frequency.exponentialRampToValueAtTime(36,t+0.07);
   const g=C.createGain();env(g,t,0.005,peak*0.5,0.1);
   o.connect(g);g.connect(AU.sfx);o.start(t);o.stop(t+0.18);
 }
@@ -384,12 +433,13 @@ export function sfxHeartbeat(){
     o.connect(g);g.connect(AU.sfx);o.start(t+dt);o.stop(t+dt+0.3);
   });
 }
-export function panTo(x,z){
+export function panTo(x,z,from=STATE.pos){
   /* stereo pan (-1..1) of a world point relative to where the player is facing.
+     `from` is where the ears are, for a cutscene that has walked them off STATE.pos.
      A sub-linear power curve widens oblique angles: raw sin clusters
      anything not hard-left/right near the centre, which made sources
      hard to localize. */
-  const rel=((Math.atan2(x-STATE.pos.x,z-STATE.pos.z)-(STATE.yaw+Math.PI))%(Math.PI*2)+Math.PI*3)%(Math.PI*2)-Math.PI;
+  const rel=((Math.atan2(x-from.x,z-from.z)-(STATE.yaw+Math.PI))%(Math.PI*2)+Math.PI*3)%(Math.PI*2)-Math.PI;
   const s=Math.sin(rel);
   return clamp(-Math.sign(s)*Math.pow(Math.abs(s),0.62),-1,1)*0.95;
 }
@@ -1000,29 +1050,56 @@ export function sfxStoneStep(vol=1){
   });
 }
 
-export function sfxKnock(vol,raps,pan=0){
-  /* knuckles on wood/drywall: two fast-decaying mid partials + a sharp tap,
-     rather than a bassy thump */
-  if(!AU.ctx)return; const C=AU.ctx;
+/* the walls between you and a sound `dist` metres off: tone only, the caller's
+   volume already knows how far it is. Under 8m there is nothing in the way */
+const farness=dist=>clamp((dist-8)/32,0,1);
+function throughWalls(out,dist){
+  const k=farness(dist); if(!k) return out;
+  const f=AU.ctx.createBiquadFilter(); f.type="lowpass"; f.Q.value=-3;
+  f.frequency.value=2400*Math.pow(230/2400,k);
+  f.connect(out); return f;
+}
+/* knuckles on a hollow partition with old paper on it. The panel is STRUCK, a
+   push and some grit into three damped modes that share no pitch: sines at fixed
+   notes are a woodblock. `dist` only dulls it, until just the thump comes through */
+export function sfxKnock(vol,raps,pan=0,dist=0){
+  if(!AU.ctx)return; const C=AU.ctx, sr=C.sampleRate, near=1-farness(dist);
   const p=C.createStereoPanner?C.createStereoPanner():null;
-  const out=C.createGain(); out.gain.value=1;
-  if(p){p.pan.value=pan; out.connect(p); p.connect(AU.sfx);} else out.connect(AU.sfx);
+  const end=C.createGain();
+  if(p){p.pan.value=pan; end.connect(p); p.connect(AU.sfx);} else end.connect(AU.sfx);
+  const out=throughWalls(end,dist);
+  const spot=rand(0.88,1.14);                         // where on the wall it stands
+  let t=C.currentTime+0.05;
   for(let i=0;i<raps;i++){
-    const t=C.currentTime + 0.05 + i*0.27 + rand(-0.02,0.03);
-    // wood body resonances — short, dry
-    [[185+rand(-12,18),0.9,0.075],[322+rand(-20,28),0.5,0.05],[96,0.3,0.09]].forEach(([f,v,dec])=>{
-      const o=C.createOscillator();o.type="sine";o.frequency.setValueAtTime(f,t);
-      o.frequency.exponentialRampToValueAtTime(f*0.92,t+dec);
-      const g=C.createGain();env(g,t,0.002,vol*v,dec);
-      o.connect(g);g.connect(out);o.start(t);o.stop(t+dec+0.08);
-    });
-    // sharp tap transient
-    const len=Math.floor(C.sampleRate*0.018), buf=C.createBuffer(1,len,C.sampleRate);
-    const dd=buf.getChannelData(0); for(let j=0;j<len;j++)dd[j]=(Math.random()*2-1)*(1-j/len);
-    const src=C.createBufferSource();src.buffer=buf;
-    const f=C.createBiquadFilter();f.type="bandpass";f.frequency.value=1350;f.Q.value=1.4;
-    const g2=C.createGain();g2.gain.value=vol*0.7;
-    src.connect(f);f.connect(g2);g2.connect(out);src.start(t);
+    const v=vol*(i? rand(0.5,0.82) : 1), at=spot*rand(0.94,1.06);
+    const push=sr*rand(0.0025,0.0038), len=Math.floor(sr*0.022);
+    const buf=C.createBuffer(1,len,sr), d=buf.getChannelData(0);
+    for(let j=0;j<len;j++)
+      d[j]=(j<push? Math.sin(j/push*Math.PI):0) + (Math.random()*2-1)*0.4*Math.min(1,j/(sr*0.0015))*Math.pow(1-j/len,3);
+    const src=C.createBufferSource(); src.buffer=buf;
+    const mode=(freq,Q,gain)=>{
+      const f=C.createBiquadFilter(); f.type="bandpass"; f.frequency.value=freq; f.Q.value=Q;
+      const g=C.createGain(); g.gain.value=v*gain;
+      src.connect(f); f.connect(g); g.connect(out);
+    };
+    mode(160*at,3.8,2.9);
+    mode(258*at*rand(0.94,1.07),4,3.1*rand(0.7,1.2));
+    mode(480*at*rand(0.9,1.1),3.5,2.4*rand(0.6,1.2));
+    if(near>0){                                       // the knuckle itself, through the paper
+      const n=Math.floor(sr*0.014), kb=C.createBuffer(1,n,sr), kd=kb.getChannelData(0);
+      for(let j=0;j<n;j++) kd[j]=(Math.random()*2-1)*Math.min(1,j/(sr*0.0018))*Math.pow(1-j/n,2);
+      const ks=C.createBufferSource(); ks.buffer=kb;
+      const g=C.createGain(); g.gain.value=v*2.3*near*rand(0.7,1.15);
+      let last=ks;
+      for(const hz of [1100,1500]){
+        const f=C.createBiquadFilter(); f.type="lowpass"; f.frequency.value=hz*rand(0.85,1.15); f.Q.value=-3;
+        last.connect(f); last=f;
+      }
+      last.connect(g); g.connect(out); ks.start(t);
+    }
+    src.start(t);
+    /* a hand, sometimes late with its last; a lone pair stays wider than the heartbeat's 0.18s */
+    t+= raps<3? rand(0.24,0.31) : i===raps-2&&Math.random()<0.4? rand(0.34,0.46) : rand(0.15,0.225);
   }
 }
 
@@ -1248,13 +1325,17 @@ export function sfxHatchTap(vol,pan=0){
    Deleted, not silenced: five 5.2kHz ticks inside 200ms is a rattle, and
    repeating it for as long as a hatchling stood in the lantern made the
    level sound like a bag of beads. The brood has two voices now, the taps
-   and the latch screech, and its reaction to light is purely visual.) */
-/* latched and screaming for its parent — a loop; stop() when it's off */
-export function startLatchScreech(){
-  if(!AU.ctx) return {stop(){}};
+   and the screech, and its reaction to light is purely visual.) */
+/* at your heels and screaming for its parent: a loop placed where the animal
+   is. set(dist,pan) every frame; stop() when it's off */
+export function startHatchScreech(){
+  if(!AU.ctx) return {stop(){},set(){}};
   const C=AU.ctx, t=C.currentTime;
   const out=C.createGain(); out.gain.setValueAtTime(0.0001,t);
-  out.gain.linearRampToValueAtTime(1,t+0.15); out.connect(AU.sfx);
+  out.gain.linearRampToValueAtTime(1,t+0.15);
+  const place=C.createGain(), pan=C.createStereoPanner? C.createStereoPanner():null;
+  out.connect(place);
+  if(pan){ place.connect(pan); pan.connect(AU.sfx); } else place.connect(AU.sfx);
   const nodes=[];
   [[2300,0.05],[1750,0.045],[1180,0.03]].forEach(([f,v])=>{
     const o=C.createOscillator();o.type="sawtooth";o.frequency.value=f;
@@ -1278,6 +1359,10 @@ export function startLatchScreech(){
     const tt=C.currentTime;
     out.gain.setTargetAtTime(0.0001,tt,0.08);
     nodes.forEach(n=>{try{n.stop(tt+0.5);}catch(e){}});
+  }, set(d,p){
+    const tt=C.currentTime;
+    place.gain.setTargetAtTime(1/(1+Math.max(0,d-0.8)*0.35),tt,0.06);
+    if(pan) pan.pan.setTargetAtTime(p,tt,0.06);
   }};
 }
 /* the fissure's updraft: cold air moving up old stone; returns a stop handle */
