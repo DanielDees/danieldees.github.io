@@ -1,6 +1,6 @@
 # NOCLIP — Escape the Backrooms
 
-**Version: v3.4.0**
+**Version: v3.5.0**
 
 A first-person browser survival horror game, playable right now at
 **[danieldees.github.io](https://danieldees.github.io)** — no install, no login,
@@ -107,6 +107,65 @@ level follows), and one page per level. Pages for levels you haven't reached yet
 stay locked, so the guide never spoils what's coming.
 
 ## Changelog
+
+### v3.5.0 (2026-12-29)
+Every floor is rebuilt to look at, Level 0's entity stalks you instead of patrolling,
+and two mouse bugs are gone. Frame cost is held to v3.4.0's.
+
+**Level 0: the entity**
+- **It watches before it hunts.** It waits behind corners and leans out. Look at it
+  and it ducks back behind its corner, or thins away where it stands. After a
+  sighting it goes 25–36 m off, it keeps 20 m from you, and it only sounds as near
+  as it is.
+- **Watcher or follower.** Each time you get away from it, it chooses again: always a
+  watcher at one bottle, 80% at two, 60% at three, 50% with the fuse, never once
+  the power is on. A watcher never comes for you.
+- **Looking is the defence.** The one that follows waits at the same corners and comes
+  only when you are in range and not looking at it. Seen, it hides. At two bottles
+  it comes at walking pace.
+- **Unseen for half a minute, it is standing where you will look next**: far off,
+  still, facing you, barely there, and gone a moment after you find it.
+- **A new body.** 3.3 m of black wire laid up like muscle, a head wound round a hole,
+  hung from its head as it walks.
+
+**Level 0: the place**
+- **The floor has a history.** Damp, leaks, torn wallpaper, worn lanes and missing
+  ceiling tiles are laid once per place, so a missing tile has its stain round it
+  and its small heap on the carpet below. Loose tiles sit out of true and hanging
+  ones sag.
+- **Carpet with a pile**, footsteps that sound like it, and a knock that is knuckles
+  on a papered wall.
+- **The red ring bends the world a little** as its front passes you.
+- **The outer map** is laid with pillar rows, bays and short partitions. The middle is
+  as open as it was.
+- **The three bottles are never close together**, and the fuse turns up within 25 m
+  of the breaker once you hold all three.
+- **The bottle, the fuse, the breaker and the elevator are rebuilt** as real objects,
+  and the rooms shade themselves under the lamps.
+- **The walk into the elevator** goes through the doors from wherever you pressed the
+  button, and a chase is shut out by the doors instead of cut off.
+
+**THE END**
+- Joinery with profiles, books bound like books, framed paintings of empty places, a
+  rebuilt terminal, disks and catalogues, and a way down that looks dug.
+- The librarian wears a coat of hair, with black glass eyes.
+- The light is warm and worn out, a few reading lamps burn, and the room keeps its
+  dark.
+- The face on the terminal watches you leave.
+
+**THE NEST**
+- Broken limestone and calcite dripstone baked on the GPU, a stream that is water
+  over a bed, silk lit as thread, fungus that looks grown, and clutches that burn
+  down to ash. The cave builds in two thirds of the time.
+- The brood takes after its mother. One that catches you stays on the ground at your
+  heels, screaming, instead of hanging on your shoulder.
+
+**Fixes**
+- **Mouse look no longer jumps.** On Chrome for Windows a fast hand on a high-DPI
+  mouse could throw the view to another angle. The game now asks the pointer lock
+  for raw mouse counts.
+- **The game no longer runs on without the mouse.** Resuming from a menu could leave
+  you walking with a hidden cursor, no mouse look and no way to pause.
 
 ### v3.4.0 (2026-11-10)
 The game plays on a phone, loads in a fraction of the time, and asks less of the
